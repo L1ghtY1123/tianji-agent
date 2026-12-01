@@ -225,8 +225,13 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                     entity = memory[receipt['target_id']]
                     releases.append({'subject': entity.get('description'), 'color': entity.get('color'),
                                      'commanded_destination': name})
-            rows = await controller.call_algorithm(controller.compiler.current_boxes, capture, subjects,
-                                                   recent_releases=releases, completed_box_regions=reference['completed_box_regions'])
+            target_quotes = {s.scene_quote for s in plan.task_selectors if s.selection.role == 'target'}
+            survey = (next_input and plan.task.scope == 'all' and target_quotes
+                      and target_quotes <= {s.scene_quote for s in subjects})
+            options = {'source_survey': {'instruction': controller.state['instruction'], 'targets': sorted(target_quotes)}} if survey else {}
+            output = await controller.call_algorithm(controller.compiler.current_boxes, capture, subjects,
+                recent_releases=releases, completed_box_regions=reference['completed_box_regions'], **options)
+            rows, empty_proof = output if survey else (output, None)
             _check_capture(controller, context, capture, run_id)
             current_inventory = [*current_inventory, *rows]
             asked.update(s.scene_quote for s in subjects)
@@ -236,6 +241,12 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                 'observation_id': frame[1], 'generation': frame[0],
                 'reason': 'next_input_global_observation' if next_input else 'before_temporal_association',
                 'subjects': [s.scene_quote for s in subjects], 'boxes': [row.model_dump(mode='json') for row in rows]})
+            if empty_proof and empty_proof['empty'] and not any(row.scene_quote in target_quotes for row in current_inventory):
+                context['responses_target_order'] = []
+                context['responses_source'] = {'status': 'EMPTY_CONFIRMED', 'observation_id': frame[1],
+                    'generation': frame[0], 'request_hash': empty_proof['request_hash'], 'source': 'current_camera_boxes'}
+                controller.emit('source_survey', '来源区完整可见且没有余件', context['responses_source'])
+                return context['responses_source']
         if not first_frame:
             reference['temporal_box_frame'] = frame
             reference['temporal_box_quotes'] = sorted(asked)
@@ -246,20 +257,30 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             proposals = [s for s in plan.task_selectors if s.selection.role in {'target', 'destination', 'reference', 'support'}
                          and s.selection.binding_mode == 'once' and isinstance(grounded_refs.get(s.ref), str)]
         source_requested = plan.task.scope == 'all' and not scene_only
-        frame_state = (frame, tuple(row.proposal_id for row in boxes), tuple(s.ref for s in proposals), source_requested)
+        landing = None
+        target = controller.state.get('target_id')
+        receipt = context.get('pending_landings', {}).get(target)
+        if (receipt and frame[1] == (context.get('post_place_capture') or {}).get('observation_id')
+                and receipt.get('generation') == capture['generation'] and not next_input):
+            from ..agent.placement_verification import landing_region
+            table = (context.get('observation') or {}).get('demo_tables', {}).get('tables', {}).get(receipt['support_entity_id'])
+            landing = landing_region(capture, receipt, table)
+        frame_state = (frame, tuple(row.proposal_id for row in boxes), tuple(s.ref for s in proposals), source_requested,
+                       landing['release_feedback_id'] if landing else None)
         prior_result = context.get('_responses_assignment', {})
         if tracked == set():
             # The local map inherits all unchanged obstacles; there is no identity question on this exposure.
             assignment = {'groups': [], 'hold': [], 'reject': [], 'selector_groups': {},
                 'source_state': 'NOT_REQUESTED', 'request_hash': None, 'observation_id': frame[1], 'generation': frame[0]}
-        elif prior_result.get('key') == frame_state:
+        elif (prior_result.get('key', ())[:4] == frame_state[:4]
+              and (landing is None or prior_result['key'] == frame_state)):
             assignment = prior_result['answer']
         else:
             controller.compiler.audit = audit
             assignment = await controller.call_algorithm(controller.compiler.assign_instances, capture,
                 boxes, {i: active[i] for i in required}, reference, proposals,
                 instruction=controller.state['instruction'], task=plan.task, bound_refs=grounded_refs,
-                inspect_source=source_requested, post_release=later or bool(context.get('pending_landings')))
+                inspect_source=source_requested, post_release=later or bool(context.get('pending_landings')), landing=landing)
             context['_responses_assignment'] = {'key': frame_state, 'answer': assignment}
             _check_capture(controller, context, capture, run_id)
         reference['responses_assignments'] = assignment

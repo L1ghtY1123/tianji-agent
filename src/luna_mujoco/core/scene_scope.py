@@ -1,4 +1,4 @@
-"""Read the explicit scene before any task observation or compilation."""
+"""Split optional scene declarations from the requested action."""
 import re
 
 
@@ -6,7 +6,10 @@ def scene_sections(instruction):
     text = instruction.strip()
     first = re.match(r'(?:场景|scene)[ \t]*[:：]', text, re.IGNORECASE)
     if not first:
-        raise ValueError('请先补充场景段，例如“场景：一张桌子、一个黑色 CAD 物体、两个蓝色盒子。”')
+        task = re.sub(r'^(?:任务|task)[ \t]*[:：]', '', text, flags=re.IGNORECASE).strip()
+        if not any(c.isalnum() for c in task):
+            raise ValueError('请输入机器人需要执行的任务。')
+        return '', task
     body = text[first.end():]
     task_header = re.search(r'(?:任务|\btask)[ \t]*[:：]', body, re.IGNORECASE)
     if task_header:

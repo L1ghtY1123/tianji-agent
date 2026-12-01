@@ -707,27 +707,13 @@ class PolicyController(RobotOperations):
             attempts.append(observation['observation_id'])
             outcome, overlay = placement_evidence(receipt, observation, goal=record.get('placement_goal'))
             if 'visual_region' in outcome:
-                masks = {cam: {'ID' + i: m for i, m in {
-                    **view.get('identity_masks', {}), **view.get('instance_masks', {})}.items()
-                    if i in {identifier, receipt['support_entity_id']}} for cam, view in observation['views'].items()}
-                name = outcome['position_name']
-                from ..agent.placement_verification import placement_question
-
-                query = placement_question(outcome)
-                cameras = [c for c in ('3', '2', '1') if c in overlay]
-                judged = await self._judge(context, [query], include_task=False, reference={}, extra={
-                    'verification_scope': 'placement_relation', **{k: outcome[k] for k in (
-                        'target_id', 'support_entity_id', 'position_name', 'goal_quote', 'geometry', 'measured_relation') if k in outcome},
-                    'visual_camera_ids': cameras, 'visual_regions': overlay,
-                    'visual_masks': masks, 'visual_modalities': ['rgb']})
-                choice = judged['judgments'][query.name]['value']
-                passed = choice == 'inside'
-                outcome.update(decision='met' if passed else 'not_confirmed', selected_choice=choice,
-                    request_hash=judged['evidence']['request_hash'], source='post_release_decisions_rgbd',
-                    reason='marked_region_overlap_verdict', status='inside' if passed else 'unconfirmed')
+                from ..agent.placement_verification import apply_landing_judgment
+                assignment = (context.get('_responses_assignment') or {}).get('answer', {})
+                outcome = apply_landing_judgment(outcome, overlay, observation, assignment)
             state = outcome['status']
             key = f"{self.run_id}:landing:{receipt['binding_id']}:{observation['observation_id']}"
-            fields = {'current_region': None, 'confirmed_observation_id': None} if state == 'outside' else {}
+            status = {'inside': 'confirmed', 'outside': 'outside_destination', 'unconfirmed': 'position_unconfirmed'}[state]
+            fields = {'transport_status': status, 'current_region': None, 'confirmed_observation_id': None}
             if state == 'inside':
                 fields.update(current_region=record.get('destination_ref', receipt['destination_id']),
                               confirmed_observation_id=observation['observation_id'])
@@ -736,12 +722,9 @@ class PolicyController(RobotOperations):
             operation = ObjectOperation(entity_id=identifier, event_key=key, kind='observed_landing',
                 observation_id=observation['observation_id'], observed_landing=outcome, evidence=outcome, **fields)
             self.record_object_operation(context, operation)
-            if 'observed_support' in fields:
-                record['observed_support'] = fields['observed_support']
+            record.update(fields)
             record['observed_landing'] = outcome
             if state == 'inside':
-                record.update(current_region=record.get('destination_ref', record['destination_id']),
-                              confirmed_observation_id=observation['observation_id'])
                 self.task_progress.refresh_completion(identifier)
             self.task_progress.ledger_revision += 1
             titles = {'inside': '放置后观测：目标位于目的区域', 'outside': '放置后观测：目标明确在目的区域外',

@@ -162,48 +162,8 @@ def gripper_detail_content(capture, arm):
         annotation='Unscaled close view of the finger contact area around the calibrated front TCP.')
 
 
-def placement_detail_content(capture, regions, masks, target, support):
-    """Show one current RGB crop containing the target mask and the physical patch outline."""
-    best = None
-    for cam, patches in regions.items():
-        mask = masks.get(cam, {}).get('ID' + target)
-        if mask is None or not np.any(mask) or not patches or cam not in capture['views']:
-            continue
-        rows, cols = np.nonzero(mask)
-        height, width = mask.shape
-        polygon = np.asarray(patches[0]['polygon']) * [width, height]
-        if np.any(polygon.max(0) < 0) or np.any(polygon.min(0) >= [width, height]):
-            continue
-        full = bool(np.all(polygon >= 0) and np.all(polygon < [width, height]))
-        score = (full, len(rows))
-        if best is None or score > best[0]:
-            best = score, cam, mask, polygon, rows, cols
-    if best is None:
-        return []
-    _, cam, mask, polygon, rows, cols = best
-    rgb = np.asarray(capture['views'][cam]['rgb']).copy()
-    support_mask = masks.get(cam, {}).get('ID' + support)
-    if support_mask is not None:
-        rgb[support_mask] = (.68 * rgb[support_mask] + .32 * np.array([40, 230, 50])).astype(np.uint8)
-    rgb[mask] = (.45 * rgb[mask] + .55 * np.array([255, 100, 0])).astype(np.uint8)
-    image = Image.fromarray(rgb)
-    height, width = mask.shape
-    lo = np.maximum([0, 0], np.floor(np.minimum(polygon.min(0), [cols.min(), rows.min()])).astype(int) - 16)
-    hi = np.minimum([width, height], np.ceil(np.maximum(polygon.max(0), [cols.max(), rows.max()])).astype(int) + 17)
-    vertices = list(map(tuple, polygon))
-    ImageDraw.Draw(image).line(vertices + vertices[:1], fill=(0, 255, 255), width=2)
-    crop = image.crop((*lo.tolist(), *hi.tolist()))
-    scale = min(4., 500 / max(crop.size))
-    crop = crop.resize(tuple(max(1, round(v * scale)) for v in crop.size), Image.Resampling.BILINEAR)
-    return image_content(np.asarray(crop),modality='rgb',role='current',camera_id=cam,
-        observation_id=capture['observation_id'],generation=capture['generation'],
-        crop_pixels=[*lo.tolist(),*hi.tolist()],subject='ID'+target,
-        description=f'Magnified RGB. Orange tint marks target ID{target}. Green tint marks the visible '
-                    f'surface of support ID{support}. The cyan quadrilateral is its A patch.')
-
-
 def capture_content(capture, *, modalities=('rgb',), masks=None, boxes=None, role='current', camera_order=(),
-                    subject_crops=False, regions=None):
+                    subject_crops=False):
     """Depth has a fixed display scale because Decisions accepts images, not float arrays.
 
     Encoding is explicit and identical across captures. No per-frame normalization,
@@ -232,13 +192,7 @@ def capture_content(capture, *, modalities=('rgb',), masks=None, boxes=None, rol
                       subject_mask_labels=[label for label, mask in (masks or {}).get(camera, {}).items() if np.any(mask)])
         if 'rgb' in modalities:
             rgb = draw_subject_annotations(view['rgb'], (masks or {}).get(camera, {}), subject_boxes)
-            projected = (regions or {}).get(camera, [])
-            if projected:
-                from .observation_labels import raster_visual_annotations
-
-                rgb = raster_visual_annotations(rgb, [], regions=projected, label_layout='near_box')
-            region_metadata = {'projected_regions': projected} if projected else {}
-            content.extend(image_content(rgb, modality='rgb', **common, **region_metadata))
+            content.extend(image_content(rgb, modality='rgb', **common))
             if subject_crops:
                 height, width = view['rgb'].shape[:2]
                 for subject, box in subject_boxes.items():

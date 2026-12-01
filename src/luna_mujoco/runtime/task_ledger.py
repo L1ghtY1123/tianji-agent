@@ -173,8 +173,8 @@ class PolicyTaskProgress(TaskProgress):
             from ..named_positions import ON_OBJECT, TABLE_NAME
             proof = landing.get('measured_relation') or {}
             named = task.placement_position == TABLE_NAME
-            required_source = 'post_release_decisions_rgbd' if named else 'post_release_measured_rgbd'
-            if (landing.get('status') != 'inside' or landing.get('source') != required_source
+            accepted_sources = {'post_release_responses_rgbd', 'post_release_decisions_rgbd'} if named else {'post_release_measured_rgbd'}
+            if (landing.get('status') != 'inside' or landing.get('source') not in accepted_sources
                     or landing.get('position_name') != (task.placement_position or ON_OBJECT) or landing.get('target_id') != identifier
                     or landing.get('destination_id') != record.get('destination_id') or not record.get('release_feedback_id')
                     or landing.get('release_feedback_id') != record['release_feedback_id']

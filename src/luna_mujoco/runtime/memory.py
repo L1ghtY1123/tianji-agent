@@ -66,7 +66,7 @@ def release_memory_changes(entity, execution, attempt, result):
         destination_ref = execution.get('destination_ref', execution['destination_id'])
         release['confirmed_observation_id'] = observation_id
         changes.update(current_region=None, confirmed_observation_id=None,
-            transport_status='confirmed', transfers=({'destination_id': execution['destination_id'],
+            transport_status='released', transfers=({'destination_id': execution['destination_id'],
                 'destination_ref': destination_ref, 'transfer_index': release['transfer_index'],
                 'arm': execution['arm'], 'observation_id': observation_id, 'release_feedback_id': feedback},))
     elif not release.get('confirmed_observation_id') and bound_visual:

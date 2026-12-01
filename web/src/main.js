@@ -126,7 +126,8 @@ function element(tag, className, text) {
 function taskInstruction() {
   const scene = byId('scene-description').value.trim();
   const task = byId('instruction').value.trim();
-  return scene && task ? `场景：${scene}\n任务：${task}` : '';
+  if (!task) return '';
+  return scene ? `场景：${scene}\n任务：${task}` : task;
 }
 
 function renderControls() {
@@ -173,7 +174,7 @@ function renderControls() {
   const errors = prep?.details?.observation_errors?.map(item => item.error) ?? [];
   const reason = blocker || (prep?.state === 'failed' ? [prep.error, ...new Set(errors)].join(':') : '');
   const prepareHint = reason ? errorMessage(reason).split('（')[0] : '点击准备设备，等待实测反馈和三相机就绪。';
-  byId('start-hint').textContent = state.busy ? '请求处理中…' : state.run.status === 'running' ? '任务运行中' : state.run.algorithm_pending ? '等待后台算法返回' : !instruction ? '请填写场景描述和任务描述。' : tooLong ? '场景和任务合计最多 4000 字（含段落标签）。' : !confirmed ? prepareHint : planningEditor.dirty ? '请先应用算法参数。' : '设备就绪，每次任务观测重新检查三相机。';
+  byId('start-hint').textContent = state.busy ? '请求处理中…' : state.run.status === 'running' ? '任务运行中' : state.run.algorithm_pending ? '等待后台算法返回' : !instruction ? '请填写任务描述。' : tooLong ? '场景和任务合计最多 4000 字（含段落标签）。' : !confirmed ? prepareHint : planningEditor.dirty ? '请先应用算法参数。' : '设备就绪，每次任务观测重新检查三相机。';
   byId('open-planning').classList.toggle('has-draft', planningEditor.dirty);
 }
 

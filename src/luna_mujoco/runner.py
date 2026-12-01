@@ -141,11 +141,12 @@ class Runner:
             return
         summary = {key: evidence.get(key) for key in
                    ('observation_id', 'request_hash', 'elapsed_s', 'http_status', 'error',
-                    'model_call', 'validation_errors', 'call_id', 'transport_attempt')}
+                    'model_call', 'validation_errors', 'call_id', 'transport_attempt', 'client_http_phases_s')}
         summary.update(artifact=artifact, question_count=len(evidence['request'].get('questions', [])),
                        purpose=evidence.get('purpose'), endpoint=evidence.get('endpoint', '/v1/decisions'),
                        response=evidence.get('response'))
         if 'http_finished_monotonic_s' in evidence:
+            summary['provider_processing_ms'] = (evidence.get('response_headers') or {}).get('openai-processing-ms')
             summary['request_start_s'] = evidence['http_started_monotonic_s'] - self.run_started_at
             summary['request_end_s'] = evidence['http_finished_monotonic_s'] - self.run_started_at
         summary['image_selection'] = evidence.get('image_selection')
@@ -156,6 +157,7 @@ class Runner:
         if summary['endpoint'] == '/v1/responses':
             revision = (summary.get('model_call') or {}).get('attempt', 0)
             title = ('Responses 当前三相机框选' if summary['purpose'] == 'current_camera_boxes' else
+                     'Responses 同物关联与任务角色' if summary['purpose'] == 'scene_identity_and_roles' else
                      'Responses 物体记忆更新' if summary['purpose'] == 'update_object_memory' else
                      f'Responses 图校验修订 {revision}' if revision else 'Responses 初始任务编排')
         if evidence.get('missing_required_subjects'):
@@ -1107,9 +1109,10 @@ class Runner:
         fresh = self.measured_state(context, motion_only=True)
         checked_start = np.asarray(phases['approach']['positions_rad'][0])
         measured = np.asarray(fresh['arms'][arm]['joints_rad'])
-        if not joint_feedback_matches(measured, checked_start):
+        if kind == 'grasp' or not joint_feedback_matches(measured, checked_start):
             command = self.prepare_command(planned['phases']['approach'], feedback=fresh)
-            options = {'contact_goal_pose_world': planned['T_world_tcp']} if kind == 'grasp' else {}
+            options = {'contact_goal_pose_world': planned['T_world_tcp'],
+                       'previous_check': planned.get('command_checks', {}).get('approach')} if kind == 'grasp' else {}
             checks['approach'] = await self.validate_motion(context,
                 'approach_grasp' if kind == 'grasp' else 'approach', command, binding,
                 measured_observation=fresh, **options)
@@ -1468,15 +1471,15 @@ class Runner:
             await self.execution_stage(context, 'open_gripper', self.open_gripper, context, motion_id=motion_id)
             feedback = self.measured_state(context)
             phases = copy.deepcopy(plan['phases'])
-            phases['approach'] = self.prepare_command(phases['approach'], feedback=feedback)
             checks = {}
             checking = {key: feedback[key] for key in ('generation', 'observation_id', 'feedback_time')}
             checking['arms'] = copy.deepcopy(feedback['arms'])
-            for phase, check_phase in (('approach', 'approach_grasp'), ('grasp', 'grasp')):
-                checks[phase] = await self.validate_motion(context, check_phase, phases[phase],
-                    measured_observation=checking, contact_goal_pose_world=plan['T_world_tcp'],
-                    previous_check=plan.get('command_checks', {}).get(phase))
-                checking['arms'][arm]['joints_rad'] = phases[phase]['positions_rad'][-1]
+            # Grasp, closure and lift start at planned phase boundaries. The approach starts at the live arm.
+            checking['arms'][arm]['joints_rad'] = phases['approach']['positions_rad'][-1]
+            checks['grasp'] = await self.validate_motion(context, 'grasp', phases['grasp'],
+                measured_observation=checking, contact_goal_pose_world=plan['T_world_tcp'],
+                previous_check=plan.get('command_checks', {}).get('grasp'))
+            checking['arms'][arm]['joints_rad'] = phases['grasp']['positions_rad'][-1]
             checks['closure'] = await self.validate_motion(context, 'grasp_closure',
                 {'positions_rad': [checking['arms'][arm]['joints_rad']], 'dt': .02},
                 measured_observation=checking)

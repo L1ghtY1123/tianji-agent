@@ -110,14 +110,7 @@ class DecisionsJudgments(VisualAPI):
         else:
             content.extend(capture_content(visual_capture, modalities=modalities,
                 masks=context.get('visual_masks'), boxes=context.get('visual_boxes'), camera_order=(primary,) if primary else (),
-                subject_crops=context.get('subject_crops', False), regions=context.get('visual_regions')))
-            if context.get('visual_regions'):
-                from ..raw_visual_input import placement_detail_content
-                detail = (placement_detail_content(visual_capture, context['visual_regions'],
-                          context.get('visual_masks', {}), context['target_id'], context['support_entity_id'])
-                          if context.get('verification_scope') == 'placement_relation' else [])
-                content.extend(detail or capture_content({**capture, 'views': {'3': capture['views']['3']}},
-                                                         modalities=('rgb',)))
+                subject_crops=context.get('subject_crops', False)))
         content.extend(reference_content(reference if requests[0].name != 'object_held' else None,
             modalities=tuple(context.get('reference_modalities', ('rgb',))), current_capture=capture,
             subject_crops=context.get('verification_scope') == 'grasp_result'))

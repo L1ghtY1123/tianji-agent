@@ -11,7 +11,6 @@ SCOPE_FIELDS = {
                          'remaining_user_order', 'missing_required_ids', 'unresolved_membership', 'unassociated_candidates'},
     'policy_condition': {'task', 'object_task', 'policy_bindings'},
     'task_completion': {'task', 'object_task'},
-    'placement_relation': {'target_id', 'support_entity_id', 'position_name', 'goal_quote', 'measured_relation'},
 }
 
 

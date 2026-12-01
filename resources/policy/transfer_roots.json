@@ -1,0 +1,65 @@
+{
+  "transfer_once": {
+    "version": 2,
+    "id": "transfer_once",
+    "nodes": [
+      {"type": "skill", "id": "ground", "skill": "ground_task", "arguments": {}},
+      {"type": "subgraph", "id": "transfer", "subgraph_id": "one_transfer"},
+      {"type": "subgraph", "id": "return_observe", "subgraph_id": "return_policy"},
+      {"type": "skill", "id": "verify", "skill": "verify_task_completion", "arguments": {}},
+      {"type": "end", "id": "done", "status": "success", "reason": "Task evidence accepted."},
+      {"type": "end", "id": "failed", "status": "failure", "reason": "Skill failed."},
+      {"type": "end", "id": "unconfirmed", "status": "unknown", "reason": "Evidence unconfirmed."}
+    ],
+    "subgraphs": [
+      {"id": "one_transfer", "template": "single_arm_transfer_v1", "arguments": {}},
+      {"id": "return_policy", "template": "return_observe_v1", "arguments": {}}
+    ],
+    "entry": "ground",
+    "on_failure": {"target": "failed", "max_traversals": 1},
+    "on_unknown": {"target": "unconfirmed", "max_traversals": 1},
+    "edges": [
+      {"sources": ["ground"], "outcomes": ["success"], "target": "transfer", "max_traversals": 1},
+      {"sources": ["transfer"], "outcomes": ["success"], "target": "return_observe", "max_traversals": 1},
+      {"sources": ["return_observe"], "outcomes": ["success"], "target": "verify", "max_traversals": 1},
+      {"sources": ["verify"], "outcomes": ["success"], "target": "done", "max_traversals": 1}
+    ]
+  },
+  "transfer_each": {
+    "version": 2,
+    "id": "transfer_each",
+    "nodes": [
+      {"type": "skill", "id": "ground", "skill": "ground_task", "arguments": {}},
+      {"type": "subgraph", "id": "survey", "subgraph_id": "initial_map"},
+      {"type": "skill", "id": "select", "skill": "select_target", "arguments": {}},
+      {"type": "subgraph", "id": "deliver", "subgraph_id": "transfer"},
+      {"type": "subgraph", "id": "return_view", "subgraph_id": "return_map"},
+      {"type": "skill", "id": "remaining", "skill": "check_remaining_inputs", "arguments": {}},
+      {"type": "subgraph", "id": "refresh", "subgraph_id": "next_map"},
+      {"type": "skill", "id": "complete", "skill": "verify_task_completion", "arguments": {}},
+      {"type": "end", "id": "done", "status": "success", "reason": "Task evidence accepted."},
+      {"type": "end", "id": "failed", "status": "failure", "reason": "Skill failed."},
+      {"type": "end", "id": "unconfirmed", "status": "unknown", "reason": "Evidence unconfirmed."}
+    ],
+    "subgraphs": [
+      {"id": "initial_map", "template": "observe_map_v1", "arguments": {}},
+      {"id": "transfer", "template": "single_arm_transfer_v1", "arguments": {}},
+      {"id": "return_map", "template": "return_observe_v1", "arguments": {}},
+      {"id": "next_map", "template": "next_input_map_v1", "arguments": {}}
+    ],
+    "entry": "ground",
+    "on_failure": {"target": "failed", "max_traversals": 1},
+    "on_unknown": {"target": "unconfirmed", "max_traversals": 1},
+    "edges": [
+      {"sources": ["ground"], "outcomes": ["success"], "target": "survey", "max_traversals": 1},
+      {"sources": ["survey"], "outcomes": ["success"], "target": "select", "max_traversals": 1},
+      {"sources": ["select"], "outcomes": ["success"], "target": "deliver", "max_traversals": 1024},
+      {"sources": ["deliver"], "outcomes": ["success"], "target": "return_view", "max_traversals": 1024},
+      {"sources": ["return_view"], "outcomes": ["success"], "target": "remaining", "max_traversals": 1024},
+      {"sources": ["remaining"], "outcomes": ["success"], "target": "refresh", "max_traversals": 1024},
+      {"sources": ["refresh"], "outcomes": ["success"], "target": "select", "max_traversals": 1024},
+      {"sources": ["select", "remaining"], "outcomes": ["empty"], "target": "complete", "max_traversals": 1},
+      {"sources": ["complete"], "outcomes": ["success"], "target": "done", "max_traversals": 1}
+    ]
+  }
+}

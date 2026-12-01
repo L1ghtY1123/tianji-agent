@@ -25,6 +25,7 @@ export function archivedTemplateDeclarations(archive, previous = {}) {
     .flatMap(item => item.content ?? []).filter(part => part.type === 'output_text').map(part => part.text).join('');
   let raw;
   try { raw = JSON.parse(text); } catch { return {}; }
+  raw = raw.result ?? raw;
   const templates = raw.root !== undefined || raw.remove_subgraph_ids !== undefined ? {...previous} : {};
   for (const id of raw.remove_subgraph_ids ?? []) delete templates[id];
   for (const scope of raw.graph?.subgraphs ?? raw.subgraphs ?? []) {
@@ -85,7 +86,10 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
     const responses = events.filter(event => event.kind === 'visual_decisions_call'
       && event.data?.endpoint?.endsWith('/responses'));
     const boxCalls = responses.filter(event => event.data.purpose === 'current_camera_boxes');
-    const proposals = responses.filter(event => event.data.purpose !== 'current_camera_boxes');
+    const evidenceLabels = {current_camera_boxes: '三相机框选', scene_identity_and_roles: '实例关联与任务角色', update_object_memory: '物体记忆更新'};
+    const evidenceCalls = responses.filter(event => Object.hasOwn(evidenceLabels, event.data.purpose));
+    const associations = evidenceCalls.filter(event => event.data.purpose === 'scene_identity_and_roles');
+    const proposals = responses.filter(event => !Object.hasOwn(evidenceLabels, event.data.purpose));
     const sources = [...(proposals.length ? proposals : rejected.slice(0, 1)), ...accepted];
     container.replaceChildren(element(container, 'p', sources.length ? '正在读取归档编排…' : '此实验尚未归档 Responses 编排。', 'muted'));
     const versions = await Promise.all(sources.map(async (event, index) => {
@@ -148,11 +152,11 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
     const duringExecution = proposals.filter(event => executionStart >= 0 && events.indexOf(event) > executionStart).length;
     container.append(element(container, 'p', executionStart < 0
       ? `Responses ${proposals.length} 次；尚无工作流节点执行记录。初稿与修订版本分别保留。`
-      : `Responses：开局编译 ${proposals.length - duringExecution} 次（含图校验修订），执行中编排 ${duringExecution} 次，三相机框选 ${boxCalls.length} 次。第一个 graph 节点从事件 #${events[executionStart].id} 开始。`, 'graph-view-note'));
-    for (const call of boxCalls) {
+      : `Responses：开局编译 ${proposals.length - duringExecution} 次（含图校验修订），执行中编排 ${duringExecution} 次，三相机框选 ${boxCalls.length} 次，实例关联 ${associations.length} 次。第一个 graph 节点从事件 #${events[executionStart].id} 开始。`, 'graph-view-note'));
+    for (const call of evidenceCalls) {
       const params = new URLSearchParams({view: 'observations', run: runId,
         observation: call.data.observation_id ?? `request-${call.id}`, call: String(call.id)});
-      const link = element(container, 'a', `查看 Responses 三相机框选 · 事件 #${call.id}`);
+      const link = element(container, 'a', `查看 Responses ${evidenceLabels[call.data.purpose]} · 事件 #${call.id}`);
       link.href = '#replay?' + params;
       container.append(link);
     }

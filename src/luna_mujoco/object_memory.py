@@ -79,6 +79,9 @@ class ObjectMemory:
         record = self._entities[operation.entity_id]
         changes = operation.model_dump(exclude_unset=True, exclude={
             'entity_id', 'event_key', 'kind', 'evidence', 'transfers', 'observation_id'})
+        if operation.kind == 'release_opened':
+            # A measured opening invalidates the pregrasp view of this instance.
+            changes['visibility'] = 'unknown'
         transfers = list(record.transfers)
         seen = {row['observation_id']: row for row in transfers}
         for transfer in operation.transfers:

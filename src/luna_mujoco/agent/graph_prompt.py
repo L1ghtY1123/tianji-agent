@@ -9,8 +9,8 @@ plausible but indistinct, return a plan with initial_visibility=uncertain on its
 checks that subject on this same frozen RGBD once and stops before execution if it cannot confirm it.
 Otherwise return result with one TaskSpec, scene_inventory, task_selectors, destination_regions and a
 version=2 explicit policy graph. Give each selector its visibility across the three cameras.
-The scene paragraph describes the initial time only. Only named subjects can be registered throughout the task. Unlisted surfaces in head camera 3 depth enter the anonymous collision map. Its counts, positions and support relations may change after capture; use fresh RGBD and action receipts for later facts. Only declared_scene_text authorizes initial visual subjects. Extract every declared class into declared_objects,
-including temporarily unseen classes. Copy its distinguishing noun phrase including qualifiers as scene_quote.
+The scene paragraph describes the initial time only. Only classes in the initial declared_objects list can be registered throughout this task. Unlisted surfaces in head camera 3 depth enter the anonymous collision map. Its counts, positions and support relations may change after capture; use fresh RGBD and action receipts for later facts. When declared_scene_text is present, extract its declared classes only, including temporarily unseen classes. Copy exact distinguishing noun phrases as scene_quote.
+When it is empty, describe physical classes from the three initial images, including observed intrinsic colors. Keep an exact phrase from the action for a requested but currently unseen class. Add visible supports, bins and relevant obstacles. A class absent from both the request and the three camera proposals is invalid. Ground required support tables in camera 3. Preserve the user's source and destination.
 Use one entry for repeated instances of the same description. Give a precise English SAM3 phrase retaining
 only explicitly stated colors and physical description (black CAD object -> black mechanical part). For a table with no stated color use table, color=unknown, color_quote=null. Translate an explicit count into declared_count. Inventory only visible instances of these
 declarations in cameras where their surfaces are actually identifiable. Omit a box when the wrist sees only floor, background, or an unidentifiable edge. Do not make a box for each declaration in each view. Each proposal and selector uses scene_index, the one-based index in declared_objects. The compiler copies its exact scene_quote.
@@ -151,6 +151,12 @@ updates preserve geometry but advance the database version. Planning never uses 
 A visual router judges one current image fact. Any unknown result ends execution.
 
 GRAPH AND DATA
+For an ordinary pick-and-place returning to observation, select a compact root in the graph field.
+transfer_once (scope ids, exactly one named input): ground_task -> single_arm_transfer_v1 -> return_observe_v1 -> verify_task_completion.
+transfer_each (scope all/count): ground_task -> observe_map_v1 -> select_target -> single_arm_transfer_v1 -> return_observe_v1 ->
+check_remaining_inputs -> next_input_map_v1 -> select_target, with empty leading to verify_task_completion.
+Set target_id to its selector ref for once, or $selected for each. Supply destination_id, destination_kind and release_mode.
+Both templates expose all skills and stop on failure or unconfirmed evidence. For other tasks author the full version 2 graph.
 Every scope declares its nodes, entry, explicit terminal nodes and local route groups. A group has
 sources,outcomes,target,max_traversals and declares exactly their Cartesian product. on_failure and
 on_unknown optionally declare common destinations; explicit routes override those defaults. Router
@@ -221,6 +227,7 @@ def graph_context(context, *, skill_detail='compact'):
     if skill_detail == 'compact':
         result['skill_catalog'] = {name: {key: value for key, value in contract.items()
             if key not in {'id', 'capability'}} for name, contract in context.get('skill_catalog', {}).items()}
+        result.pop('skill_instructions', None)
         for name, contract in result['skill_catalog'].items():
             contract['description'] = context['skill_catalog'][name].get('capability', contract['description'])
         outcomes = [contract.get('outcome_contract', {}) for contract in result['skill_catalog'].values()]

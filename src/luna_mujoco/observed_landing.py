@@ -41,7 +41,6 @@ def release_frame_is_current(receipt, observation):
 def placement_evidence(receipt, observation, *, goal=None):
     """Collect current visual and metric evidence for the bound placement instruction."""
     from .named_positions import IN_BOX, ON_OBJECT, TABLE_NAME
-    from .observation_labels import project_placement_regions
 
     from .demo_transfer_verification import release_execution_evidence_id
 
@@ -80,41 +79,24 @@ def placement_evidence(receipt, observation, *, goal=None):
     if not target_visible:
         return {**pending, 'reason': 'current_target_identity_missing'}, {}
     plain = name in (IN_BOX, ON_OBJECT)
-    if target_visible:
-        relation = 'in' if name == IN_BOX else 'on'
-        proof = measured_relation(observation, target, support, relation)
-        pending.update(measured_relation=proof, source='post_release_measured_rgbd', reason=proof['reason'])
-        if proof['status'] != 'yes' or plain:
-            state = {'yes': 'inside', 'no': 'outside', 'unknown': 'unconfirmed'}[proof['status']]
-            return {**pending, 'status': state}, {}
-    elif plain:
-        return {**pending, 'reason': 'current_target_identity_missing'}, {}
-    if name == TABLE_NAME:
-        if not table:
-            return {**pending, 'reason': 'support_not_remeasured'}, {}
-        from .demo_geometry import table_height_at
-        height = float(table_height_at(table, region['center_world_xy_m']))
-        support_polygon = table.get('surface_polygon_world_xy_m')
-    else:
+    relation = 'in' if name == IN_BOX else 'on'
+    proof = measured_relation(observation, target, support, relation)
+    pending.update(measured_relation=proof, source='post_release_measured_rgbd', reason=proof['reason'])
+    if proof['status'] != 'yes' or plain:
+        state = {'yes': 'inside', 'no': 'outside', 'unknown': 'unconfirmed'}[proof['status']]
+        return {**pending, 'status': state}, {}
+    if name != TABLE_NAME:
         raise ValueError('invalid_placement_relation:' + str(name))
-    if config.get('name') != name or support_polygon is None:
+    if not table:
+        return {**pending, 'reason': 'support_not_remeasured'}, {}
+    from .agent.placement_verification import landing_region
+
+    patch = landing_region(observation, receipt, table)
+    if patch is None:
         return {**pending, 'reason': 'named_support_geometry_missing'}, {}
-    resolved = config
-    square = np.asarray(region['polygon_world_xy_m'], float)
-    layout = {**region, **resolved, 'center_world_xy_m': resolved['center_world_xy_m'],
-              'floor_z_m': height, 'region_polygon_world_xy_m': square.tolist(),
-              'support_entity_id': support, 'observation_id': obs_id}
-    layout['center_world_xyz_m'] = [*resolved['center_world_xy_m'], height]
-    layout['polygon_world_xyz_m'] = np.column_stack((square, table_height_at(table, square))).tolist()
-    projections = project_placement_regions(observation, [{'region_id': receipt['region_id'], 'layout': layout,
-                'layout_revision': region['layout_revision']}], require_visible_support=False)
-    overlays = {p['camera_id']: [p] for p in projections if any(
-        target in observation['views'][p['camera_id']].get(field, {}) for field in ('identity_masks', 'instance_masks'))}
-    overlays = {cam: patches for cam, patches in overlays.items()
-                if np.all(np.min(patches[0]['polygon'], axis=0) < 1)
-                and np.all(np.max(patches[0]['polygon'], axis=0) >= 0)}
+    overlays = {cam: rows for cam, rows in patch['regions'].items() if any(
+        target in observation['views'][cam].get(field, {}) for field in ('identity_masks', 'instance_masks'))}
     if not overlays:
         return {**pending, 'reason': 'marked_region_out_of_view'}, {}
     return {**pending, 'reason': 'identified_target_and_projected_region',
-                'visual_region': {'layout_revision': region['layout_revision'],
-                                  'criterion': 'overlap_or_edge_contact'}}, overlays
+            'visual_region': {'layout_revision': region['layout_revision'], 'criterion': 'overlap_or_edge_contact'}}, overlays

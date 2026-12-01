@@ -64,6 +64,6 @@ if __name__ == "__main__":
     target.parent.mkdir(parents=True, exist_ok=True)
     startup_environment = dict(os.environ)
     console_target.apply(target)
-    watched = (ROOT / "src", ROOT / "skill_catalog", target.parent)
+    watched = (ROOT / "src", ROOT / "skill_catalog", ROOT / "resources/policy", target.parent)
     if asyncio.run(serve_until_change(create_app(), watched)):
         os.execve(sys.executable, [sys.executable, "-m", "luna_mujoco.dev_server"], startup_environment)

@@ -51,7 +51,7 @@ def _history(content, reference, entities):
 
 
 def scene_assignments(client, capture, rows, entities, reference, selectors, *, instruction, task, bound_refs,
-                      inspect_source, post_release):
+                      inspect_source, post_release, landing=None):
     boxes = {}
     for camera, prefix in CAMERAS.items():
         for n, row in enumerate(row for row in rows if row.camera_id == camera and row.bbox):
@@ -87,14 +87,27 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         'inspect_source': inspect_source, 'after_release': post_release,
         'active_history': {key: {k: entity.get(k) for k in (
             'description', 'color', 'kind', 'last_motion_receipt', 'current_region')} for key, entity in entities.items()}}
+    if landing:
+        schema['properties']['landing'] = _record({'group': _choice([*named_groups, 'NONE']),
+            'camera': _choice([*landing['regions'], 'NONE']), 'verdict': _choice(['inside', 'outside', 'not_confirmed'])})
+        schema['required'].append('landing')
+        state['released_target_and_region'] = {k: v for k, v in landing.items() if k != 'regions'}
+        rules += (' In the annotated CURRENT views decide whether material of the released target occupies or touches the marked '
+                  'region A. Compare visible object pixels to the outline, not its detection rectangle. '
+                  'Return the group that is the released ID and the camera witnessing your answer. '
+                  'Clear separation is outside; if identity, patch or contact cannot be established use not_confirmed.')
     content = [_text(state)]
     _history(content, reference, entities)
     for camera in CAMERAS:
         selected = {k: r for k, r in boxes.items() if r.camera_id == camera}
+        rgb = draw_subject_annotations(capture['views'][camera]['rgb'], {}, {k: r.bbox for k, r in selected.items()})
+        patches = landing['regions'].get(camera, []) if landing else []
+        if patches:
+            from ..observation_labels import raster_visual_annotations
+            rgb = raster_visual_annotations(rgb, [], regions=patches, label_layout='near_box')
         content.extend([_text({'current_camera': camera, 'frame': capture['observation_id'],
-                               'labels': {k: r.scene_quote for k, r in selected.items()}}),
-                        image_part(draw_subject_annotations(capture['views'][camera]['rgb'], {},
-                                                          {k: r.bbox for k, r in selected.items()}))])
+                               'labels': {k: r.scene_quote for k, r in selected.items()}, 'marked_region': bool(patches)}),
+                        image_part(rgb)])
     payload = {'model': client.model, 'reasoning': {'effort': client.reasoning_effort},
                'input': [{'role': 'developer', 'content': [_text(rules)]}, {'role': 'user', 'content': content}],
                'text': {'format': {'type': 'json_schema', 'name': 'scene_identity_and_roles', 'strict': True, 'schema': schema}}}
@@ -133,6 +146,8 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
             raise VisualDecisionError('responses_nonempty_source_declared_empty', evidence=evidence)
         for row in answer['groups']:
             row['proposals'] = [boxes[k].proposal_id for k in row['members']]
+        if landing:
+            answer['landing_context'] = landing
         return {**answer, 'request_hash': evidence['request_hash'], 'observation_id': capture['observation_id'],
                 'generation': capture['generation']}
 

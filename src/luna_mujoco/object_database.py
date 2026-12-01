@@ -66,17 +66,19 @@ class ObjectDatabase:
             connection.execute('''CREATE TABLE IF NOT EXISTS object_changes (
                 revision INTEGER PRIMARY KEY AUTOINCREMENT,
                 entity_id INTEGER NOT NULL REFERENCES entities(id),
-                previous_state_json TEXT,
                 state_json TEXT NOT NULL
             )''')
             connection.execute('''CREATE TRIGGER IF NOT EXISTS object_created
                 AFTER INSERT ON entities BEGIN
                 INSERT INTO object_changes(entity_id, state_json) VALUES (NEW.id, NEW.state_json);
                 END''')
+            connection.execute('CREATE INDEX IF NOT EXISTS changes_by_entity ON object_changes(entity_id, revision)')
+            trigger = connection.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='object_updated'").fetchone()
+            if trigger and 'previous_state_json' in trigger['sql']:
+                connection.execute('DROP TRIGGER object_updated')
             connection.execute('''CREATE TRIGGER IF NOT EXISTS object_updated
                 AFTER UPDATE OF state_json ON entities WHEN OLD.state_json != NEW.state_json BEGIN
-                INSERT INTO object_changes(entity_id, previous_state_json, state_json)
-                VALUES (NEW.id, OLD.state_json, NEW.state_json);
+                INSERT INTO object_changes(entity_id, state_json) VALUES (NEW.id, NEW.state_json);
                 END''')
 
     @property
@@ -104,10 +106,13 @@ class ObjectDatabase:
     def changes_since(self, revision):
         with self._transaction() as connection:
             return [{'revision': row['revision'], 'entity_id': str(row['entity_id']),
-                     'previous': json.loads(row['previous_state_json']) if row['previous_state_json'] else None,
+                     'previous': json.loads(row['preceding_state']) if row['preceding_state'] else None,
                      'state': json.loads(row['state_json'])}
-                    for row in connection.execute('SELECT * FROM object_changes WHERE revision>? ORDER BY revision',
-                                                  (revision,))]
+                    for row in connection.execute('''SELECT current.revision, current.entity_id, current.state_json,
+                        (SELECT prior.state_json FROM object_changes prior
+                         WHERE prior.entity_id=current.entity_id AND prior.revision<current.revision
+                         ORDER BY prior.revision DESC LIMIT 1) AS preceding_state
+                    FROM object_changes current WHERE revision>? ORDER BY revision''', (revision,))]
 
     def store_capture(self, capture, camera_ids=None):
         """Keep one reference exposure per selected camera, shared by all its IDs."""
@@ -117,7 +122,7 @@ class ObjectDatabase:
             return
         identifier = capture['observation_id']
         with self._transaction(write=True) as connection:
-            previous = connection.execute('SELECT * FROM captures WHERE observation_id=?', (identifier,)).fetchone()
+            previous = connection.execute('SELECT metadata_json FROM captures WHERE observation_id=?', (identifier,)).fetchone()
             metadata = {key: capture[key] for key in ('observation_id', 'generation', 'time') if key in capture}
             saved = {}
             if previous is not None:
@@ -127,9 +132,9 @@ class ObjectDatabase:
                 stored = set(prior.get('stored_camera_ids', prior.get('cameras', {})))
                 if cameras <= stored:
                     return
-                saved = dict(self._decode_rgbd(previous['rgb_npz']))
-                stored.update(k for k in saved if k in source)
-                cameras -= stored
+                encoded = connection.execute('SELECT rgb_npz FROM captures WHERE observation_id=?', (identifier,)).fetchone()
+                saved = dict(self._decode_rgbd(encoded['rgb_npz']))
+                cameras.difference_update(saved)
                 metadata = prior
             metadata.setdefault('cameras', {})
             for camera in cameras:
@@ -140,7 +145,7 @@ class ObjectDatabase:
                     saved['valid__' + camera] = view['valid_depth']
                     metadata['cameras'][camera] = {'intrinsics': view['intrinsics'],
                         'T_world_camera': np.asarray(view['T_world_camera']).tolist()}
-            metadata['stored_camera_ids'] = sorted(k for k in saved if k in source)
+            metadata['stored_camera_ids'] = sorted(k for k in saved if not k.startswith(('depth__', 'valid__')))
             encoded = _encode_arrays(saved)
             connection.execute('INSERT INTO captures VALUES (?, ?, ?) ON CONFLICT(observation_id) DO UPDATE SET '
                 'metadata_json=excluded.metadata_json, rgb_npz=excluded.rgb_npz',

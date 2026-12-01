@@ -65,7 +65,7 @@ class ObjectRecord(MemoryData):
     geometry_policy: dict[str, JsonValue] | None = None
     geometry_policy_instruction: str | None = None
     visibility: Literal['visible', 'unseen', 'unknown', 'occluded'] = 'unknown'
-    visual_visibility: str | None = None
+    visual_visibility: str | None = Field(default=None, exclude=True)  # Read older records; visibility carries the current state.
     observation_id: str | None = None
     first_head_relations: dict[str, JsonValue] | None = None
     last_head_relations: dict[str, JsonValue] | None = None

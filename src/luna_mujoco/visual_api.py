@@ -22,6 +22,28 @@ class VisualDecisionError(ValueError):
         self.evidence = evidence or {}
 
 
+class HttpPhaseTimings:
+    """Record transport durations only. HTTP headers and body contents stay outside this trace."""
+    phases = {'connect_tcp', 'start_tls', 'send_request_headers', 'send_request_body',
+              'receive_response_headers', 'receive_response_body'}
+
+    def __init__(self):
+        self.started = {}
+        self.seconds = {}
+
+    def __call__(self, event_name, info):
+        parts = event_name.rsplit('.', 2)
+        if len(parts) != 3 or parts[1] not in self.phases:
+            return
+        layer, phase, event = parts
+        key = (layer, phase)
+        if event == 'started':
+            self.started[key] = time.monotonic()
+        elif event in {'complete', 'failed'} and key in self.started:
+            elapsed = time.monotonic() - self.started.pop(key)
+            self.seconds[phase] = round(self.seconds.get(phase, 0.) + elapsed, 6)
+
+
 def merge_decision_evidence(records, capture, purpose):
     questions = {question['name']: {'request_hash': record['request_hash'],
                                   'observation_id': record['observation_id']}
@@ -217,13 +239,17 @@ class VisualAPI:
                 event['text_char_count'] = sum(len(part.get('text', ''))
                     for message in payload['input'] for part in message['content']) + len(
                         json.dumps(payload['questions'], ensure_ascii=False))
+            timings = HttpPhaseTimings()
+            options = {'extensions': {'trace': timings}} if isinstance(self.client, httpx.Client) else {}
             event['http_started_monotonic_s'] = time.monotonic()
             try:
                 response = (self.client or httpx).post('https://api.openai.com' + self.endpoint,
                     headers={'Authorization': 'Bearer ' + self.api_key}, json=payload,
-                    timeout=self.timeout_s, follow_redirects=False)
+                    timeout=self.timeout_s, follow_redirects=False, **options)
             finally:
                 event['http_finished_monotonic_s'] = time.monotonic()
+                if timings.seconds:
+                    event['client_http_phases_s'] = timings.seconds
             event['http_status'] = response.status_code
             event['elapsed_s'] = round(time.monotonic() - started, 3)
             event['response_headers'] = {name: response.headers[name]

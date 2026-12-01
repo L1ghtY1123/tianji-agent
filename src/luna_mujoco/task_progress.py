@@ -263,7 +263,7 @@ class TaskProgress:
         if confirmed:
             self.complete(identifier, observation_id=evidence['observation_id'])
             release['confirmed_observation_id'] = evidence['observation_id']
-            record['transport_status'] = 'confirmed'
+            record['transport_status'] = 'released'
         else:
             record['transport_status'] = 'awaiting_visual_confirmation'
         return confirmed

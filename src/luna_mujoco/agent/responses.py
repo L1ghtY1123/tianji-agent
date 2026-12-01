@@ -150,7 +150,7 @@ class ResponsesCompiler(VisualAPI):
         from .scene_grounding import scene_assignments
         return scene_assignments(self, capture, rows, entities, reference, selectors, **options)
 
-    def current_boxes(self, capture, subjects, *, recent_releases=(), completed_box_regions=()):
+    def current_boxes(self, capture, subjects, *, recent_releases=(), completed_box_regions=(), source_survey=None):
         """Locate anonymous categories in this exposure. Only the registrar assigns IDs."""
         from ..core.grounding import with_declared_color
         from .schema import SceneProposal
@@ -172,6 +172,10 @@ class ResponsesCompiler(VisualAPI):
                  for camera, labels in labels_by_camera.items()}
         schema = {'type': 'object', 'properties': views, 'required': cameras, 'additionalProperties': False}
         context = {'category_order_per_camera': labels_by_camera}
+        if source_survey:
+            schema['properties']['source_empty'] = {'type': 'boolean'}
+            schema['required'] = [*cameras, 'source_empty']
+            context['source_survey'] = source_survey
         if completed_box_regions:
             context['receiving_bin_interiors'] = boxed_object_hints(capture, completed_box_regions)
         if recent_releases:
@@ -185,6 +189,10 @@ class ResponsesCompiler(VisualAPI):
                   'Search the entire view even if the object landed elsewhere. Exclude robot parts, fixtures and background. '
                   'Use integer coordinates on a 0..1000 scale for both image axes. For each camera, return lists in '
                   'its exact category order, including [] for every absent category. Camera 3 is the head. Only camera 3 may report a table or tabletop. Never box a table in either wrist image. Use compact JSON.')
+        if source_survey:
+            prompt += (' Also inspect the source for the requested task. Set source_empty true only when the entire source '
+                       'is visible and contains no matching item. An occluded source, uncertain identity, or a visible '
+                       'target you cannot box requires false. Items in the receiving box do not belong to the source.')
         if completed_box_regions:
             prompt += ' ' + BOXED_OBJECT_RULE
         payload = {'model': self.model, 'reasoning': {'effort': self.reasoning_effort},
@@ -203,7 +211,8 @@ class ResponsesCompiler(VisualAPI):
             if not Draft202012Validator(schema).is_valid(result):
                 raise VisualDecisionError('current_boxes_invalid_schema', evidence=evidence)
             proposals = []
-            for camera, labelled in result.items():
+            for camera in cameras:
+                labelled = result[camera]
                 for label, boxes in zip(labels_by_camera[camera], labelled, strict=True):
                     for bbox in boxes:
                         for subject in categories[label]:
@@ -211,6 +220,8 @@ class ResponsesCompiler(VisualAPI):
                                 proposals.append(SceneProposal(camera_id=camera, scene_quote=subject.scene_quote,
                                     proposal_id=f'view-{camera}-{len(proposals)}',
                                     bbox=[v / 1000 for v in bbox], description=label))
+            if source_survey:
+                return proposals, {'empty': result['source_empty'], 'request_hash': evidence['request_hash']}
             return proposals
 
         return super().request(payload, capture, 'current_camera_boxes', parse)
@@ -252,7 +263,7 @@ class ResponsesCompiler(VisualAPI):
         if set(capture.get('views', {})) != {'1', '2', '3'}:
             raise VisualDecisionError('responses_requires_three_rgb_views')
         catalog = skill_catalog(self.registry)
-        from .graph_authoring import expand_graph_routes
+        from .graph_authoring import TransferRoot, expand_graph_routes, expand_transfer_root
         from .graph_prompt import FINAL_GRAPH_CHECK, graph_context
 
         model = InitialPlan
@@ -275,9 +286,16 @@ class ResponsesCompiler(VisualAPI):
             'configured_reference_ids into TaskSpec and skill/template arguments. Never replace '
             'hyphens with underscores, translate, shorten or create an alias. Visual entity refs '
             'must instead be declared in task_selectors. A configured region is not a new entity.')
+        if not context['declared_scene_text']:
+            protocol['scene_from_images'] = (
+                'No scene whitelist was supplied. Describe visually identifiable physical classes in the language of the request, '
+                'including directly observed intrinsic colors in scene_quote, color and color_quote, even if the task omits color. '
+                'For example a visibly blue container is a blue bin class. A selector for the left box can refer to this class '
+                'while its requested color remains unknown. Include task-relevant support and receiving geometry. Never infer a CAD code.')
         if self.compilation_memory is not None:
             context['compilation_memory'] = self.compilation_memory.snapshot(catalog)
         schema = response_schema(model, catalog)
+        schema['properties']['graph'] = {'anyOf': [TransferRoot.model_json_schema(), schema['properties']['graph']]}
         root_task = deepcopy(schema['$defs']['TaskSpec'])
         # The original instruction is an immutable input. Fill it from the frozen request.
         del root_task['properties']['instruction']
@@ -328,7 +346,7 @@ class ResponsesCompiler(VisualAPI):
         schema['$defs']['ObjectTaskSpec'] = object_task
         schema['$defs']['Subgraph']['anyOf'][0]['properties']['task'] = {'$ref': '#/$defs/ObjectTaskSpec'}
 
-        scene_asset_ids = [code for code in self.known_assets if code in context['declared_scene_text']]
+        scene_asset_ids = [code for code in self.known_assets if code in (context['declared_scene_text'] or context['requested_action_text'])]
         schema['$defs']['DeclaredObject']['properties']['asset_id'] = (
             {'anyOf': [{'type': 'string', 'enum': scene_asset_ids}, {'type': 'null'}]}
             if scene_asset_ids else {'type': 'null'})
@@ -433,7 +451,8 @@ class ResponsesCompiler(VisualAPI):
                     if not 1 <= index <= len(declarations):
                         raise ValueError('unknown_scene_declaration_index')
                     row['scene_quote'] = declarations[index - 1]['scene_quote']
-                self._graph_proposal['graph'] = expand_graph_routes(self._graph_proposal['graph'], catalog=catalog,
+                graph = expand_transfer_root(self._graph_proposal['graph'], self._graph_proposal['task'])
+                self._graph_proposal['graph'] = expand_graph_routes(graph, catalog=catalog,
                     single_transfer=direct_single_transfer(self._graph_proposal['task']))
                 result = model.model_validate(self._graph_proposal)
                 revision_allowed = False

@@ -36,9 +36,9 @@ class CameraBox(StrictModel):
 
 
 class DeclaredObject(StrictModel):
-    scene_quote: str = Field(min_length=1, description='Exact distinguishing noun phrase from the explicit scene paragraph including its attributes.')
+    scene_quote: str = Field(min_length=1, description='With a scene paragraph, quote its exact distinguishing noun phrase. With task text only, use the task phrase or a grounded description of a relevant visible class.')
     kind: Literal['table', 'bin', 'marker', 'object']
-    color: ColorName = Field(description='English color name explicitly stated in scene_quote, else unknown. Keep the original wording in color_quote.')
+    color: ColorName = Field(description='Color named in scene_quote (declared with a scene paragraph, observed or specified with task text only), else unknown. Keep its wording in color_quote.')
     color_quote: str | None = Field(default=None, description='Exact color word from scene_quote, or null if unspecified.')
     declared_count: int | None = Field(default=None, ge=1, description='Explicit object count in scene_quote, else null.')
 
@@ -175,12 +175,10 @@ class InitialPlan(StrictModel):
     def coherent_entities(self):
         from ..core.scene_scope import scene_sections
 
-        scene, _ = scene_sections(self.task.instruction)
+        scene, action = scene_sections(self.task.instruction)
         declared = {d.scene_quote: d for d in self.declared_objects}
-        if len(declared) != len(self.declared_objects) or any(q not in scene for q in declared):
-            raise ValueError('scene_class_requires_unique_exact_scene_quote')
         for d in self.declared_objects:
-            if d.asset_id and d.asset_id not in scene:
+            if d.asset_id and d.asset_id not in (scene or action):
                 raise ValueError('declared_cad_id_requires_scene_quote')
         if len({p.proposal_id for p in self.scene_inventory}) != len(self.scene_inventory):
             raise ValueError('duplicate_scene_proposal')
@@ -190,6 +188,10 @@ class InitialPlan(StrictModel):
             self.scene_inventory = [p for p in self.scene_inventory if p.proposal_id not in wrist_tables]
             for selector in self.task_selectors:
                 selector.proposal_refs = tuple(key for key in selector.proposal_refs if key not in wrist_tables)
+        visible = {p.scene_quote for p in self.scene_inventory if p.bbox}
+        allowed = all(q in scene for q in declared) if scene else all(q in action or q in visible for q in declared)
+        if len(declared) != len(self.declared_objects) or not allowed:
+            raise ValueError('scene_class_requires_unique_exact_scene_quote')
         by_id = {p.proposal_id: p for p in self.scene_inventory}
         if any(p.scene_quote not in declared for p in self.scene_inventory):
             raise ValueError('proposal_outside_declared_scene')

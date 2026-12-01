@@ -379,6 +379,9 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
         model.append(state, questions);
       }
       if (info.failed) model.append(element('p', `调用失败：${archive.error ?? `HTTP ${archive.http_status}`}`, 'inline-error'));
+      if (typeof result.sourceEmpty === 'boolean') {
+        model.append(element('p', result.sourceEmpty ? '模型判断来源完整可见且无余件。' : '模型未确认来源已清空。'));
+      }
       if (result.missingSubjects.length) {
         model.append(element('p', `首帧三台相机均未见任务所需物体：${result.missingSubjects.join('、')}。任务已停止。`));
       }

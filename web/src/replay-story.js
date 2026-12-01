@@ -6,6 +6,7 @@ import { archiveEntityName } from './replay-objects.js';
 const PURPOSES = {
   description_instance: '初始描述绑定', physical_instance: '额外物体确认',
   object_held: '夹持检查', held_object_is_target: '持物目标身份',
+  scene_identity_and_roles: '跨视角分组、原件和任务角色判定',
   current_camera_boxes: '当前三相机框选', compile_task: '理解任务并生成总编排', revise_graph: '根据新事件修订总编排',
   current_instance_correspondence: '跨相机掩码对应', instance_temporal: '跨时刻实例对应',
   instance_archive: '历史档案身份恢复', instance_novelty: '新实例确认',
@@ -186,7 +187,11 @@ export function modelResult(archive) {
   if (archive.purpose === 'current_camera_boxes' && archive.endpoint?.endsWith('/responses')) {
     const text = (archive.response?.output ?? []).flatMap(message => message.content ?? [])
       .filter(part => part.type === 'output_text').map(part => part.text).join('');
-    try { result.cameraBoxes = currentCameraBoxes(JSON.parse(text), archive.request); }
+    try {
+      const {source_empty: sourceEmpty, ...views} = JSON.parse(text);
+      result.cameraBoxes = currentCameraBoxes(views, archive.request);
+      if (typeof sourceEmpty === 'boolean') result.sourceEmpty = sourceEmpty;
+    }
     catch { /* A failed or incomplete call still has an audit record. */ }
     return result;
   }

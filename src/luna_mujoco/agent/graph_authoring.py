@@ -1,10 +1,43 @@
 """Expand explicitly authored route groups into the runtime's ordinary edges."""
 import json
 from copy import deepcopy
+from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, ValidationError, model_validator
 
 from ..core.graph import Edge, Identifier, StrictModel
+
+
+class TransferRoot(StrictModel):
+    template: Literal['transfer_once', 'transfer_each']
+    target_id: str
+    destination_id: str
+    destination_kind: Literal['container', 'support_region']
+    release_mode: Literal['container_release', 'surface_setdown']
+
+
+def expand_transfer_root(graph, task):
+    """Expand an explicitly chosen transfer topology, then use normal graph validation."""
+    if 'template' not in graph:
+        return graph
+    choice = TransferRoot.model_validate(graph)
+    if (task.get('processing') or task.get('work_area_ref') or task.get('allowed_intermediate_refs')
+            or task.get('completion_pose') not in (None, 'observation') or choice.destination_id != task.get('destination_ref')):
+        raise ValueError('transfer_root_does_not_cover_task')
+    if (choice.destination_kind == 'container') != (choice.release_mode == 'container_release'):
+        raise ValueError('transfer_root_destination_release_mismatch')
+    if choice.template == 'transfer_once':
+        if task.get('scope') != 'ids' or list(task.get('target_refs', ())) != [choice.target_id]:
+            raise ValueError('transfer_root_requires_single_bound_target')
+    elif task.get('scope') not in {'all', 'count'} or choice.target_id != '$selected':
+        raise ValueError('transfer_root_requires_collection')
+    path = Path(__file__).resolve().parents[3] / 'resources/policy/transfer_roots.json'
+    root = json.loads(path.read_text(encoding='utf-8'))[choice.template]
+    for scope in root['subgraphs']:
+        if scope['template'] == 'single_arm_transfer_v1':
+            scope['arguments'] = choice.model_dump(exclude={'template'})
+    return root
 
 
 class RouteGroup(StrictModel):
