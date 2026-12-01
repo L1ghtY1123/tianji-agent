@@ -4,7 +4,6 @@ from copy import deepcopy
 import numpy as np
 
 from ..core.grounding import identity_provenance, confirmed_declaration
-from ..current_instances import group_views_have_measured_depth
 from ..head_relations import measured_relations
 from ..delivery_tracking import last_delivery, unconfirmed_deliveries
 from ..object_memory import restored_object_record
@@ -56,8 +55,7 @@ class ObjectRegistrar:
                         or candidate['generation'] != observation.generation
                         or candidate['silhouette_mask'].shape != capture['views'][candidate['camera_id']]['depth_m'].shape):
                     raise ValueError('candidate_capture_mismatch')
-            if not group_views_have_measured_depth(observation.candidates, group.candidate_indices,
-                                                  grounding.evidence.get('current_correspondence', ())):
+            if not any(observation.candidates[i]['depth_evidence']['status'] == 'measured' for i in group.candidate_indices):
                 raise ValueError('registration_requires_measured_view')
             correspondence = group.geometry_evidence.get('correspondence_status')
             known_observation = (correspondence == 'history_only' and match.outcome == 'existing'
@@ -133,7 +131,7 @@ class ObjectRegistrar:
                 provenance = identity_provenance(match)
                 item.update(reference_camera_id=primary['camera_id'], reference_observation_id=observation.observation_id,
                     bbox=mask_box(primary['silhouette_mask']), identity_source=provenance['source'],
-                    registration_basis='scene_association_v3', visibility='visible', observation_id=observation.observation_id,
+                    registration_basis='responses_scene_assignment', visibility='visible', observation_id=observation.observation_id,
                     identity_request_hash=provenance['request_hash'],
                     current_identity_proposal={'source': 'confirmed_rgbd_group',
                         'observation_id': observation.observation_id, 'generation': observation.generation,
@@ -167,7 +165,7 @@ class ObjectRegistrar:
                 for row in members:
                     masks[row['camera_id']][identifier] = row['silhouette_mask']
                 events.append((identifier, 'rgbd-grounding:' + group_id, 'instance_rgbd_grounded', item,
-                    {'registration_basis': 'scene_association_v3', 'group_id': group_id,
+                    {'registration_basis': 'responses_scene_assignment', 'group_id': group_id,
                      'observation_id': observation.observation_id, 'generation': observation.generation,
                      'candidate_ids': [row['candidate_id'] for row in members],
                      'geometry': group.geometry_evidence, 'history_match': match.evidence,

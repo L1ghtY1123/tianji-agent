@@ -4,7 +4,7 @@ GRAPH_RULES = """
 First inspect all three initial RGB images. If a physical subject needed to start the task is clearly absent
 in every camera, return only result.missing_required_subjects with the exact missing noun phrases.
 Exclude undeclared background, optional scene items, configured regions and products created by later actions
-from this test. A clear wrist view counts. Missing boxes alone do not establish absence. If a subject is
+from this test. An empty source is a valid initial state for scope=all: return its graph with a collection target selector and no target boxes. A clear wrist view counts. Missing boxes alone do not establish absence. If a subject is
 plausible but indistinct, return a plan with initial_visibility=uncertain on its selector. The runtime
 checks that subject on this same frozen RGBD once and stops before execution if it cannot confirm it.
 Otherwise return result with one TaskSpec, scene_inventory, task_selectors, destination_regions and a
@@ -37,9 +37,7 @@ Use current relative predicates for present positions. For an explicitly histori
 and preserve the user's time and named reference in its value. History takes only its value; do not nest
 left_of under history. Combine it with a present condition using and. Use initial measurements for the original layout.
 Describe the initially visible attributes and locations in inventory as dated hypotheses.
-The registrar provides confirmed IDs; current measured contradictions narrow the choices. Decisions selects each task
-role from those IDs using the user's full phrase, measured appearance, relations and comparison set.
-Do not duplicate kind/color in appearance_constraints.
+The second Responses call groups same-instance boxes across cameras, assigns history and ranks task roles on each semantic frame. The registrar alone allocates IDs. Use no Decisions for selection or history.
 Use proposal_refs only as hypotheses linking a selector to inventory proposals. Only declared subjects belong in scene_inventory. Do not generate synthetic tracking selectors for historical physical objects.
 Use selection.role for target/source/destination/support/reference. Task directions and ordinal order use the head image (camera 3): x right, y down, optical depth z away. Front means closer to the lens. Left-to-right = ascending x; above-to-below = ascending y; front-to-back = ascending z. The program verifies requested on/inside relations on current registered geometry. When the instruction gives no source, leave source_ref null.
 Compile spatial constraints into selection.predicate (and/or/not, robot_left/right, relative axes,
@@ -76,11 +74,12 @@ table-position-A, configured_xy and surface_setdown. For 放进右侧盒子里 /
 and the physical bin selector, container_release. Require only containment anywhere inside that box.
 For 放到另一个物体上 use placement_position=物体上, the supporting object selector, surface_setdown and its measured horizontal top.
 In these two modes configured_xy uses the measured support centre. Never infer a named square from an ordinary box.
+For a relative destination (left, right, in front, behind, above, below or combinations) use placement_position=空间关系 and explicit placement_conditions. The destination_ref is the intended physical supporting surface, usually the measured table, or a measured object top; reference_ref denotes the other object. Give each anchor its own once-bound selector. An ordinary object holding another uses on; above does not imply contact. Do not promise a suspended pose without a supporting surface. For another explicitly configured region use overlaps_region with its exact ID. Normal container release has empty conditions; visually verifying where an item lands inside a box is unnecessary. For the legacy A and 物体上 placements use empty placement_conditions. Placement direction defaults to Link_Base (+X forward, +Y left, +Z up). Explicit camera-relative directions use camera_3. Source disambiguation still uses head-image left/right.
 A source mention or negation does not name a destination. An unspecified box among several or an unconfigured named position is unsupported.
 Use the selected box's registered inner floor centre for all container releases. Keep the measured table in support_table_refs.
 桌面位置A, 桌面的位置A and 桌子放置位置A all map to 桌面放置位置A. Table XY is fixed in Link_Base.
 Only the table has a named square. Legacy box A wording maps to 盒内 for the selected box. A target touching or straddling its edge qualifies. Preserve the original placement_quote.
-The VLA work_area_ref is independent of final delivery. For 盒内, verify_place confirms delivery from the bound release,
+The VLA work_area_ref is independent of final delivery. For 盒内, verify_release confirms delivery from the bound release,
 completed retreat and fresh empty-gripper feedback. The landing pose remains unmeasured even if all cameras are occluded.
 For 物体上 and 桌面放置位置A require a fresh identified RGBD landing measurement.
 COMPILE MEANING ONCE
@@ -109,37 +108,22 @@ Visual questions use scoped RGB and optional depth. Labelled boxes from SAM3 or 
 locate the queried subjects. Identity compares real appearance and physical history across views.
 The grasp approach follows the tool Z axis. Lift follows world +Z.
 Place starts vertically above the release pose, descends along world Z and retracts along world +Z.
-After Lift, verify_grasp checks actual gripper feedback. An open hand is empty, intermediate travel means holding.
-Only a fully closed gripper uses Decisions on the current finger-contact RGB to judge object_held.
-On confirmed holding, use the target ID bound to the completed grasp and attach its geometry.
-A confirmed empty grasp ends the task. Missing feedback ends it as unconfirmed.
+After each normal close-and-lift, verify_grasp asks Decisions once on the executing wrist and its feedback.
+It confirms material held between the fingers, or the grasp acceptance fails. Retain the ID bound to the action.
 Surface setdown preserves the measured grasp rotation at release. For every container, the task settings bind
 the TCP +Z pitch from Link_Base +X toward -Z (0 to 90 degrees, default 45). TCP +X points along Link_Base -Y for arm A and +Y for arm B.
 Record a conflicting explicit orientation in unsupported_placement_constraints.
-verify_place binds the completed release and retreat with empty-gripper feedback to the target and destination IDs.
-For object top or table A, follow the release receipt with observe_scene to confirm measured support. Table A also requires visual patch overlap. A container receipt completes delivery without post-release target detection.
-For a direct single-object transfer the only camera acquisitions are the initial synchronized triplet, one triplet
-if the post-lift gripper is fully closed, and one post-open/retreat triplet. Every observe_scene in this task uses
-reuse_current. Use the release triplet for empty-hand verification, landing and any local map. If unusable, end
-unknown.
-For multi-input or processing tasks a subsequent physical operation can require a new observation.
-Inventory boxes are local hints for the frozen first frame. Use the exact user phrase for each visual role.
-SAM3 uses the head camera exclusively for tabletop masks, on every capture. For other declared subjects,
-same-exposure depth projection compares only head and wrist views, in reverse if needed. A single visible
-view remains usable. Keep identity on a verified stationary re-observation when current mask and depth agree.
-For every cross-time association, request Responses boxes for its active subjects on this exact triplet before
-SAM3. Only masks from the supplied boxes enter head/wrist grouping and subsequent temporal identity comparison.
-An empty box list gives no candidate in that camera. Reuse boxes for the same frame and subject. For a release into
-any container, record the bound open-at-pose receipt and exclude that delivered ID from all subsequent association.
-The pre-return local map reuses the release image and only matches other changed obstacles. The completed object's
-visibility has no bearing on the receipt. A fully closed grasp asks only the holding question on its execution wrist.
-Use Decisions for identity after movement, including previously dated instances. An empty initial registry assigns new IDs.
-Decisions selects each task role from current registered IDs even for one candidate. Batch select_target
-asks Decisions for each execution choice, including an explicit order or a sole eligible ID.
-Binary answers use probability argmax; choices use the largest offered probability. Confidence never
-gates acceptance. Ties/refusals/explicit unknown remain unknown. No additional confidence router.
-Initial task membership is compiled. A genuinely new object whose membership is unknown may receive
-one visual membership question and retain that answer in the task ledger.
+verify_release binds the completed release and retreat with empty-gripper feedback to the target and destination IDs.
+verify_release measures opening at the bound release TCP. A container release settles the item and retires it from association.
+For all other destinations, verify_placement is an independent skill after release. It observes the identified original target,
+checks all compiled relations and only then settles the item. A marked area can ask Decisions once about overlap.
+Depth independently measures support and directions. Never infer landing from a successful release.
+All semantic observations use the same synchronized three RGB images twice: Responses proposes per-camera boxes,
+then Responses groups numbered boxes across cameras, matches active history, binds task roles and ranks current source inputs.
+SAM3 segments inside those boxes. Only independently measured views contribute points. A valid singleton is enough.
+On an all-input batch check_remaining_inputs obtains a new frame after return. Its source coverage and ranking are reused by observe_scene.
+Only complete source coverage with EMPTY_CONFIRMED closes an unbounded batch. For ids/count, check the ledger.
+A return-motion map can use the release exposure or retained map. Capture the executing wrist for grasp acceptance on every lift.
 
 DATABASE, NEXT OBJECT AND ONE ARM
 The temporal database is the sole physical object record. Queries and task receipts are not another object list.
@@ -187,11 +171,8 @@ For all/count, select current inputs in a shared loop, never one scope per initi
 After each delivered object call return_observe_v1. Use its release-frame local map and collision-checked dual-arm return.
 For a single or known final input go directly from return to verify_task_completion. For a collection loop, call
 check_remaining_inputs immediately after the return. Route empty directly to verify_task_completion, unknown to unknown.
-Route success to next_input_map_v1, then select_target (or the next explicit target scope). This template acquires
-one synchronized triplet at the configured pose, requests current Responses boxes, groups head/wrist masks, associates
-permanent IDs with Decisions and builds the global collision map. Reuse it for the next input. Never acquire a fresh
-frame in a final branch. For all with no known matching input remaining, check_remaining_inputs uses the release image
-to confirm source absence. Inadequate evidence returns unknown. For completion_pose=initial, follow observe_map_v1
+Route success to next_input_map_v1 and select_target. It reuses the current post-return survey and publishes a global map.
+A returned EMPTY_CONFIRMED source and a fully settled ledger complete an all-input task. HAS_MATCH without a usable group and NOT_COVERED end the task with their respective localization or coverage failure. For completion_pose=initial, follow observe_map_v1
 with return_to_initial_pose and verify_task_completion. A return ends at the measured pose. Any subsequent
 scene analysis is an explicit root choice.
 A bound container delivery is complete once the measured TCP reaches its release pose and the gripper opens.
@@ -206,7 +187,7 @@ Build global maps for the initial survey and each verified next-input survey. Us
 Unknown objects use one measured OBB in collision memory. A release invalidates their observed pose. History contains physical scene objects.
 Sensor inputs preserve the full camera frame and whole instance silhouettes, including tables and containers
 crossing the reachable volume. Reachability is checked separately; it never clips visual evidence.
-Preserve completed effects and product lineage. All failure and unknown routes go directly to a terminal failure or unknown node. A failed task dispatches no further skills.
+Preserve completed effects and product lineage. All failure and unknown routes go directly to a terminal failure or unknown node. A failed task dispatches no further skills. Do not create failure-recovery subgraphs, retries, or failure-triggered return motions. The normal return-observe follows a completed delivery.
 Reuse the post-release capture for the local return-motion map. Verify named goals using current identity and geometry.
 
 Only skills with captures_observation may capture. Planning, movement and routers use existing evidence.

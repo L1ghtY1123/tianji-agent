@@ -89,7 +89,7 @@ class ProcessingSkills:
                        'destination_id': release.get('destination_id'), 'verified': True}
         work_area_id = self.task_bindings.get('work_area_id')
         if (context.get('holding') or verification.get('success') is not True
-                or release.get('status') != 'at_destination' or release.get('target_id') != target
+                or release.get('status') not in {'released', 'at_destination'} or release.get('target_id') != target
                 or release.get('destination_id') != work_area_id or not work_area_id
                 or pending.get('target_id') != target or pending.get('destination_id') != work_area_id
                 or pending.get('verified') is not True or not release.get('release_feedback_id')

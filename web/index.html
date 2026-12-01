@@ -33,6 +33,15 @@
           <button id="prepare-devices" class="button primary">准备设备与三相机</button>
           <a id="base-console" class="button secondary" href="#base">打开 Base 控制台</a>
         </div>
+        <section class="service-section" aria-label="夹爪控制">
+          <label for="gripper-arm">夹爪</label>
+          <select id="gripper-arm"><option value="A">左臂 A</option><option value="B">右臂 B</option></select>
+          <span>实测 <output id="gripper-reading" aria-live="polite">—</output></span>
+          <div class="device-actions">
+            <button id="close-gripper" class="button secondary" type="button" disabled>闭合到 0</button>
+            <button id="open-gripper" class="button secondary" type="button" disabled>张开到 10050</button>
+          </div>
+        </section>
         <div class="service-section"><div class="section-label">服务状态 <button id="refresh-health" class="text-button">刷新</button></div><div id="services" class="services"><span class="muted">等待后端…</span></div></div>
       </aside>
       <section class="scene-column" aria-label="场景与任务">
@@ -84,7 +93,7 @@
             <p id="algorithm-pending" class="run-warning" hidden>后台算法调用尚未返回。结果不会触发后续动作；返回前不能开始新任务，仍可重置任务。</p>
           </section>
           <section id="task-object-list" class="object-list" aria-label="任务实体与处理关联清单" hidden></section>
-          <details class="log-guide"><summary>记录说明与性能</summary><p class="panel-description">Responses 建立初始清单并编排 skills，程序校验与执行；Decisions 判断身份、抓取及放置结果。</p><div id="performance-summary" class="performance-summary" aria-label="视觉模型性能摘要" hidden><div><span>Responses / Decisions 调用</span><strong id="metric-count">—</strong></div><div><span>已记录平均耗时</span><strong id="metric-mean">—</strong></div><div><span>已记录累计耗时</span><strong id="metric-total">—</strong></div><div><span>整轮耗时</span><strong id="metric-run">—</strong></div></div></details>
+          <details class="log-guide"><summary>记录说明与性能</summary><p class="panel-description">Responses 编排任务、分组并绑定物体。Decisions 验收指间持物和标定区域占用，释放由 Base 实测回执确认。</p><div id="performance-summary" class="performance-summary" aria-label="视觉模型性能摘要" hidden><div><span>Responses / Decisions 调用</span><strong id="metric-count">—</strong></div><div><span>已记录平均耗时</span><strong id="metric-mean">—</strong></div><div><span>已记录累计耗时</span><strong id="metric-total">—</strong></div><div><span>整轮耗时</span><strong id="metric-run">—</strong></div></div></details>
           <div id="trace-list" class="trace-list"><div class="trace-empty"><strong>等待第一条指令</strong><p>运行事件按时间记录于此。</p></div></div>
           <details id="facts-section" class="facts-section" hidden><summary>运行事实 / 验证 / 性能</summary><pre id="facts-content"></pre></details>
         </div>

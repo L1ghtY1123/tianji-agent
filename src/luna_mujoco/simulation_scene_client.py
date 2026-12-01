@@ -4,6 +4,7 @@ import time
 
 import httpx
 
+from .gripper import position_state
 from .base_client import BRIDGE_PATH
 from .base_transport import base_client, base_origin
 
@@ -113,9 +114,9 @@ class SimulationSceneClient:
                 for arm in ('A', 'B'):
                     feedback = current.get('arms', {}).get(arm, {})
                     actual = feedback.get('joints_rad', [])
-                    opening = feedback.get('gripper_closed_fraction')
+                    opening = position_state(feedback.get('gripper_position_counts'))
                     if (len(actual) == len(goals[arm]) and all(math.isfinite(v) for v in actual)
-                            and isinstance(opening, (float, int)) and 0 <= opening <= .02):
+                            and opening == 'fully_open'):
                         errors[arm] = max(abs(q - ref) for q, ref in zip(actual, goals[arm], strict=True))
                 if len(errors) == 2 and max(errors.values()) <= math.radians(1):
                     self._require_idle(current)

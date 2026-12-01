@@ -41,7 +41,7 @@ def bound_identity_coverage_source(observation):
     if coverage.get('source') == 'rgbd_instance_association':
         evidence = visual.get('evidence', {})
         return (evidence.get('source') == coverage['source']
-                and evidence.get('registration_basis') == 'scene_association_v3'
+                and evidence.get('registration_basis') in {'responses_scene_assignment', 'scene_association_v3'}
                 and observation['observation_id'] == evidence.get('observation_id')
                 and observation.get('generation') == evidence.get('generation')
                 and coverage.get('selection_rule') == 'committed_instance_groups'

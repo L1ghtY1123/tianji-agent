@@ -1,0 +1,66 @@
+{
+  "id": "verify_release",
+  "description": "核对本次执行的目标、夹爪到达的绑定释放位姿和实测全开。入盒按回执交付，其他放置等待 verify_placement。",
+  "requires": {
+    "needs_place": true,
+    "released": true,
+    "place_execution_completed": true,
+    "release_verified": false
+  },
+  "provides": [
+    "release_verified"
+  ],
+  "inputs": [
+    "bound_release_execution",
+    "post_release_gripper_feedback",
+    "target_id",
+    "destination_id"
+  ],
+  "capability": "Verify measured opening at the bound release TCP and record one physical release.",
+  "outputs": [
+    "release_verified",
+    "execution_or_evidence_record",
+    "release_feedback_id",
+    "scene_available",
+    "observation_motion_scene_ready"
+  ],
+  "errors": [
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "release_verification_binding_changed",
+    "container_entry_receipt_binding_changed",
+    "container_occupancy_publication_mismatch",
+    "release_verification_mode_mismatch"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {},
+  "repeatable": true,
+  "argument_rules": [
+    {
+      "when_arguments": {
+        "release_mode": "surface_setdown"
+      },
+      "requires": {
+        "container_release_mode": false
+      },
+      "effects": {}
+    },
+    {
+      "when_arguments": {
+        "release_mode": "container_release"
+      },
+      "requires": {
+        "container_release_mode": true
+      },
+      "effects": {
+        "scene_available": null,
+        "observation_motion_scene_ready": null,
+        "place_verification_completed": true
+      }
+    }
+  ],
+  "captures_observation": true
+}

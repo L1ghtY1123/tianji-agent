@@ -2,13 +2,13 @@
 
 import math
 
-from ..core.decisions import JudgmentRequest
+from ..core.decisions import ChoiceRequest
+from ..gripper import CLOSED_BELOW, OPEN_ABOVE, position_state
 from ..raw_visual_input import CAMERA_ROLES
 
 WRIST_CAMERAS = {'A': '2', 'B': '1'}
-GRIPPER_ENDPOINT_TOLERANCE_FRACTION = 0.02
 
-HOLDING_POSITION_RULE = '同次实测开度用于解释指间图像。根据指腹是否夹住物体材料判断持物。'
+HOLDING_POSITION_RULE = 'Base 实测 position_counts 越大，夹爪越开。0 是闭合目标，10050 是张开目标。结合该开度和指间图像判断指腹是否夹住材料。'
 
 HOLDING_VISUAL_CRITERIA = {
     'jaw_state': HOLDING_POSITION_RULE,
@@ -55,24 +55,17 @@ def inherit_grasp_identity(holding, execution, capture, *, target_id, arm, owner
 def gripper_feedback_state(capture, arm):
     """Present same-capture joint feedback without deriving a holding verdict."""
     feedback = capture.get('arms', {}).get(arm, {})
-    fraction = feedback.get('gripper_closed_fraction')
+    counts = feedback.get('gripper_position_counts')
+    state = position_state(counts)
     result = {'observation_id': capture['observation_id'], 'generation': capture.get('generation'),
               'measured_time_s': feedback.get('gripper_measured_time_s'),
-              'time_s': capture.get('time'), 'arm': arm,
-              'interpretation': HOLDING_POSITION_RULE}
-    if type(fraction) in (int, float) and math.isfinite(fraction) and 0 <= fraction <= 1:
-        if fraction <= GRIPPER_ENDPOINT_TOLERANCE_FRACTION:
-            position_state = 'fully_open'
-        elif fraction >= 1 - GRIPPER_ENDPOINT_TOLERANCE_FRACTION:
-            position_state = 'fully_closed'
-        else:
-            position_state = 'partially_closed'
-        result['measured'] = {'closed_fraction': fraction,
-            'position_state': position_state,
-            'endpoint_tolerance_fraction': GRIPPER_ENDPOINT_TOLERANCE_FRACTION,
-            'scale': '关节位置归一化值，0 为机械全开，1 为机械全闭。该数值不表示夹持力。'}
-    else:
+              'time_s': capture.get('time'), 'arm': arm, 'interpretation': HOLDING_POSITION_RULE}
+    if state is None:
         result['measured'] = {'status': 'unavailable'}
+    else:
+        result['measured'] = {'source': 'tianji_base', 'position_counts': counts,
+            'raw_position_counts': feedback.get('gripper_raw_position_counts'), 'position_state': state,
+            'fully_open_above_counts': OPEN_ABOVE, 'fully_closed_below_counts': CLOSED_BELOW}
     commanded = feedback.get('gripper_closed_command')
     if type(commanded) is bool:
         result['command'] = {'full_close_requested': commanded,
@@ -94,6 +87,7 @@ def grasp_visual_context(capture, holding):
 
 
 def object_held_question(arm):
-    return JudgmentRequest(name='object_held',
-        instructions=f'根据当前图像与同次实测开度判断：执行臂 {arm} 的两指之间是否夹持着物体材料？'
-            '薄物或受压变形材料也算持物；清晰可见且无材料为否，夹持处不可见时保留未知。')
+    return ChoiceRequest(name='object_held', choices=('held', 'not_confirmed'),
+        instructions=f'执行臂 {arm} 抬升后，请按当前指间图和同次实测反馈验收夹持。只确认指腹夹住的材料，包括受压薄物。',
+        descriptions={'held': '确认指腹夹持物体材料。',
+                      'not_confirmed': '未能确认夹持，当前抓取验收不通过。'})

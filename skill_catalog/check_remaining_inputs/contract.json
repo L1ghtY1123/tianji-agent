@@ -1,6 +1,6 @@
 {
   "id": "check_remaining_inputs",
-  "description": "After a verified delivery and configured dual-arm return, branch on remaining inputs. Use the ledger for ids/count. For all, check the last release triplet if no known input remains.",
+  "description": "After a verified release and return, use the ledger for fixed ids/count; for all inputs survey a fresh synchronized exposure once and reuse it for the next pick.",
   "requires": {
     "grasp_held": false,
     "task_grounded": true,
@@ -23,7 +23,7 @@
     "completed_ids"
   ],
   "repeatable": true,
-  "captures_observation": false,
+  "captures_observation": true,
   "invalidates_observation": false,
   "capability": ""
 }

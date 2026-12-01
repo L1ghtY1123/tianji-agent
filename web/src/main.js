@@ -134,6 +134,13 @@ function renderControls() {
   const tooLong = Array.from(instruction).length > 4000;
   const inputs = { connected: state.connected, busy: state.busy, dirty: state.dirty, confirmed: state.snapshot?.confirmed, status: state.run.status, instruction };
   const controls = controlsForState({ ...inputs, busy: state.busy || state.dragging });
+  const gripperArm = byId('gripper-arm').value;
+  const gripperCount = state.snapshot?.arms?.[gripperArm]?.gripper_position_counts;
+  byId('gripper-reading').textContent = state.connected && Number.isInteger(gripperCount) ? String(gripperCount) : '—';
+  const gripperBusy = !state.connected || !state.snapshot?.confirmed || !Number.isInteger(gripperCount)
+    || state.busy || state.run.status === 'running' || Boolean(state.run.algorithm_pending)
+    || Boolean(state.snapshot?.active_commands?.length);
+  for (const id of ['close-gripper', 'open-gripper']) byId(id).disabled = gripperBusy;
   byId('prepare-devices').disabled = state.busy || state.run.status === 'running';
   byId('start').disabled = controls.startDisabled || tooLong || Boolean(state.run.algorithm_pending || state.run.algorithm_cleanup_error) || state.planningLoading || !planningEditor.ready || planningEditor.dirty;
   byId('reset').disabled = controls.resetDisabled;
@@ -459,6 +466,12 @@ function connectSocket() {
 }
 
 byId('dismiss-error').addEventListener('click', () => { byId('error-banner').hidden = true; });
+byId('gripper-arm').addEventListener('change', renderControls);
+for (const [button, counts] of [['close-gripper', 0], ['open-gripper', 10050]]) {
+  byId(button).addEventListener('click', () => void perform('/api/gripper', {
+    arm: byId('gripper-arm').value, position_counts: counts, generation: state.snapshot.generation,
+  }));
+}
 byId('prepare-devices').addEventListener('click', () => void perform('/api/prepare'));
 for (const name of ['scene', 'cameras']) {
   byId(`view-tab-${name}`).addEventListener('click', () => selectView(name));

@@ -384,13 +384,19 @@
           },
           {
             "type": "skill",
-            "id": "verify_place",
-            "skill": "verify_place",
+            "id": "verify_release",
+            "skill": "verify_release",
             "arguments": {
               "release_mode": {
                 "$parameter": "release_mode"
               }
             }
+          },
+          {
+            "id": "verify_placement",
+            "type": "skill",
+            "skill": "verify_placement",
+            "arguments": {}
           },
           {
             "type": "end",
@@ -529,12 +535,22 @@
             "outcomes": [
               "success"
             ],
-            "target": "verify_place",
+            "target": "verify_release",
             "max_traversals": 1
           },
           {
             "sources": [
-              "verify_place"
+              "verify_release"
+            ],
+            "outcomes": [
+              "success"
+            ],
+            "target": "verify_placement",
+            "max_traversals": 1
+          },
+          {
+            "sources": [
+              "verify_placement"
             ],
             "outcomes": [
               "success"

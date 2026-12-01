@@ -90,7 +90,7 @@ class PrepareUnpackArguments(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
 
 
-class VerifyPlaceArguments(BaseModel):
+class VerifyReleaseArguments(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     release_mode: Literal['bound', 'surface_setdown', 'container_release'] = Field(default='bound', description=(
         'Declare the same mode as identify_destination and the executed transfer. surface_setdown '
@@ -134,12 +134,12 @@ class PolicyController(RobotOperations):
         schemas = {'identify_target': TargetArguments, 'identify_destination': DestinationArguments,
                    'choose_arm': ArmArguments, 'build_scene': BuildSceneArguments,
                    'prepare_unpack': PrepareUnpackArguments, 'observe_scene': SceneObserveArguments, 'capture_scene': ObserveArguments,
-                   'verify_place': VerifyPlaceArguments,
+                   'verify_release': VerifyReleaseArguments,
                    'move_to_observe': ObservationMotionArguments}
         names = ('ground_task', 'capture_scene', 'move_to_observe', 'return_to_initial_pose', 'observe_scene', 'check_remaining_inputs', 'select_target', 'identify_target', 'identify_destination',
                  'choose_arm', 'build_scene', 'generate_grasps', 'plan_grasp', 'execute_grasp',
                  'verify_grasp', 'perceive_placement_zone',
-                 'plan_place', 'execute_place', 'verify_place', 'prepare_unpack',
+                 'plan_place', 'execute_place', 'verify_release', 'verify_placement', 'prepare_unpack',
                  'vla_unpack', 'verify_unpack',
                  'verify_task_completion')
         for name in names:
@@ -272,16 +272,39 @@ class PolicyController(RobotOperations):
         context['latest_capture'] = result
         return result
 
+    async def _post_release_frame(self, context):
+        sample = context['release_feedback_sample']
+        current = context.get('post_place_capture') or {}
+        if current.get('release_sample_id') == sample['observation_id']:
+            return current
+        capture = await asyncio.to_thread(self.simulation.fresh_scene_after, sample['generation'], sample['time'])
+        self.check_generation()
+        if capture.get('session_id') != sample['session_id']:
+            raise DiagnosticError('post_release_capture_session_changed', {})
+        capture.update(release_sample_id=sample['observation_id'], capture_authority=context['capture_authority'])
+        context.setdefault('capture_epochs', {})[capture['observation_id']] = self.observation_epoch
+        await self.capture_observation(context, capture=capture)
+        context['post_place_capture'] = capture
+        self.record_observation(capture, 'post_release_scene')
+        return capture
+
     async def capture_scene_observation(self, context, arguments, *, purpose='associate_objects'):
         from ..robot_skills.observation import capture_reuse_rejection
 
         args = SceneObserveArguments.model_validate(arguments)
         mode = args.capture_mode
+        if (context.get('release_feedback_sample') and not context.get('post_place_capture')
+                and context.get('pending_transfer', {}).get('verified')):
+            await self._post_release_frame(context)
         capture = context.get('latest_capture')
         identifier = (capture or {}).get('observation_id')
         returned = context.get('delivery_return') or {}
         at_return = (returned.get('epoch') == self.observation_epoch and returned.get('generation') == self.state['generation']
                      and returned.get('release_id') == (context.get('post_place_capture') or {}).get('observation_id'))
+        if (not context.get('analyzed_capture_ids') and identifier
+                and identifier == context.get('initial_capture', {}).get('observation_id')
+                and context.get('capture_epochs', {}).get(identifier) == self.observation_epoch):
+            mode = 'reuse_current'
         if args.analysis_scope == 'next_input' and not at_return:
             raise DiagnosticError('next_input_before_verified_return', {})
         if at_return:
@@ -291,7 +314,9 @@ class PolicyController(RobotOperations):
                 remaining = await self._remaining_after_return(context)
                 if remaining['status'] != 'success':
                     raise DiagnosticError('next_input_not_required', remaining)
-                mode = 'fresh'
+                mode = 'reuse_current' if returned.get('next_capture_id') else 'fresh'
+                capture = context.get('latest_capture')
+                identifier = (capture or {}).get('observation_id')
         initial_reference = bool(identifier and not context.get('analyzed_capture_ids')
             and identifier == context.get('initial_capture', {}).get('observation_id')
             == context.get('identity_reference', {}).get('observation_id'))
@@ -408,9 +433,6 @@ class PolicyController(RobotOperations):
         if self.task_progress is not None:
             if name != 'observe_scene' or status != 'success':
                 self._persist_memory(context, name, result)
-            if (name == 'verify_place' and status == 'success'
-                    and self.state['target_id'] in context.get('pending_landings', {})):
-                await self.observe(context, capture=context['post_place_capture'], checkpoint='post_place')
             self.sync_memory(context)
             if name.startswith('verify_') or name == 'observe_scene':
                 calls = [event for event in self.events if event['kind'] == 'visual_decisions_call'
@@ -461,11 +483,6 @@ class PolicyController(RobotOperations):
     @measured('memory_checkpoint')
     def _persist_memory(self, context, skill, result, *, source_memory=None):
         """Record dated evidence without deciding graph control or task completion."""
-        if skill == 'verify_place' and result.get('success') is True and not result.get('container_entry'):
-            receipt = result['visual_evidence']
-            goal = self.task_progress.records[receipt['target_id']].get('placement_goal')
-            if goal:
-                receipt['placement_goal'] = copy.deepcopy(goal)
         self.object_memory = self.memory_writer.checkpoint(
             self.object_memory if source_memory is None else source_memory,
             skill=skill, result=result, status=result_status(result),
@@ -473,12 +490,12 @@ class PolicyController(RobotOperations):
             target_id=self.state.get('target_id'), run_id=self.run_id, step=self.state['current_step'],
             release_execution=context.get('release_execution_evidence'),
             release_attempt=context.get('release_verification_attempt'),
-            container_receipt=context.get('container_entry_receipt') if skill == 'verify_place' else None)
-        if (skill == 'verify_place' and result.get('success') is True
+            container_receipt=context.get('container_entry_receipt') if skill == 'verify_release' else None)
+        if (skill == 'verify_release' and result.get('success') is True
                 and not result.get('container_entry')):
             receipt = result['visual_evidence']
             context.setdefault('pending_landings', {})[receipt['target_id']] = receipt
-        if skill == 'verify_place' and result.get('success') is True and result.get('container_entry'):
+        if skill == 'verify_release' and result.get('success') is True and result.get('container_entry'):
             # The committed transfer changes physical state and invalidates geometry.
             # Keep the exact receipt bound to the next observed workspace rebuild.
             scene = self.spatial_memory.scene
@@ -608,7 +625,7 @@ class PolicyController(RobotOperations):
         receipt = context.get('container_entry_receipt') or {}
         next_input = bool(capture and (context.get('delivery_return') or {}).get('next_capture_id') == capture['observation_id'])
         return_motion = (purpose == 'return_motion' and release_frame
-                         and receipt.get('observation_id') == release_id)
+                         and receipt.get('observation_id') in (release_id, (capture or {}).get('release_sample_id')))
         if purpose == 'return_motion' and release_frame and context.get('post_place_processed') == release_id:
             checkpoint = 'post_place'
         skip_role_binding = (return_motion or release_frame and (context.get('single_transfer') or checkpoint == 'post_place')
@@ -646,7 +663,8 @@ class PolicyController(RobotOperations):
         plan = context['initial_plan']
         referenced = {row.ref for row in plan.destination_regions if row.source == 'configured'}
         for spec in (plan.task, *(scope.task for scope in plan.graph.subgraphs if scope.task is not None)):
-            referenced.update((spec.source_ref, spec.destination_ref, spec.work_area_ref, *spec.allowed_intermediate_refs))
+            referenced.update((spec.source_ref, spec.destination_ref, spec.work_area_ref, *spec.allowed_intermediate_refs,
+                               *(condition.reference_ref for condition in spec.placement_conditions)))
         for identifier, configuration in self.compiler.configured_regions.items():
             # A release is verified against its bound layout. The current table fit supplies landing evidence.
             if release_frame or checkpoint == 'post_place' or identifier not in referenced:
@@ -657,17 +675,18 @@ class PolicyController(RobotOperations):
             observation['objects'].append(region)
             self.planning_regions[identifier] = copy.deepcopy(region)
         context.update(observation=observation, objects_observation=copy.deepcopy(observation))
-        await self._record_observed_landings(context, observation)
         self.sync_memory(context)
         context['_observation_analysis'] = {'key': analysis_key()}
         return observation
 
-    async def _record_observed_landings(self, context, observation):
+    async def _record_observed_landing(self, context, observation, target_id):
         from ..memory_contracts import ObjectOperation
         from ..observed_landing import placement_evidence, release_frame_is_current
 
         pending = context.get('pending_landings', {})
         for identifier, receipt in list(pending.items()):
+            if identifier != target_id:
+                continue
             record = self.task_progress.records[identifier]
             transfers = record.get('transfers', ())
             if not transfers or transfers[-1].get('release_feedback_id') != receipt['release_feedback_id']:
@@ -682,8 +701,8 @@ class PolicyController(RobotOperations):
             if observation['observation_id'] in attempts or len(attempts) >= 2:
                 continue
             attempts.append(observation['observation_id'])
-            outcome, overlay = placement_evidence(receipt, observation)
-            if 'visual_region' in outcome or outcome.get('geometry', {}).get('fully_observed_empty_square'):
+            outcome, overlay = placement_evidence(receipt, observation, goal=record.get('placement_goal'))
+            if 'visual_region' in outcome:
                 masks = {cam: {'ID' + i: m for i, m in {
                     **view.get('identity_masks', {}), **view.get('instance_masks', {})}.items()
                     if i in {identifier, receipt['support_entity_id']}} for cam, view in observation['views'].items()}
@@ -691,27 +710,23 @@ class PolicyController(RobotOperations):
                 from ..agent.placement_verification import placement_question
 
                 query = placement_question(outcome)
-                cameras = [c for c in ('3', '2', '1') if c == '3' or 'ID' + identifier in masks[c] or c in overlay]
+                cameras = [c for c in ('3', '2', '1') if c in overlay]
                 judged = await self._judge(context, [query], include_task=False, reference={}, extra={
                     'verification_scope': 'placement_relation', **{k: outcome[k] for k in (
                         'target_id', 'support_entity_id', 'position_name', 'goal_quote', 'geometry', 'measured_relation') if k in outcome},
                     'visual_camera_ids': cameras, 'visual_regions': overlay,
                     'visual_masks': masks, 'visual_modalities': ['rgb']})
                 choice = judged['judgments'][query.name]['value']
-                verdict = {'inside': 'met', 'outside': 'not_met', 'unconfirmed': 'unconfirmed'}[choice]
-                outcome.update(decision=verdict, selected_choice=choice, request_hash=judged['evidence']['request_hash'],
-                               source='post_release_decisions_rgbd', reason='marked_region_overlap_verdict',
-                               status=choice)
-                if outcome.get('geometry', {}).get('fully_observed_empty_square'):
-                    if choice != 'outside':
-                        outcome.update(status='unconfirmed', reason='current_target_identity_missing')
-                    else:
-                        self.object_database.record_scene_fact(context['latest_capture'], 'empty:' + receipt['layout_revision'],
-                            {'position_name': name, 'layout_revision': receipt['layout_revision'],
-                             'status': 'empty', 'support_entity_id': receipt['support_entity_id']})
+                passed = choice == 'inside'
+                outcome.update(decision='met' if passed else 'not_confirmed', selected_choice=choice,
+                    request_hash=judged['evidence']['request_hash'], source='post_release_decisions_rgbd',
+                    reason='marked_region_overlap_verdict', status='inside' if passed else 'unconfirmed')
             state = outcome['status']
             key = f"{self.run_id}:landing:{receipt['binding_id']}:{observation['observation_id']}"
             fields = {'current_region': None, 'confirmed_observation_id': None} if state == 'outside' else {}
+            if state == 'inside':
+                fields.update(current_region=record.get('destination_ref', receipt['destination_id']),
+                              confirmed_observation_id=observation['observation_id'])
             if outcome.get('measured_relation', {}).get('status') == 'yes':
                 fields['observed_support'] = outcome['measured_relation']
             operation = ObjectOperation(entity_id=identifier, event_key=key, kind='observed_landing',
@@ -721,6 +736,8 @@ class PolicyController(RobotOperations):
                 record['observed_support'] = fields['observed_support']
             record['observed_landing'] = outcome
             if state == 'inside':
+                record.update(current_region=record.get('destination_ref', record['destination_id']),
+                              confirmed_observation_id=observation['observation_id'])
                 self.task_progress.refresh_completion(identifier)
             self.task_progress.ledger_revision += 1
             titles = {'inside': '放置后观测：目标位于目的区域', 'outside': '放置后观测：目标明确在目的区域外',
@@ -799,7 +816,7 @@ class PolicyController(RobotOperations):
                 'measured_entity_ids': sorted(measured)})
 
     async def _classify_task_inputs(self, context):
-        """Use the current Decisions role binding for collection membership."""
+        """Use the current Responses role binding for collection membership."""
         observation = context['observation']
         confirmed = context.get('_grounding_attempt', {})
         summary = confirmed.get('summary', {})
@@ -840,23 +857,29 @@ class PolicyController(RobotOperations):
         elif spec.scope == 'count':
             more = len(completed) < spec.quantity
         else:
-            pending = [i for i, membership in self.task_progress.membership.items()
-                       if membership == 'required' and i not in completed
-                       and not self.task_progress.records.get(i, {}).get('input_entity_id')
-                       and self.task_progress.records.get(i, {}).get('status') not in {'consumed', 'completed', 'deferred'}]
-            if pending:
-                more = True
-            else:
-                from ..agent.completion import source_presence_request
-                if 'source_presence' not in returned:
-                    returned['source_presence'] = await self._judge(context, [source_presence_request()],
-                        verification_capture=capture, extra={'verification_scope': 'delivery_source'})
-                status = returned['source_presence']['judgments']['source_has_remaining_input']['status']
-                if status not in {'yes', 'no'}:
-                    return {'status': 'unknown', 'reason': 'source_visibility_unconfirmed'}
-                more = status == 'yes'
+            if 'source_presence' not in returned:
+                from .grounding import prepare_grounding
+                next_frame = await self.capture_observation(context)
+                returned['next_capture_id'] = next_frame['observation_id']
+                await prepare_grounding(self, context, next_frame, next_input=True)
+                returned['source_presence'] = self._source_presence(context, next_frame['observation_id'])
+            status = returned['source_presence']['judgments']['source_has_remaining_input']['status']
+            if status == 'unknown':
+                return {'status': 'failure', 'reason': 'source_visibility_unconfirmed'}
+            if status == 'yes' and not context.get('responses_target_order'):
+                return {'status': 'failure', 'reason': 'remaining_input_unlocalized'}
+            more = status == 'yes'
         return {'status': 'success' if more else 'empty', 'release_id': returned['release_id'],
                 'completed_ids': sorted(completed)}
+
+    def _source_presence(self, context, frame):
+        result = context.get('responses_source', {})
+        if result.get('observation_id') != frame or result.get('generation') != self.state['generation']:
+            raise DiagnosticError('source_survey_frame_mismatch', {'observation_id': frame})
+        status = {'HAS_MATCH': 'yes', 'EMPTY_CONFIRMED': 'no', 'NOT_COVERED': 'unknown'}.get(result['status'])
+        if status is None:
+            raise DiagnosticError('source_survey_not_requested', result)
+        return {'judgments': {'source_has_remaining_input': {'status': status}}, 'evidence': result}
 
     def _require_next_input_view(self, context):
         observation = context.get('observation') or {}
@@ -906,49 +929,15 @@ class PolicyController(RobotOperations):
         candidates = [obj for obj in candidates if obj['id'] in remembered
                       and remembered[obj['id']].get('status', 'active') == 'active']
         if candidates:
-            from ..head_relations import head_bounds
-            from ..task_grounding import subject_label
-
-            order = self.task_spec.selection_order
-            if len(candidates) > 254:
-                return {'status': 'unknown', 'success': False, 'reason': 'decision_choice_limit'}
-            head = observation.get('views', {}).get('3', {})
-            masks = {camera: {**view.get('instance_masks', {}), **view.get('identity_masks', {})}
-                     for camera, view in observation.get('views', {}).items()}
-            head_masks = masks.get('3', {})
-            subjects = []
-            for obj in candidates:
-                row = {key: obj[key] for key in ('id', 'kind', 'color', 'description') if key in obj}
-                row['description'] = remembered[obj['id']].get('description') or row.get('description') or obj['kind']
-                row['head_bounds'] = head_bounds(head, head_masks.get(obj['id']))
-                row['last_measurement'] = remembered[obj['id']].get('last_position_measurement')
-                if self.task_spec.source_ref:
-                    from .support import task_source_proofs
-                    _, relations = task_source_proofs(context, obj['id'], self.task_spec, remembered)
-                    row['measured_relations'] = relations
-                subjects.append(row)
-            eligible = [obj['id'] for obj in candidates]
-            required = {i for i, membership in self.task_progress.membership.items() if membership == 'required'}
-            criteria = {'left_to_right': '按头部画面从左到右选下一件。', 'right_to_left': '按头部画面从右到左选下一件。',
-                        'explicit': '按 remaining_user_order 的顺序选择第一件尚未完成的物体。若首件未列入当前可见候选，选 no_matching_target。',
-                        'visual': '遵守指令中的对象与顺序约束。允许任选时，优先选夹持面露出、周边障碍少的物体。'}
-            judged = await self._judge(context, [ChoiceRequest(name='next_target', choices=(*eligible, 'no_matching_target'),
-                descriptions={row['id']: subject_label(row['id'], row) for row in subjects},
-                instructions=criteria[order] + '结合当前图像、指令和候选的永久 ID，选择本轮实际执行的一个目标。'
-                '若找不到符合指令的对象，或缺失的候选会改变所需顺序，选 no_matching_target。')], include_task=False, reference={},
-                extra={'verification_scope': 'target_selection', 'candidate_objects': subjects,
-                       'instruction': self.state['instruction'], 'selection_order': order,
-                       'remaining_user_order': [i for i in self.task_spec.target_refs if i not in completed]
-                                             if order == 'explicit' else [],
-                       'missing_required_ids': sorted(required - completed - {obj['id'] for obj in observation['objects']}),
-                       'unresolved_membership': unresolved_membership,
-                       'unassociated_candidates': observation.get('visual_identity', {}).get('unassociated_candidates', []),
-                       'visual_modalities': ['rgb'], 'visual_masks': masks})
-            selected = judged['judgments']['next_target'].get('value')
-            if selected not in eligible:
-                return {'status': 'unknown', 'success': False, 'reason': 'next_target_visually_unresolved', 'details': judged}
+            eligible = {obj['id'] for obj in candidates}
+            order = context.get('responses_target_order', [])
+            if self.task_spec.selection_order == 'explicit':
+                order = [i for i in self.task_spec.target_refs if i not in completed][:1]
+            selected = next((i for i in order if i in eligible), None)
+            if selected is None:
+                return {'status': 'failure', 'reason': 'ranked_target_not_measured'}
             return {'status': 'success', 'success': True, 'selected_id': selected,
-                    'observation_id': observation['observation_id'], 'selection_evidence': [judged]}
+                    'observation_id': observation['observation_id'], 'selection_evidence': [context['responses_source']]}
         unresolved = observation.get('visual_identity', {}).get('unassociated_candidates', [])
         details = {'unassociated_candidates': copy.deepcopy(unresolved),
                    'unresolved_membership': unresolved_membership}
@@ -959,18 +948,13 @@ class PolicyController(RobotOperations):
         if unresolved_membership:
             return {'status': 'unknown', 'success': False, 'reason': 'target_identity_unresolved', 'details': details}
         if self.task_spec.scope == 'all':
-            from ..agent.completion import source_presence_request
-
-            requests = [source_presence_request()]
-            presence = await self._judge(context, requests, extra={'verification_scope': 'task_completion'})
-            context['source_presence_evidence'] = {
-                'observation_id': observation['observation_id'], 'epoch': self.observation_epoch,
-                'result': copy.deepcopy(presence)}
+            presence = self._source_presence(context, observation['observation_id'])
+            context['source_presence_evidence'] = {'observation_id': observation['observation_id'],
+                'epoch': self.observation_epoch, 'result': presence}
             answer = presence['judgments']['source_has_remaining_input']['status']
             if answer != 'no':
-                return {'status': 'unknown', 'success': False,
-                    'reason': 'remaining_input_unlocalized' if answer == 'yes' else 'source_objects_unknown',
-                    'details': {**details, **judgment_details(presence, requests)}}
+                return {'status': 'failure', 'reason': 'remaining_input_unlocalized' if answer == 'yes'
+                        else 'source_visibility_unconfirmed', 'details': presence}
             return {'status': 'empty', 'success': False, 'reason': 'source_confirmed_empty',
                     'observation_id': observation['observation_id'], 'source_presence': presence}
         return {'status': 'empty', 'success': False, 'reason': 'no_current_eligible_input',
@@ -1014,6 +998,10 @@ class PolicyController(RobotOperations):
             destination = (measured_table_region(observation, identifier.removeprefix('table-region:'))
                 if identifier.startswith('table-region:') else
                 measured_object_region(observation, identifier.removeprefix('surface-region:')))
+            goal = self.task_progress.records[self.task_progress.current_id].get('placement_goal') or {}
+            if goal.get('conditions'):
+                from ..placement_relations import resolve_on_support
+                destination = resolve_on_support(observation, self.task_progress.current_id, destination, goal['conditions'])
             observation['objects'] = [obj for obj in observation['objects'] if obj['id'] != identifier]
             observation['objects'].append(destination)
             observation.setdefault('scene_entities', {})[identifier] = copy.deepcopy(destination)
@@ -1164,6 +1152,21 @@ class PolicyController(RobotOperations):
                 context['grasps'] = await self.generate_bound_grasps(context, observation)
                 context['grasps_observation_id'] = observation['observation_id']
                 return context['grasps']
+        if skill == 'verify_placement':
+            target = self.state['target_id']
+            receipt = context.get('pending_landings', {}).get(target)
+            record = self.task_progress.records[target]
+            if not receipt or receipt.get('release_feedback_id') != record.get('release_feedback_id'):
+                raise DiagnosticError('release_receipt_missing', {'target_id': target})
+            frame = await self._post_release_frame(context)
+            observation = await self.observe(context, capture=frame, checkpoint='post_place')
+            await self._record_observed_landing(context, observation, target)
+            result = record.get('observed_landing') or {}
+            if (result.get('release_feedback_id') != receipt['release_feedback_id'] or
+                    result.get('observation_id') != observation['observation_id'] or result.get('status') != 'inside'):
+                raise DiagnosticError('post_release_landing_unverified', result)
+            self.state['facts']['table_release_verified'] = receipt['destination_id'] == self.task_bindings.get('work_area_id')
+            return {'status': 'success', 'success': True, 'observed_landing': result}
         if skill == 'identify_destination':
             if arguments['release_mode'] == 'container_release' and arguments['destination_kind'] != 'container':
                 raise ValueError('container_release_requires_container')
@@ -1194,6 +1197,7 @@ class PolicyController(RobotOperations):
                 configure_release_region(destination, self.state['planning_settings'],
                     position=final_goal.placement_position if final_goal and final_goal.placement_position else '盒内')
             if (arguments.get('placement_mode') == 'configured_xy'
+                    and not (final_goal and final_goal.placement_conditions)
                     and destination.get('source') != 'measured_object_surface'
                     and destination.get('position_source') != 'configured_xy_measured_support'
                     and not destination.get('placement_reference', {}).get('configured_release_region')):
@@ -1220,7 +1224,8 @@ class PolicyController(RobotOperations):
             self.task_progress.records[self.state['target_id']].update(
                 destination_id=identifier, destination_ref=arguments['destination_id'],
                 destination_kind=destination['kind'], release_mode=arguments['release_mode'],
-                placement_goal=({'position': final_goal.placement_position, 'quote': final_goal.placement_quote}
+                placement_goal=({'position': final_goal.placement_position, 'quote': final_goal.placement_quote,
+                                 'conditions': [c.model_dump() for c in final_goal.placement_conditions]}
                                 if final_goal and final_goal.placement_position else None),
                 placement_preference=arguments.get('placement_preference', 'clearance'))
             if destination['kind'] == 'marker':
@@ -1488,7 +1493,7 @@ class PolicyController(RobotOperations):
                 raise DiagnosticError('completion_pose_unconfirmed', pose_proof)
         self.state['completion_pose_evidence'] = copy.deepcopy(pose_proof)
         returned = context.get('delivery_return') or {}
-        capture = context.get('post_place_capture') if returned else context.get('latest_capture')
+        capture = context.get('latest_capture') if (not returned or returned.get('next_capture_id')) else context.get('post_place_capture')
         if not context.get('post_place_capture') and (self.task_spec.scope == 'all'
                 or self.task_spec.visual_completion_conditions or any(task.visual_completion_conditions for task in self.object_tasks.values())):
             capture = await self.capture_scene_observation(context, {'capture_mode': 'reuse_current'}, purpose='task_completion')
@@ -1516,7 +1521,8 @@ class PolicyController(RobotOperations):
             presence = {'result': returned['source_presence']}
             reuse_presence = True
         if self.task_spec.scope == 'all' and not reuse_presence:
-            requests.append(source_presence_request())
+            presence = {'result': self._source_presence(context, capture['observation_id'])}
+            reuse_presence = True
         if requests:
             result = await self._judge(context, requests, verification_capture=capture if returned else None, extra={'verification_scope': 'task_completion',
                 'verified_robot_pose': pose_proof, 'condition_subjects': condition_subjects})

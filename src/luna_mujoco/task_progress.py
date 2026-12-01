@@ -251,13 +251,13 @@ class TaskProgress:
                     and evidence.get('destination_id') == release['destination_id']
                     and bool(evidence.get('observation_id'))
                     and placement_evidence_id(evidence)
-                    and evidence.get('status') == 'at_destination')
+                    and evidence.get('status') in {'released', 'at_destination'})
         record['destination_visual_evidence'] = deepcopy(evidence)
         confirmed = (region_matches and bool(record.get('release_feedback_id'))
                      and release.get('transfer_index') == self.transfer_index(identifier)
                      and release.get('destination_id') == record.get('destination_id')
                      and placement_evidence_id(evidence)
-                     and evidence.get('status') == 'at_destination'
+                     and evidence.get('status') in {'released', 'at_destination'}
                      and evidence.get('destination_id') == record.get('destination_id')
                      and bool(evidence.get('observation_id')))
         if confirmed:

@@ -8,6 +8,7 @@ import time
 from contextlib import ExitStack, asynccontextmanager
 from io import BytesIO
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .experiment_api import experiment_router
 from .experiments import ExperimentOptions, ExperimentStore
+from .gripper import CLOSED_TARGET, OPEN_TARGET
 from .planning_settings import PlanningSettings, load_settings, save_settings
 from .runner import public_summary
 from .robot_errors import failure_source
@@ -33,6 +35,13 @@ class StartRequest(BaseModel):
     generation: int | None = Field(default=None, ge=1)
     settings_revision: str | None = None
     experiment: ExperimentOptions = Field(default_factory=ExperimentOptions)
+
+
+class GripperRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    arm: Literal['A', 'B']
+    position_counts: int
+    generation: int = Field(ge=1)
 
 
 class SettingsRequest(BaseModel):
@@ -323,6 +332,27 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
             status["tianji_base"] = {"ready": simulation.snapshot().get("available", False), "url": simulation.url}
             health_cache.update(at=time.monotonic(), value=status)
         return health_cache["value"]
+
+    @app.post('/api/gripper')
+    async def manual_gripper(request: GripperRequest):
+        if request.position_counts not in (CLOSED_TARGET, OPEN_TARGET):
+            raise HTTPException(422, '夹爪目标只允许 0 或 10050')
+        if operations.locked():
+            raise HTTPException(409, 'device_operation_in_progress')
+        async with operations:
+            if runner.active or runner.algorithm_pending:
+                raise HTTPException(409, 'run_active')
+            state = await asyncio.to_thread(simulation.robot_snapshot, include_tcp=False)
+            if request.generation != state['generation'] or not state.get('confirmed') or state.get('active_commands'):
+                raise HTTPException(409, '设备尚未就绪或会话已更改')
+            try:
+                result = await asyncio.to_thread(simulation.run_motor, simulation.motion_epoch(),
+                    simulation.set_gripper, request.arm, request.position_counts == CLOSED_TARGET, request.generation)
+            except (ValueError, RuntimeError, OSError, httpx.HTTPError) as error:
+                raise HTTPException(503, str(error), headers={'X-Failure-Source': failure_source(error)}) from error
+            return {'source': 'tianji_base', 'arm': request.arm, 'generation': request.generation,
+                    'target_position_counts': request.position_counts, 'position_counts': result['gripper_position_counts'],
+                    'execution_id': result['receipt']['execution_id']}
 
     @app.post('/api/prepare')
     async def prepare():

@@ -1,0 +1,34 @@
+{
+  "id": "verify_placement",
+  "description": "使用本次释放后的观测找回原件，核对编译的支撑、区域或相对方位条件并登记落点。",
+  "requires": {
+    "release_verified": true,
+    "container_release_mode": false,
+    "place_verification_completed": false
+  },
+  "provides": [
+    "place_verification_completed"
+  ],
+  "inputs": [
+    "bound_release_receipt",
+    "post_release_rgbd",
+    "compiled_placement_conditions"
+  ],
+  "capability": "Verify observed object relations after the bound release.",
+  "outputs": [
+    "observed_landing",
+    "place_verification_completed",
+    "table_release_verified"
+  ],
+  "errors": [
+    "release_receipt_missing",
+    "post_release_outside_destination",
+    "post_release_landing_unverified"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {
+    "table_release_verified": null
+  },
+  "captures_observation": true,
+  "repeatable": false
+}

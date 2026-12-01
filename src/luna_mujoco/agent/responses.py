@@ -146,6 +146,10 @@ class ResponsesCompiler(VisualAPI):
         finally:
             self.audit = audit
 
+    def assign_instances(self, capture, rows, entities, reference, selectors, **options):
+        from .scene_grounding import scene_assignments
+        return scene_assignments(self, capture, rows, entities, reference, selectors, **options)
+
     def current_boxes(self, capture, subjects, *, recent_releases=(), completed_box_regions=()):
         """Locate anonymous categories in this exposure. Only the registrar assigns IDs."""
         from ..core.grounding import with_declared_color
@@ -475,7 +479,8 @@ class ResponsesCompiler(VisualAPI):
                             if reference is not None and not reference.startswith('$') and reference not in known:
                                 raise ValueError('unknown_skill_reference:' + node['id'] + ':' + reference)
                 for task in (result.task, *item_tasks.values()):
-                    for reference in (task.source_ref, task.destination_ref, task.work_area_ref, *task.allowed_intermediate_refs):
+                    for reference in (task.source_ref, task.destination_ref, task.work_area_ref, *task.allowed_intermediate_refs,
+                                      *(c.reference_ref for c in task.placement_conditions)):
                         if reference is not None and reference not in known:
                             raise ValueError('unknown_task_reference:' + reference)
             except (ValueError, KeyError, TypeError) as error:

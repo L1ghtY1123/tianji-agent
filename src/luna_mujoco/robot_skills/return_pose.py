@@ -16,8 +16,12 @@ def release_allows_observation_motion(context, *, collision):
         scene = collision.scene
         record = scene.get('object_layers', {}).get('entities', {}).get(target, {})
         protection = scene.get('collision_layer_bounds', {}).get('layers', {}).get('semantic_instance::' + str(target), {})
+        release_frame = context.get('post_place_capture') or {}
+        current_release_frame = (release_frame.get('release_sample_id') == receipt['observation_id']
+                                 and release_frame.get('generation') == receipt['generation'])
+        evidence_frame = release_frame['observation_id'] if current_release_frame else receipt['observation_id']
         contained = (not collision.refresh_required and scene.get('coverage', {}).get('objects_complete') is True
-            and scene.get('observation_id') == collision.observation.get('observation_id') == receipt['observation_id']
+            and scene.get('observation_id') == collision.observation.get('observation_id') == evidence_frame
             and scene.get('generation') == receipt['generation'] and record.get('status') == 'contained'
             and protection.get('enabled') is True and protection.get('geometry_source') == 'container_occupancy'
             and protection.get('object_pose_measured') is False and protection.get('container_id') == receipt['destination_id']

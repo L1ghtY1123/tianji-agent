@@ -60,12 +60,12 @@ def release_memory_changes(entity, execution, attempt, result):
         release['assessment'] = {key: deepcopy(visual[key]) for key in (
             'observation_id', 'generation', 'request_hash', 'measurement_hash', 'execution_evidence_id', 'source', 'judgments', 'diagnostic_checks',
             'support_entity_id', 'placement_outcome') if key in visual}
-    confirmed = result.get('success') is True and visual.get('status') == 'at_destination' and bound_visual
+    confirmed = result.get('success') is True and visual.get('status') in {'released', 'at_destination'} and bound_visual
     if confirmed and not release.get('confirmed_observation_id'):
         observation_id = visual['observation_id']
         destination_ref = execution.get('destination_ref', execution['destination_id'])
         release['confirmed_observation_id'] = observation_id
-        changes.update(current_region=destination_ref, confirmed_observation_id=observation_id,
+        changes.update(current_region=None, confirmed_observation_id=None,
             transport_status='confirmed', transfers=({'destination_id': execution['destination_id'],
                 'destination_ref': destination_ref, 'transfer_index': release['transfer_index'],
                 'arm': execution['arm'], 'observation_id': observation_id, 'release_feedback_id': feedback},))
@@ -102,7 +102,7 @@ def observation_update(observation, existing):
     visible = set()
     evidence = observation.get('visual_identity', {}).get('evidence', {})
     if (evidence.get('source') == 'rgbd_instance_association'
-            and evidence.get('registration_basis') == 'scene_association_v3'
+            and evidence.get('registration_basis') in {'responses_scene_assignment', 'scene_association_v3'}
             and evidence.get('observation_id') == observation['observation_id']
             and evidence.get('generation') == observation.get('generation')):
         for group_id, identifier in evidence.get('committed_group_ids', {}).items():

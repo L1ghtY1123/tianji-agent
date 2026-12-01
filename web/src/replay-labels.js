@@ -7,7 +7,7 @@ export const SKILL_LABELS = {
   generate_grasps: '生成抓取位姿', plan_grasp: '规划抓取',
   execute_grasp: '执行抓取', verify_grasp: '核验夹持',
   perceive_placement_zone: '识别放置区域',
-  plan_place: '规划放置', execute_place: '放置与撤离', verify_place: '核验放置',
+  plan_place: '规划放置', execute_place: '放置与撤离', verify_place: '核验放置', verify_release: '验收释放', verify_placement: '验收放置位置',
   prepare_unpack: '准备拆包', vla_unpack: '执行 VLA 拆包', verify_unpack: '核验拆包',
   move_to_observe: '调整观测位姿', return_to_initial_pose: '返回初始位姿',
   verify_task_completion: '核验任务完成',

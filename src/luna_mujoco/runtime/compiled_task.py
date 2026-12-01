@@ -33,6 +33,10 @@ def bind_compiled_task(plan, registration, memory_entities):
     task_data['target_refs'] = target_ids
     for name in ('source_ref', 'destination_ref', 'work_area_ref', 'allowed_intermediate_refs'):
         task_data[name] = bind_literals(task_data[name])
+    def bind_conditions(task):
+        for condition in task.get('placement_conditions', ()):
+            condition['reference_ref'] = bind_literals(condition['reference_ref'])
+    bind_conditions(task_data)
     task = TaskSpec.model_validate(task_data)
 
     graph = plan.graph.model_dump(mode='json')
@@ -48,6 +52,7 @@ def bind_compiled_task(plan, registration, memory_entities):
     for subgraph in graph['subgraphs']:
         if subgraph['task'] is not None:
             subgraph['input_id'] = bind_literals(subgraph['input_id'])
+            bind_conditions(subgraph['task'])
             for field in TASK_REFERENCE_FIELDS:
                 subgraph['task'][field] = bind_literals(subgraph['task'][field])
         bind_nodes(subgraph['nodes'])

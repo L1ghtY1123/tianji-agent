@@ -139,6 +139,8 @@ def identity_provenance(match):
     """Program-derived identity never fabricates a Decisions request or answer."""
     records = match.evidence.get('records', [])
     source = match.evidence.get('source')
+    if source == 'responses_scene_assignment':
+        return {'source': source, 'request_hash': match.evidence['request_hash']}
     if source == 'same_committed_capture':
         return {'source': match.evidence.get('original_source') or source,
                 'request_hash': match.evidence.get('original_request_hash')}

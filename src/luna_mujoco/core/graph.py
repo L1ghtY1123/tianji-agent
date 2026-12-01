@@ -19,6 +19,12 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
 
+class PlacementCondition(StrictModel):
+    relation: Literal['on', 'overlaps_region', 'left_of', 'right_of', 'in_front_of', 'behind', 'above', 'below']
+    reference_ref: str = Field(min_length=1, description='Unique task selector ref or configured marked region ID.')
+    frame: Literal['base', 'camera_3', 'object'] = Field(default='base', description='Base +X forward, +Y left, +Z up. Use an explicit alternative only when requested.')
+
+
 class TaskSpec(StrictModel):
     """Freeze the user's interpreted goal for this execution."""
     model_config = ConfigDict(extra='forbid', frozen=True)
@@ -54,7 +60,10 @@ class TaskSpec(StrictModel):
         'lineage, including the confirmed output product. It is not the first drop-off point. '
         'A processing input area belongs in work_area_ref; destination_ref must agree with the '
         'required final product delivery in completion_conditions.'))
-    placement_position: Literal['桌面放置位置A', '盒内', '物体上'] | None = Field(default=None,
+    placement_conditions: tuple[PlacementCondition, ...] = Field(default=(), description=
+        'For 空间关系, conjunction evaluated on the same released item in the current observation. '
+        'Use on only for requested contact/support; above and below are distinct from contact.')
+    placement_position: Literal['桌面放置位置A', '盒内', '物体上', '空间关系'] | None = Field(default=None,
         description='Final placement requirement: the requested named square, containment 盒内, or physical support 物体上. Null when no final placement applies.')
     @field_validator('placement_position', mode='before')
     @classmethod
@@ -72,12 +81,12 @@ class TaskSpec(StrictModel):
         'Exact user placement clauses that the fixed operator TCP and bound release-mode orientation cannot satisfy. '
         'Nonempty requires supported=false. No runtime language judgment or coordinate search.'))
     visual_completion_conditions: tuple[str, ...] = Field(default=(), description=(
-        'Only EXTRA current visual conditions not already proved by verify_grasp/verify_place/verify_unpack receipts. '
+        'Only EXTRA current visual conditions not already proved by verify_grasp/verify_release/verify_unpack receipts. '
         'Do not repeat delivery, processing, count, ordering or robot posture. Empty for ordinary transfer/unpack tasks.'))
     selection_order: Literal['visual', 'explicit', 'left_to_right', 'right_to_left'] = Field(description=(
         'Use left_to_right or right_to_left for requested spatial execution order across multiple objects. '
         'A single m-th object instead uses an ordinal selector and scope ids. Use explicit for ordered refs. Otherwise use visual: '
-        'Decisions chooses an easier current object from database-backed candidates each round. '
+        'The second Responses call ranks eligible current objects from database-backed candidates each round. '
         'An initial proposal order is not an execution queue.'))
     processing: tuple[str, ...] = Field(description=(
         'Required object transformations only, declared processing_effect=true in the skill catalog. '
@@ -107,6 +116,8 @@ class TaskSpec(StrictModel):
 
     @model_validator(mode='after')
     def consistent_selection(self):
+        if self.supported and bool(self.placement_conditions) != (self.placement_position == '空间关系'):
+            raise ValueError('relative_placement_requires_explicit_conditions')
         if self.supported and self.unsupported_placement_constraints:
             raise ValueError('unsupported_fixed_placement_requirement')
         if self.scope == 'count' and self.quantity is None:

@@ -81,6 +81,12 @@ def expand_templates(scopes, *, catalog=None, single_transfer=False):
             return value
 
         scope = bind(template['body'])
+        if declaration.template == 'single_arm_transfer_v1' and arguments['release_mode'] == 'container_release':
+            scope['nodes'] = [node for node in scope['nodes'] if node['id'] != 'verify_placement']
+            scope['edges'] = [edge for edge in scope['edges'] if 'verify_placement' not in edge.get('sources', ())]
+            for edge in scope['edges']:
+                if edge['target'] == 'verify_placement':
+                    edge['target'] = 'success'
         dependencies = template['dependencies']
         if single_transfer and declaration.template == 'observe_map_v1':
             for node in scope['nodes']:

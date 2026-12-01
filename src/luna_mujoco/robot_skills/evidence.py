@@ -62,10 +62,10 @@ def table_release_reference(capture, evidence, owner_id):
              and bool(evidence.get('observation_id'))
              and capture['time'] >= evidence['verification_time']
              and capture['captured_perf_counter_ns'] > evidence['verification_perf_counter_ns']
-             and evidence.get('status') == 'at_destination'
+             and evidence.get('status') in {'released', 'at_destination'}
              and placement_evidence_id(evidence)
              and evidence.get('identity_source') == 'execution_chain'
-             and evidence.get('placement_outcome') in {'execution_assumed', 'direct_success', 'inferred_success'}
+             and evidence.get('placement_outcome') in {'unmeasured', 'execution_assumed', 'direct_success', 'inferred_success'}
              and all(evidence.get(key) for key in ('target_id', 'release_feedback_id', 'binding_id')),
              'table_release_reference_invalid')
     images = {}

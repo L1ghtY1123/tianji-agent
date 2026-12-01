@@ -1,6 +1,6 @@
 {
   "id": "verify_grasp",
-  "description": "Lift 后读取执行臂的实测夹爪开度。全开判空抓，中间开度判持物，仅全闭时由 Decisions 查看执行腕夹持区。持物后沿用本次抓取的永久 ID 并建立 attachment。缺失反馈或未确认持物时保留待定。",
+  "description": "每次正常抬升后，由执行臂腕图与同次实测夹爪反馈确认指间持物，通过后沿用已绑定的目标 ID。",
   "requires": {
     "lifted": true,
     "verified": false
@@ -13,9 +13,9 @@
     "arm",
     "grasp_execution",
     "post_lift_gripper_feedback",
-    "executing_wrist_rgb_if_fully_closed"
+    "post_lift_executing_wrist_rgb"
   ],
-  "capability": "Verify holding and inherit the uninterrupted grasp target",
+  "capability": "Verify grasp using the executing wrist and measured gripper feedback after each lift.",
   "outputs": [
     "verified",
     "holding_presence",

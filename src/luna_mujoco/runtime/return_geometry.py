@@ -11,7 +11,7 @@ def return_geometry_tracks(context, capture, scene, lifecycle, reference, run_id
     if (not target or not destination or context.get('pending_landings')
             or receipt.get('source') != 'bound_container_release'
             or not valid_container_entry(receipt, target, destination, receipt.get('release_feedback_id'))
-            or receipt.get('observation_id') != capture['observation_id']
+            or receipt.get('observation_id') not in (capture['observation_id'], capture.get('release_sample_id'))
             or receipt.get('generation') != capture['generation'] or scene.get('generation') != capture['generation']):
         return None
     world = scene.get('mapping_world') or {}

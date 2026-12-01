@@ -294,21 +294,20 @@ class RobotOperations(ProcessingSkills, Runner):
             self.holding_state = None
             context.pop('holding', None)
             return result
-        if skill == "verify_place":
+        if skill == "verify_release":
             target = self.state["target_id"]
             declared_mode = (arguments or {}).get('release_mode', 'bound')
             actual_mode = context.get('release_execution_evidence', {}).get('release_reference', {}).get('release_mode')
             if declared_mode != 'bound' and declared_mode != actual_mode:
                 raise ValueError('release_verification_mode_mismatch')
             completed = context.get('place_verification', {})
-            receipt = completed.get('container_entry', {})
-            if completed.get('success') is True and receipt.get('target_id') == target:
-                release_execution_context(self.state, context, self.run_id)
-                if receipt.get('destination_id') != self.state['destination_id']:
-                    raise ValueError('container_entry_receipt_binding_changed')
+            execution = release_execution_context(self.state, context, self.run_id)
+            action_key = context['release_execution_evidence']['sha256']
+            if completed.get('success') and completed.get('execution_key') == action_key:
                 return copy.deepcopy(completed)
-            carried = copy.deepcopy(release_execution_context(self.state, context, self.run_id).get('holding'))
-            result = await self.verify_place(context)
+            carried = copy.deepcopy(execution.get('holding'))
+            result = await self.verify_release(context)
+            result['execution_key'] = action_key
             if not result["success"]:
                 result['verification_steps'] = {'holding_presence': 'not_checked', 'destination': 'not_checked'}
                 return result
@@ -320,9 +319,10 @@ class RobotOperations(ProcessingSkills, Runner):
                 self.task_progress.release_snapshot(target, self.state['destination_id']),
                 self.run_id, result, scene=self.spatial_memory.scene)
             self.emit("release_verification_binding", "放置结果核验的执行链与目标区域", binding)
-            capture = await self.sample_gripper(context, binding['arm'], binding['release_feedback_time'], 'verify_place')
+            capture = await self.sample_gripper(context, binding['arm'], binding['release_feedback_time'], 'verify_release')
             validate_release_capture(capture, binding)
-            context['post_place_capture'] = capture
+            context['release_feedback_sample'] = capture
+            context.pop('post_place_capture', None)
             after = await self.call_algorithm(self.algorithms.verify_release, capture, binding,
                 context["identity_reference"], self.state["instruction"])
             self.check_generation()
@@ -348,8 +348,7 @@ class RobotOperations(ProcessingSkills, Runner):
             confidence = evidence.get("confidence")
             if confidence is not None and (type(confidence) not in (int, float) or not 0. <= confidence <= 1.):
                 raise ValueError("release_verification_result_confidence")
-            if (evidence.get('status') == 'at_destination'
-                    and evidence.get('placement_outcome') != 'execution_assumed'):
+            if evidence.get('placement_outcome') != 'unmeasured':
                 raise ValueError('release_verification_placement_outcome')
             context["post_place_result"] = after
             released = evidence.get('judgments', {}).get('target_released', 'unknown')
@@ -370,7 +369,7 @@ class RobotOperations(ProcessingSkills, Runner):
             zone = binding.get('placement_zone', {})
             if (zone.get('intent', {}).get('release_mode') == 'container_release'
                     and zone.get('semantic_scope') == 'entire_region'
-                    and evidence.get('status') == 'at_destination'):
+                    and evidence.get('status') == 'released'):
                 from ..demo_transfer_verification import container_entry_receipt
 
                 reference = context['release_execution_evidence']['release_reference']
@@ -412,8 +411,7 @@ class RobotOperations(ProcessingSkills, Runner):
                 context['verified_release_reference'] = copy.deepcopy(
                     context['release_execution_evidence']['release_reference']
                     if 'release_execution_evidence' in context else context['place_plan']['goal']['release_reference'])
-                self.state['facts']['table_release_verified'] = (
-                    evidence.get('destination_id') == self.task_bindings.get('work_area_id'))
+                self.state['facts']['table_release_verified'] = False
                 self.sync_memory(context)
                 if not carried:
                     raise ValueError("release_geometry_missing")

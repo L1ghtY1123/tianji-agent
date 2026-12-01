@@ -17,12 +17,12 @@ import xml.etree.ElementTree as ET
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
-from itertools import pairwise
 from numbers import Real
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import httpx
+from .gripper import CLOSED_BELOW, CLOSED_TARGET, OPEN_ABOVE, OPEN_TARGET, measured_counts
 from .base_transport import base_client, base_origin
 import numpy as np
 from PIL import Image
@@ -77,30 +77,6 @@ class RobotExecutionTimeout(BaseTimeout):
         self.gripper_samples = copy.deepcopy(result.get('gripper_feedback', []))
         self.details = copy.deepcopy(result)
         self.details.update(timeout_phase=phase, timeout_elapsed_s=elapsed, timeout_budget_s=budget)
-
-
-def recording_execution_timeout(grippers, point_count, dt, arrival_timeout, gripper_timeout=None):
-    """Bound all buffered segments from the request, before any motion is sent."""
-    boundaries = [0]
-    previous = {arm: path[0] for arm, path in grippers.items()}
-    events = 1  # The initial gripper target is confirmed before the first path.
-    for index in range(1, point_count):
-        current = {arm: path[index] for arm, path in grippers.items()}
-        if any(abs(current[arm] - previous[arm]) > 1e-6 for arm in current):
-            boundaries.append(index)
-            previous = current
-            events += 1
-    if boundaries[-1] < point_count - 1 or point_count == 1:
-        boundaries.append(point_count - 1)
-    segments = len(boundaries) - 1
-    duration = sum(max(5, math.ceil((end-start)*dt/.02 - 1e-9)) * .02
-                   for start, end in pairwise(boundaries))
-    # Initial gripper execution starts the fixed execution deadline; every later
-    # segment validation therefore needs an allowance inside that same deadline.
-    event_timeout = arrival_timeout if gripper_timeout is None else gripper_timeout
-    return duration + (120. + arrival_timeout)*segments + event_timeout*events + 10.
-
-
 
 
 @lru_cache(maxsize=1)
@@ -288,8 +264,9 @@ def decode_capture(payload, *, generation, camera_ids=None, runtime_mode=None):
 def add_capture_grippers(arms, measurements, session_id, *, simulated_exposure=False):
     for arm, feedback in arms.items():
         value = measurements.get(arm, {})
+        counts = measured_counts(value)
         fraction = value.get("closed_fraction")
-        if (value.get("fresh") is not True or value.get("session_id") != session_id
+        if (counts is None or value.get("fresh") is not True or value.get("session_id") != session_id
                 or fraction is None or not math.isfinite(fraction) or not 0 <= fraction <= 1):
             raise ValueError("capture_gripper_feedback_unavailable:" + arm)
         lower, upper = gripper_limits()[arm]
@@ -307,7 +284,8 @@ def add_capture_grippers(arms, measurements, session_id, *, simulated_exposure=F
             reported = float(position) if numeric else None
             raise RGBDCaptureIncomplete([{'error': 'capture_gripper_position_invalid', 'arm': arm,
                 'joint_position_rad': reported, 'lower_rad': lower, 'upper_rad': upper}])
-        feedback.update(gripper_closed_fraction=fraction, gripper_position_rad=position)
+        feedback.update(gripper_position_counts=counts, gripper_raw_position_counts=value.get('raw_position_counts'),
+                        gripper_closed_fraction=fraction, gripper_position_rad=position)
         if type(value.get("measured_at_mono_us")) is int:
             feedback["gripper_measured_time_s"] = value["measured_at_mono_us"] / 1_000_000
         target = value.get('current_target') or {}
@@ -352,7 +330,6 @@ class BaseClient:
         self._capture = None
         self._pending = None
         self._history = {arm: deque(maxlen=100) for arm in ("A", "B")}
-        self._gripper_commands = {}
         self._model_workers = ThreadPoolExecutor(max_workers=1, thread_name_prefix='base-collision-model')
         self._model_work = None
 
@@ -434,7 +411,6 @@ class BaseClient:
             if self._identity is not None and identity != self._identity:
                 self._generation += 1
                 self._capture = None
-                self._gripper_commands.clear()
                 for history in self._history.values():
                     history.clear()
             self._identity = identity
@@ -513,8 +489,9 @@ class BaseClient:
         # The public gripper schema is normalized here, never inferred from targets.
         for arm, feedback in arms.items():
             value = raw.get("grippers", {}).get("arms", {}).get(arm, {})
+            counts = measured_counts(value)
             fraction, timestamp = value.get("closed_fraction"), value.get("measured_at_mono_us")
-            if (value.get("fresh") is not True or fraction is None or timestamp is None
+            if (counts is None or value.get("fresh") is not True or fraction is None or timestamp is None
                     or value.get("session_id") != raw.get("session_id")
                     or not math.isfinite(fraction) or not 0 <= fraction <= 1):
                 continue
@@ -524,9 +501,9 @@ class BaseClient:
             history = self._history[arm]
             if not history or t > history[-1][0]:
                 history.append([t, position])
-            feedback.update(gripper_closed_fraction=fraction, gripper_position_rad=position, gripper_measured_time_s=t,
-                            gripper_position_samples=[list(row) for row in history if t - row[0] <= 1.1],
-                            gripper_closed_command=False)
+            feedback.update(gripper_position_counts=counts, gripper_raw_position_counts=value.get('raw_position_counts'),
+                            gripper_closed_fraction=fraction, gripper_position_rad=position, gripper_measured_time_s=t,
+                            gripper_position_samples=[list(row) for row in history if t - row[0] <= 1.1])
             target = value.get('current_target') or {}
             target_fraction = target.get('closed_fraction')
             target_time = target.get('target_mono_us')
@@ -796,7 +773,7 @@ class BaseClient:
         while True:
             self.refresh()
             state = self.check_generation(generation)
-            if all('gripper_closed_fraction' in state['arms'].get(arm, {}) for arm in arms):
+            if all('gripper_position_counts' in state['arms'].get(arm, {}) for arm in arms):
                 return state
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -806,19 +783,10 @@ class BaseClient:
     def execute_dual_trajectory(self, paths, dt, generation):
         return self._execute_paths(paths, dt, generation)
 
-    def execute_trajectory_program(self, paths, grippers, dt, generation, *, times_s=None, tolerance_deg=1.,
-                                   arrival_timeout_s=30., gripper_arrival_timeout_s=None):
-        try:
-            result = self._execute_paths(paths, dt, generation, grippers=grippers, execution_profile='planned',
-                times_s=times_s, tolerance_deg=tolerance_deg, arrival_timeout_s=arrival_timeout_s,
-                gripper_arrival_timeout_s=gripper_arrival_timeout_s)
-        except (RobotExecutionError, RobotExecutionTimeout) as error:
-            try:
-                error.measured_gripper_events = self._program_gripper_feedback(error.gripper_samples, generation)
-            except (KeyError, ValueError, TypeError, RobotFeedbackUnavailable):
-                error.measured_gripper_events = []
-            raise
-        return {**result, 'gripper_feedback': self._program_gripper_feedback(result.get('gripper_feedback', []), generation)}
+    def execute_trajectory_program(self, paths, dt, generation, *, times_s=None, tolerance_deg=1.,
+                                   arrival_timeout_s=30.):
+        return self._execute_paths(paths, dt, generation, times_s=times_s, tolerance_deg=tolerance_deg,
+                                   arrival_timeout_s=arrival_timeout_s)
 
     @staticmethod
     def _program_gripper_feedback(samples, generation):
@@ -844,8 +812,8 @@ class BaseClient:
                 'checked_start_deg': planned_deg.tolist(), 'measured_deg': measured.tolist(),
                 'feedback_time': state['time'], 'generation': state['generation'], 'dispatched': False})
 
-    def _execute_paths(self, paths, dt, generation, grippers=None, *, execution_profile="planned",
-                       times_s=None, tolerance_deg=1., arrival_timeout_s=30., gripper_arrival_timeout_s=None):
+    def _execute_paths(self, paths, dt, generation, *,
+                       times_s=None, tolerance_deg=1., arrival_timeout_s=30.):
         if (not isinstance(paths, dict) or not paths or not set(paths) <= {"A", "B"}
                 or not math.isfinite(dt) or not .01 <= dt <= 1):
             raise ValueError("invalid_trajectory_or_sample_dt")
@@ -860,7 +828,7 @@ class BaseClient:
             raise ValueError("dual_paths_must_have_same_length")
         command = {"points_deg": {arm: np.rad2deg(path).tolist() for arm, path in positions.items()},
                    "sample_dt_s": dt, "arrival_tolerance_deg": tolerance_deg, "arrival_timeout_s": arrival_timeout_s,
-                   "execution_profile": execution_profile}
+                   "execution_profile": "planned"}
         timeout = point_count*dt+40.
         if times_s is not None:
             times = np.asarray(times_s, dtype=float)
@@ -868,32 +836,27 @@ class BaseClient:
                 raise ValueError('invalid_trajectory_sample_times')
             command['sample_times_s'] = times.tolist()
             timeout = float(times[-1]) + arrival_timeout_s + 10.
-        if grippers is not None:
-            if not isinstance(grippers, dict) or not grippers or not set(grippers) <= set(paths):
-                raise ValueError("invalid_recorded_grippers")
-            values = {arm: np.asarray(path, dtype=float) for arm, path in grippers.items()}
-            for path in values.values():
-                if (path.shape != (point_count,) or not np.isfinite(path).all()
-                        or np.any(path < 0) or np.any(path > 1)):
-                    raise ValueError("invalid_recorded_gripper_path")
-            command["gripper_paths"] = {arm: path.tolist() for arm, path in values.items()}
-            if gripper_arrival_timeout_s is not None:
-                command["gripper_arrival_timeout_s"] = gripper_arrival_timeout_s
-            timeout = recording_execution_timeout(values, point_count, dt, arrival_timeout_s, gripper_arrival_timeout_s)
-            if times_s is not None:
-                timeout += max(0., float(times[-1]) - (point_count - 1) * dt)
         return self._execute("trajectory", command, generation, timeout=timeout)
 
     def set_gripper(self, arm, closed, generation, *, arrival_timeout_s=10.):
         if arm not in ("A", "B") or not isinstance(closed, bool):
             raise ValueError("invalid_gripper_command")
         self.wait_for_gripper_feedback([arm], generation)
-        targets = {arm: float(closed)}
-        result = self._execute("gripper-command", {"targets": targets, "arrival_tolerance": .02,
-            "arrival_timeout_s": arrival_timeout_s}, generation, timeout=arrival_timeout_s + 10.)
-        with self._lock:
-            self._gripper_commands[arm] = closed
-        return result
+        target = CLOSED_TARGET if closed else OPEN_TARGET
+        # Robot Bridge accepts closed fractions; its RAG provider maps these two endpoints to exact counts.
+        tolerance_counts = CLOSED_BELOW - 1 if closed else OPEN_TARGET - OPEN_ABOVE - 1
+        command = {'targets': {arm: 1.0 if closed else 0.0},
+                   'arrival_tolerance': tolerance_counts / OPEN_TARGET, 'arrival_timeout_s': arrival_timeout_s}
+        try:
+            receipt = self._execute('gripper-command', command, generation, timeout=arrival_timeout_s + 10.)
+        except (RobotExecutionError, RobotExecutionTimeout) as error:
+            try:
+                error.measured_gripper_events = self._program_gripper_feedback(error.gripper_samples, generation)
+            except (KeyError, ValueError, TypeError, RobotFeedbackUnavailable):
+                error.measured_gripper_events = []
+            raise
+        return {**receipt, 'target_position_counts': target,
+                'gripper_feedback': self._program_gripper_feedback(receipt.get('gripper_feedback', []), generation)}
 
     def _execute(self, path, command, generation, *, timeout):
         with self._command_lock:
@@ -953,7 +916,6 @@ class BaseClient:
                 preparing = path == "trajectory" and result["state"] in {"queued", "validating"}
                 budget = 120. if preparing else timeout
                 deadline = phase_started + budget
-                waypoint_feedback = {}
                 while True:
                     self.check_generation(generation)
                     with self._lock:
@@ -965,8 +927,7 @@ class BaseClient:
                         with self._lock:
                             self._pending = None
                         self.refresh()
-                        return {**result, "completed": True, "generation": generation,
-                                'waypoint_feedback': list(waypoint_feedback.values())}
+                        return {**result, "completed": True, "generation": generation}
                     if result["state"] in {"failed", "stopped", "cleanup_pending"}:
                         raise RobotExecutionError(result)
                     now = time.monotonic()
@@ -983,23 +944,8 @@ class BaseClient:
                     self._cancelled.wait(.05)
                     # Bracket the measured sample by the same Base execution segment.
                     # Only gripper-boundary holds provide intermediate waypoint evidence.
-                    previous = result
                     self.refresh()
-                    feedback = self.robot_snapshot(include_tcp=False)
                     result = self._request("GET", "executions/" + result["execution_id"])
-                    index = result.get('submitted_points', 0) - 1
-                    paths = command.get('gripper_paths', {})
-                    # Base alternates joint paths (odd segments) and gripper
-                    # events (even segments). A path being uploaded is not
-                    # evidence that its end has already been reached.
-                    segment = result.get('segment_index')
-                    boundary = type(segment) is int and segment > 0 and segment % 2 == 0 and any(
-                        0 < index < len(values) and values[index] != values[index-1] for values in paths.values())
-                    if (boundary and previous.get('segment_index') == result.get('segment_index')
-                            and previous.get('submitted_points') == result.get('submitted_points')
-                            and previous.get('state') == result.get('state') == 'waiting'
-                            and feedback.get('available')):
-                        waypoint_feedback[index] = {'source_end_index': index, 'feedback': feedback}
             finally:
                 self._submitted.set()
                 # On failure retain identity until stop is acknowledged; block another run.

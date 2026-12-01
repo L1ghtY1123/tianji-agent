@@ -380,7 +380,8 @@ class Runner:
                     'visual_inputs_consumed', 'scene_inputs_consumed',
                     'requires_observation_pose', 'association_evidence',
                     'initial_joint_reference', 'objects_updates', '_observation_analysis', 'initial_plan',
-                    'grounded_refs', 'grounded_observation', '_grounding_attempt') if key in context}
+                    'grounded_refs', 'grounded_observation', '_grounding_attempt', '_responses_assignment',
+                    'responses_source', 'responses_target_order', 'source_presence_evidence') if key in context}
         grounded = self.state['facts'].get('task_grounded', False)
         capture_ready = self.state['facts'].get('capture_ready', False)
         context.clear()
@@ -726,7 +727,7 @@ class Runner:
                 for identifier, evidence in visual_identity.get('progress', {}).items():
                     if identifier in self.task_progress.records:
                         self.task_progress.record_visual_progress(identifier, evidence)
-                self.emit('visual_identity', 'Decisions 视觉物体记录与身份关联', visual_identity)
+                self.emit('visual_identity', 'Responses 场景实例与身份记录', visual_identity)
                 self.update_objects_labels(observation)
             context['objects_observation'] = copy.deepcopy(observation)
         context["observation_checkpoint"] = checkpoint
@@ -857,6 +858,15 @@ class Runner:
         replacing_scene = bool(self.spatial_memory.scene)
         mapping_observation = {**observation, 'observation_pose_verified': strategy['requested_scope'] == 'global',
                                'mapping_lifecycle': self.spatial_memory.lifecycle()}
+        previous_frame_ids = {key for key in self.spatial_memory.scene.get('object_layers', {}).get('entities', {})
+                              if key.startswith('frame-obstacle:')} if replacing_scene else set()
+        current_frame_ids = {obj['id'] for obj in observation.get('frame_obstacles', [])}
+        if strategy['requested_scope'] == 'local':
+            mapping_observation['retained_frame_obstacle_ids'] = sorted(previous_frame_ids)
+        else:
+            lifecycle = mapping_observation['mapping_lifecycle']
+            lifecycle['retired_entity_ids'] = sorted(set(lifecycle.get('retired_entity_ids', ()))
+                                                     | (previous_frame_ids - current_frame_ids))
         if observation.get('mapping_world'):
             mapping_observation['mapping_lifecycle']['mapping_world'] = observation['mapping_world']
         if replacing_scene and self.spatial_memory.scene['generation'] != observation['generation']:
@@ -1145,7 +1155,7 @@ class Runner:
             {'positions_rad': [current['joints_rad']], 'dt': planned_retreat['dt']},
             binding, measured_observation=measured, gripper_end_position_rad=opened)
         retreat = self.prepare_command(planned_retreat, feedback=measured)
-        current.update(gripper_position_rad=opened, gripper_closed_fraction=0.)
+        current.update(gripper_position_rad=opened, gripper_pose_source='planned_open_for_collision_check')
         checks['retreat'] = await self.validate_motion(context, 'retreat', retreat, measured_observation=measured)
         positions = list(retreat['positions_rad'])
         times = (np.arange(len(positions)) * retreat['dt']).tolist()
@@ -1207,7 +1217,7 @@ class Runner:
         single = context.get('single_transfer') is True
         key = (checkpoint, self.state['generation'], arm, after_time)
         if single:
-            if checkpoint not in ('verify_grasp', 'verify_place'):
+            if checkpoint not in ('verify_grasp', 'verify_release'):
                 raise ValueError('single_transfer_gripper_capture_not_authorized')
             samples = context.setdefault('transfer_gripper_samples', {})
             if key in samples:
@@ -1223,8 +1233,8 @@ class Runner:
             raise ValueError('gripper_verification_binding_changed')
         if single:
             samples[key] = (epoch, capture)
-            if checkpoint == 'verify_place' and set(capture.get('views', {})) == {'1', '2', '3'}:
-                capture['capture_authority'] = 'verify_place'
+            if checkpoint == 'verify_release' and set(capture.get('views', {})) == {'1', '2', '3'}:
+                capture['capture_authority'] = 'verify_release'
                 context.setdefault('capture_epochs', {})[capture['observation_id']] = epoch
                 context['latest_capture'] = capture
         self.emit('gripper_verification_feedback', checkpoint, {
@@ -1255,13 +1265,7 @@ class Runner:
                          'wrist_error': capture.get('wrist_error'), 'model_called': False}}
         feedback = gripper_feedback_state(capture, arm)
         position = feedback['measured'].get('position_state')
-        if position in ('fully_open', 'partially_closed'):
-            holding_judgment = {
-                'judgments': {'object_held': {'status': 'no' if position == 'fully_open' else 'yes'}},
-                'evidence': {'source': 'measured_gripper_position', 'generation': capture['generation'],
-                    'observation_id': capture['observation_id'], 'feedback_id': capture['feedback_id'],
-                    'gripper_feedback': [feedback], 'model_called': False}}
-        elif position == 'fully_closed' and capture.get('views'):
+        if position is not None and capture.get('views'):
             presence_context = grasp_visual_context(capture, context['holding'])
             presence_context.pop('target_id')
             presence_context['visual_camera_ids'] = [presence_context['primary_wrist_camera_id']]
@@ -1272,13 +1276,16 @@ class Runner:
                 holding_judgment = {
                     'judgments': {'object_held': {'status': 'unknown', 'reason': 'visual_request_failed'}},
                     'evidence': {**copy.deepcopy(error.evidence), 'error': str(error)}}
-        presence = holding_judgment['judgments']['object_held']['status']
+        judgment = holding_judgment['judgments']['object_held']
+        presence = {'held': 'yes', 'not_confirmed': 'no'}.get(judgment.get('value'), judgment.get('status', 'unknown'))
+        if position == 'fully_open':
+            presence = 'no'
         source = holding_judgment['evidence'].get('source', 'capture_unavailable')
-        presence_evidence = {'status': presence, 'rule': 'post_lift_gripper_position_then_closed_wrist',
+        presence_evidence = {'status': presence, 'rule': 'post_lift_executing_wrist_and_feedback',
             'source': source,
             'observation_id': capture['observation_id']}
         identity_binding = None
-        state = 'empty' if presence == 'no' else 'unknown'
+        state = 'empty' if position == 'fully_open' else 'not_confirmed' if presence == 'no' else 'unknown'
         if presence == 'yes':
             try:
                 identity_binding = inherit_grasp_identity(context['holding'], context['grasp_execution'], capture,
@@ -1289,16 +1296,16 @@ class Runner:
                                     'reason': str(error), 'outcome': 'unknown', 'visual_identity_verified': False}
             else:
                 state = 'held'
-        answer = {'held': 'yes', 'empty': 'no'}.get(state, 'unknown')
+        answer = {'held': 'yes', 'empty': 'no', 'not_confirmed': 'no'}.get(state, 'unknown')
         reason = None
-        if state == 'empty':
-            reason = 'gripper_grasp_empty' if source == 'measured_gripper_position' else 'visual_grasp_empty'
+        if state in ('empty', 'not_confirmed'):
+            reason = 'gripper_grasp_empty' if state == 'empty' else 'grasp_not_visually_confirmed'
         elif state == 'unknown':
             reason = (identity_binding or {}).get('reason') or capture.get('wrist_error') or 'visual_grasp_unknown'
         result = {'success': answer == 'yes', 'status': 'held' if answer == 'yes' else answer,
             'source': 'gripper_holding_and_execution_identity',
             'visual_evidence': {'source': presence_evidence['source'], 'observation_id': capture['observation_id'],
-                'generation': capture['generation'], 'image_input': 'executing_wrist_rgb' if position == 'fully_closed' and capture.get('views') else None,
+                'generation': capture['generation'], 'image_input': 'executing_wrist_rgb' if capture.get('views') else None,
                 'grasp_execution': copy.deepcopy(context['grasp_execution'])},
             'reason': reason,
             'observation_id': capture['observation_id'],
@@ -1520,7 +1527,7 @@ class Runner:
         checks['release_collision_check'] = await self.validate_motion(context, 'open',
             {'positions_rad': [checking['arms'][arm]['joints_rad']], 'dt': phases['place']['dt']},
             binding, measured_observation=checking, gripper_end_position_rad=open_position)
-        checking['arms'][arm].update(gripper_position_rad=open_position, gripper_closed_fraction=0.)
+        checking['arms'][arm].update(gripper_position_rad=open_position, gripper_pose_source='planned_open_for_collision_check')
         checks['retreat'] = await self.validate_motion(context, 'retreat', phases['retreat'],
             measured_observation=checking, previous_check=plan.get('command_checks', {}).get('retreat'))
         async with self._transfer_phase('place') as motion_id:
@@ -1563,7 +1570,7 @@ class Runner:
             'completed_feedback': {key: completed[key] for key in ('generation', 'time')}}
 
 
-    async def verify_place(self, context):
+    async def verify_release(self, context):
         """Validate the execution receipt before measuring the released gripper."""
         snapshot = self.simulation.robot_snapshot(include_tcp=False)
         self.check_generation()

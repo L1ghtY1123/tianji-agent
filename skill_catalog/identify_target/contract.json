@@ -59,7 +59,8 @@
     "cycle_completed": false,
     "destination_is_container": false,
     "placement_zone_ready": false,
-    "same_arm_transfer_ready": false
+    "same_arm_transfer_ready": false,
+    "release_verified": false
   },
   "repeatable": true,
   "result_bindings": {

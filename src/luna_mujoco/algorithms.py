@@ -316,12 +316,16 @@ class Algorithms:
                     declared_ids.add(key)
         if target_id and target_id not in declared_ids:
             raise AlgorithmError('target_missing_task_declaration')
+        frame_obstacles = snapshot.get('frame_obstacles', ())
+        frame_ids = {obj['id'] for obj in frame_obstacles}
+        declared_ids.update(frame_ids)
+        declared_ids.update(snapshot.get('retained_frame_obstacle_ids', ()))
         map_ids = declared_ids
         if lifecycle.get('requested_scope') == 'local':
             changed = set(lifecycle.get('changed_by_operation_ids', ())) | set(lifecycle.get('invalidated_entity_ids', ()))
             if exclusion_state == 'selected' and target_id:
                 changed.add(target_id)
-            map_ids = declared_ids & changed
+            map_ids = (declared_ids & changed) | (frame_ids - set(snapshot.get('retained_frame_obstacle_ids', ())))
         for camera_id in (("3",) if head_only else ("1", "2", "3")):
             captured_view = snapshot["views"][camera_id]
             view = letterbox_view(captured_view)
@@ -407,7 +411,7 @@ class Algorithms:
         from .object_obb import current_object_obb
 
         payload['geometry_objects'] = []
-        for obj in snapshot['objects']:
+        for obj in (*snapshot['objects'], *frame_obstacles):
             if obj.get('kind') in {'table', 'marker'} or obj['id'] not in visible_ids:
                 continue
             geometry = ({'cad': deepcopy(obj['cad'])} if obj.get('cad') is not None
@@ -1139,7 +1143,7 @@ class Algorithms:
         # the runtime's logical attachment remains held until execution opens it.
         from .kinematics import robot_tcp
 
-        checking["arms"][arm].update(gripper_position_rad=0., gripper_closed_fraction=0.)
+        checking["arms"][arm].update(gripper_position_rad=0., gripper_pose_source='planned_open_for_collision_check')
         release_tcp = np.asarray(robot_tcp(checking["arms"], arm), dtype=float)
         checking["arms"][arm]["tcp"] = release_tcp.tolist()
         retreat_goal = release_tcp.copy()

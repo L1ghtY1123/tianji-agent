@@ -1,7 +1,3 @@
 # observe_scene
 
-Acquire or reuse a versioned RGBD capture. Measure each subject in its selected camera. Preserve unseen IDs and use fresh single-view geometry for visible subjects. Later motion or explicit visual conditions can request another observation. The release triplet supports the local return map. A fresh next-input triplet supports a new global survey at the configured observation pose. 首次与当前观测带采集 ID。记录当前 RGBD 可证明的 on/in 关系。命名位置 A 由程序核对承托或包含关系，Decisions 判断已标注目标是否占到 A 区，包括压线或跨线。 首帧用 Responses 分相机框提示 SAM3。桌面仅在头部相机 3 取框及分割。其余实例只做头—腕配对。用完整有效深度投影、最近深度和 25 mm 深度一致性建立共同表面，在共同表面上比较掩码。至少 30 个像素命中，且 IoU ≥ 0.40 或命中覆盖较小一侧 ≥ 75%，即可支持同一实例。头投腕未决时反向核对。没有共同表面时保留单视角测量；没有证据的视角不合并，未解的同类候选不重复登记。静止重拍使用原有搜索区域，经当前 SAM3、深度和外观复核继承唯一 ID。单件直接抓放仅在任务开始、抓后全闭需要目视、释放撤退后各采一组三相机帧；全开或中间开度的抓后判断只读反馈。其余技能复用已采帧，身份不明、采集无效或需要新地图而无当前帧时结束待确认。释放帧可同时核验空爪、落点和建图。跨时刻关联始于当前帧的 Responses 框。SAM3 只在同帧 Responses 框中取掩码。头腕关联后由 Decisions 匹配原永久 ID。任意入盒任务按绑定释放位姿和全开反馈确认交付。释放帧可见则更新原 ID 的几何，遮挡则在局部图保护实测盒子的占用范围，实际落点未测；其余放置须目视确认落点。已入盒物体保留原 ID、目的盒和到位开爪回执。 多物体和加工任务遵循相同的先框选后关联规则。搬运后的跨时刻身份由 Decisions 确认。
-
-The executable parameters, facts and outcomes are defined in the registered contract.
-
-每次跨时刻关联先由 Responses 为当次同步帧提供 bounding box，SAM3 在当次框内取掩码；同一实例框匹配多张掩码时，先按原始 SAM3 前景像素数选最大的一张，再核对其有效深度；头部与腕部跨相机关联后，再用数据库和 Decisions 跨时刻关联。同一帧同一类别复用框，空框表示这一路没有候选。已在指定盒位实测开爪的物体在数据库登记完成，永久退出实例关联。后续 Responses 跳过已投放的盒内物体；误框产生的盒内候选在跨相机和跨时刻关联之前丢弃；所有盒外放置必须在释放后视觉找回原 ID 并核对支撑或指定落点。
+按 graph 采集或复用有代次、时刻和相机标定的同步 RGBD。语义观测由两轮 Responses 处理，SAM3 在成员框内分割，RGB 身份证据和点云测量成员分别保存。初始与回位后帧建立全局场景，撤离可用释放帧修订局部场景。未看见旧件时保留历史观测时间。经回执核销的投盒件退出身份匹配。

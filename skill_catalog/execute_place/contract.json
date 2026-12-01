@@ -1,6 +1,6 @@
 {
   "id": "execute_place",
-  "description": "Reuse the Base position-mode owner bound to this grasp, arm and target. Disable after release and retreat have completed. Keep the closed command through transport. At the release waypoint validate measured TCP, the opening sweep and the retreat connector before sending the open command. Wait for measured gripper completion. The optional post_gripper_hold_s defaults to zero. Validate carried motion, opening and detached retreat before execution. Record actual release TCP and action receipt, detach carrying geometry, and invalidate the affected spatial layer. Graph calls verify_place to judge the final destination from current RGBD.",
+  "description": "Reuse the Base position-mode owner bound to this grasp, arm and target. Disable after release and retreat have completed. Keep the closed command through transport. At the release waypoint validate measured TCP, the opening sweep and the retreat connector before sending the open command. Wait for measured gripper completion. The optional post_gripper_hold_s defaults to zero. Validate carried motion, opening and detached retreat before execution. Record actual release TCP and action receipt, detach carrying geometry, and invalidate the affected spatial layer. Graph calls verify_release to judge the final destination from current RGBD.",
   "requires": {
     "needs_place": true,
     "grasp_held": true,

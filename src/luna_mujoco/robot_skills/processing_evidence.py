@@ -97,7 +97,7 @@ def verify_unpacking(client, capture, *, target_id, release_evidence, action_evi
     receipt_id = placement_evidence_id(table)
     _require(bool(action_evidence.get('table_release_feedback_id'))
              and table.get('release_feedback_id') == action_evidence['table_release_feedback_id']
-             and table.get('target_id') == target_id and table.get('status') == 'at_destination'
+             and table.get('target_id') == target_id and table.get('status') in {'released', 'at_destination'}
              and table.get('identity_source') == 'execution_chain'
              and bool(receipt_id) and bool(table.get('binding_id')), 'table_release_required')
     validate_table_release_reference(table_release_capture, table_release_reference, capture,

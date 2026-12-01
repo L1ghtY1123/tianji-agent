@@ -40,7 +40,7 @@ class PhysicalMemoryWriter:
                    run_id, step, release_execution=None, release_attempt=None, container_receipt=None):
         entities = memory.entities()
         operation_observation_id = observation.get('observation_id')
-        if skill in {'verify_place', 'verify_grasp'}:
+        if skill in {'verify_release', 'verify_grasp'}:
             proof = result.get('container_entry') or result.get('visual_evidence') or result
             operation_observation_id = proof.get('observation_id') or operation_observation_id
         observed = skill == 'observe_scene' and status == 'success'
@@ -65,7 +65,7 @@ class PhysicalMemoryWriter:
                 'status': status, 'reason': result.get('reason'), 'step': deepcopy(step)}
             memory_result = {**result, 'container_entry': container_receipt} if container_receipt else result
             changes = (release_memory_changes(entity, release_execution or {}, release_attempt or {}, memory_result)
-                       if skill == 'verify_place' else {})
+                       if skill == 'verify_release' else {})
             for transfer in changes.get('transfers', ()):
                 motion = entity.get('last_motion_receipt') or {}
                 if motion.get('kind') in {'release_opened', 'release_commanded'}:

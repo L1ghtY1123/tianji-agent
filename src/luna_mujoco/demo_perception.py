@@ -144,7 +144,7 @@ class DemoPerception(Perception):
 
     def verify_release(self, capture, binding, reference, instruction=""):
         from .demo_transfer_verification import verify_release_result
-        return verify_release_result(self.visual_identity, capture, binding)
+        return verify_release_result(capture, binding)
 
     def bootstrap(self, capture):
         raise PerceptionError('demo_initial_observation_required')

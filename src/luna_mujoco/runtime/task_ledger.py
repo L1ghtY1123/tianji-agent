@@ -105,7 +105,10 @@ class PolicyTaskProgress(TaskProgress):
         else:
             record['confirmed_observation_id'] = observation_id
         transfers.append(transfer)
-        record.update(current_region=record.get('destination_ref', record['destination_id']), status='observed')
+        if container_entry is not None:
+            record.update(current_region=record.get('destination_ref', record['destination_id']), status='delivered')
+        else:
+            record.update(current_region=None, confirmed_observation_id=None, status='released')
         self.refresh_completion(identifier)
         self.current_id = None
         self.failure = None
@@ -154,6 +157,18 @@ class PolicyTaskProgress(TaskProgress):
             entry = record.get('container_entry') or {}
             if not valid_container_entry(entry, identifier, record.get('destination_id'), record.get('release_feedback_id')):
                 return False
+        elif require_landing and task.placement_conditions:
+            proofs = landing.get('condition_results', [])
+            if (landing.get('source') != 'post_release_spatial_predicates' or landing.get('status') != 'inside'
+                    or landing.get('target_id') != identifier or landing.get('destination_id') != record.get('destination_id')
+                    or not record.get('release_feedback_id') or landing.get('release_feedback_id') != record['release_feedback_id']
+                    or len(proofs) != len(task.placement_conditions)):
+                return False
+            for condition, proof in zip(task.placement_conditions, proofs, strict=True):
+                if (proof.get('status') != 'yes' or not proof.get('measurement_digest')
+                        or any(proof.get(k) != v for k, v in condition.model_dump().items())
+                        or any(proof.get(k) != landing.get(k) for k in ('target_id', 'generation', 'observation_id'))):
+                    return False
         elif require_landing and (task.placement_position or record.get('visual_release', {}).get('source') == 'bound_release_execution'):
             from ..named_positions import ON_OBJECT, TABLE_NAME
             proof = landing.get('measured_relation') or {}

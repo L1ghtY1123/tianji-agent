@@ -5,7 +5,7 @@ from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
 
-DECISION_INPUT_VERSION = 'scene-association-v4-declared-scene'
+DECISION_INPUT_VERSION = 'responses-scene-assignment-v1'
 
 
 def evidence_digest(value):

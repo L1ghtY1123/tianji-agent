@@ -164,7 +164,7 @@ class RobotRuntime:
         return state
 
     def gripper_verification_sample(self, arm, generation, after_time, *, scene_context=False):
-        """Read post-action jaw feedback; capture images for release or a fully closed grasp."""
+        """Read Base counts after the action. A grasp also requires its executing wrist exposure."""
         from .robot_skills.grasp_verification import WRIST_CAMERAS, gripper_feedback_state
 
         camera = WRIST_CAMERAS[arm]
@@ -186,7 +186,7 @@ class RobotRuntime:
             state = check_idle()
             jaw = state['arms'].get(arm, {})
             stamp = jaw.get('gripper_measured_time_s')
-            if type(stamp) in (int, float) and np.isfinite(stamp) and stamp >= after_time and 'gripper_closed_fraction' in jaw:
+            if type(stamp) in (int, float) and np.isfinite(stamp) and stamp >= after_time and 'gripper_position_counts' in jaw:
                 break
             if time.monotonic() >= deadline:
                 stamp, jaw = state['time'], {}
@@ -201,20 +201,37 @@ class RobotRuntime:
         position = gripper_feedback_state(packet, arm)['measured'].get('position_state')
         if position is None:
             raise BaseFeedbackError('current_jaw_feedback_missing')
-        if not scene_context and position != 'fully_closed':
+        if scene_context:
             return packet
-        capture = self.capture_rgbd()
+        capture = self.fresh_scene_after(generation, after_time, arm=arm)
         check_idle()
         if (capture['generation'] != generation or capture.get('session_id') != packet['session_id']
                 or set(capture['views']) != set(CAMERA_ROLES) or capture.get('active_commands')):
             raise BaseFeedbackError('wrist_verification_binding_changed')
         exposure = capture['views'][camera]
-        first_exposure = min(view['capture_time'] for view in capture['views'].values())
-        if min(first_exposure, exposure['arms'][arm].get('gripper_measured_time_s', -1)) < after_time:
-            raise BaseFeedbackError('wrist_measurement_precedes_action')
         capture['arms'] = exposure['arms']
         capture.update(arm=arm, feedback_id=packet['feedback_id'], source='gripper_scene_rgbd')
         return capture
+
+    def fresh_scene_after(self, generation, after_time, *, arm=None):
+        """Wait for a new sensor exposure after the physical event without dispatching motion."""
+        deadline = time.monotonic() + 4.
+        revision = self._command_revision
+        while True:
+            capture = self.capture_rgbd()
+            if (capture['generation'] != generation or self._command_revision != revision
+                    or capture.get('active_commands') or self._cancelled.is_set()):
+                raise BaseFeedbackError('post_action_capture_invalidated')
+            stamps = [view['capture_time'] for view in capture['views'].values()]
+            if arm:
+                from .robot_skills.grasp_verification import WRIST_CAMERAS
+                feedback = capture['views'][WRIST_CAMERAS[arm]]['arms'][arm]
+                stamps.append(feedback.get('gripper_measured_time_s', -1))
+            if stamps and min(stamps) > after_time:
+                return capture
+            if time.monotonic() >= deadline:
+                raise BaseFeedbackError('post_action_rgbd_unavailable')
+            self._cancelled.wait(.05)
 
     def capture_rgbd(self):
         expected = self.gateway.robot_snapshot()
@@ -360,60 +377,58 @@ class RobotRuntime:
         def execute():
             start = time.monotonic()
             settings = execution_settings or {}
-            grippers = None
-            if events:
-                feedback = self.gateway.wait_for_gripper_feedback([arm], generation)
-                echo = feedback['arms'][arm].get('gripper_command_evidence') or {}
-                initial = echo.get('closed_fraction')
-                if initial not in (0., 1.) or initial == float(events[0]['closed']):
-                    raise TrajectoryExecutionError('transfer_initial_gripper_command_unconfirmed', {
-                        'arm': arm, 'dispatched': False, 'commanded_closed_fraction': initial})
-                # Base sends the first gripper row as a command. A transport path
-                # has no gripper rows until measured arrival at the release pose.
-                if initial == 1. and indices[0] > 0:
-                    raise ValueError('carrying_transport_requires_joint_only_path')
-                values = [initial] * len(times)
-                for index, event in zip(indices, events):
-                    values[index:] = [float(event['closed'])] * (len(times) - index)
-                grippers = {arm: values}
+            receipts, steps = [], []
+            previous = 0
+
+            def move(end):
+                # Each arm-only segment starts at the last verified event pose and keeps its planned timestamps.
+                segment = slice(previous, end + 1)
+                step = self.gateway.execute_trajectory_program({arm: positions[segment].tolist()}, .02, generation,
+                    times_s=(times[segment] - times[previous]).tolist(),
+                    tolerance_deg=float(np.rad2deg(settings.get('motion_position_tolerance_rad', .005))),
+                    arrival_timeout_s=settings.get('motion_settle_timeout_s', 3.))
+                steps.append(step)
+
+            def record(event, samples):
+                if len(samples) != 1:
+                    raise BaseFeedbackError('base_gripper_event_feedback_missing')
+                sample = samples[0]
+                feedback = deepcopy(sample['feedback'])
+                feedback['arms'] = self._tool_poses(feedback['arms'])
+                receipts.append({**event, 'receipt': sample['completion'], 'feedback': feedback})
+
             try:
-                result = self.gateway.execute_trajectory_program({arm: positions.tolist()}, grippers, .02, generation,
-                    times_s=times.tolist(), tolerance_deg=float(np.rad2deg(settings.get('motion_position_tolerance_rad', .005))),
-                    arrival_timeout_s=settings.get('motion_settle_timeout_s', 3.),
-                    gripper_arrival_timeout_s=settings.get('gripper_timeout_s', 3.) if events else None)
-            except (RuntimeError, TimeoutError) as error:
-                if hasattr(error, 'measured_gripper_events'):
-                    error.executed_gripper_events = self._trajectory_gripper_events(events, indices,
-                        error.measured_gripper_events, complete=False)
-                raise
-            receipts = self._trajectory_gripper_events(events, indices, result.get('gripper_feedback', []), complete=True)
-            try:
+                for event, index in zip(events, indices):
+                    if index > previous:
+                        move(index)
+                    previous = index
+                    try:
+                        step = self.gateway.set_gripper(arm, event['closed'], generation,
+                            arrival_timeout_s=settings.get('gripper_timeout_s', 3.))
+                    except (RuntimeError, TimeoutError) as error:
+                        samples = getattr(error, 'measured_gripper_events', [])
+                        if samples:
+                            record(event, samples)
+                        raise
+                    steps.append(step)
+                    record(event, step['gripper_feedback'])
+                if previous < len(times) - 1 or not events:
+                    move(len(times) - 1)
                 self.gateway.refresh()
                 feedback = self.robot_snapshot()
             except Exception as error:
                 error.executed_gripper_events = receipts
                 raise
             return {'generation': generation, 'duration_s': time.monotonic() - start,
-                    'source': 'tianji_base', 'execution': result, 'gripper_events': receipts, 'feedback': feedback}
+                    'source': 'tianji_base', 'execution': steps[-1],
+                    'execution_steps': [{key: step[key] for key in (
+                        'execution_id', 'state', 'target_position_counts') if key in step} for step in steps],
+                    'gripper_events': receipts, 'feedback': feedback}
         return self._motion([arm], generation, execute, motion_id=motion_id)
-
-    def _trajectory_gripper_events(self, events, indices, samples, *, complete):
-        measured = {item['source_end_index']: item for item in samples}
-        receipts = []
-        for index, event in zip(indices, events):
-            if index not in measured:
-                if complete:
-                    raise TrajectoryExecutionError('base_gripper_event_feedback_missing', {'source_end_index': index})
-                continue
-            item = measured[index]
-            feedback = deepcopy(item['feedback'])
-            feedback['arms'] = self._tool_poses(feedback['arms'])
-            receipts.append({**event, 'receipt': item['completion'], 'feedback': feedback})
-        return receipts
 
     def execute_dual_trajectory(self, paths, dt, generation, *, execution_settings=None, motion_id=None):
         settings = execution_settings or {}
-        return self._motion(['A', 'B'], generation, lambda: self.gateway.execute_trajectory_program(paths, None, dt, generation,
+        return self._motion(['A', 'B'], generation, lambda: self.gateway.execute_trajectory_program(paths, dt, generation,
             tolerance_deg=float(np.rad2deg(settings.get('motion_position_tolerance_rad', .005))),
             arrival_timeout_s=settings.get('motion_settle_timeout_s', 3.)), motion_id=motion_id)
 

@@ -88,8 +88,11 @@ class ExecutionState:
     scope_variables = ('$target', '$source', '$destination', '$work_area')
 
     def bind_task(self, task):
-        return {key: self.bind(value) if key in TASK_REFERENCE_FIELDS else deepcopy(value)
-                for key, value in task.items()}
+        bound = {key: self.bind(value) if key in TASK_REFERENCE_FIELDS else deepcopy(value)
+                 for key, value in task.items()}
+        for condition in bound.get('placement_conditions', ()):
+            condition['reference_ref'] = self.bind(condition['reference_ref'])
+        return bound
 
     def bind(self, value, *, entity=True, multiple=False, resolving=frozenset()):
         if isinstance(value, dict):

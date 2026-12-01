@@ -4,13 +4,12 @@ import json
 import time
 from copy import deepcopy
 
-
 from ..core.grounding import identity_provenance
 from ..object_memory import restored_object_record
 from ..robot_contracts import RobotFeedbackUnavailable
 from ..robot_skills.observation import capture_reuse_rejection, stationary_capture_reference
 from ..role_constraints import uses_history
-from ..visual_api import merge_decision_evidence
+from ..agent.scene_grounding import resolved_roles
 from .compiled_task import bind_compiled_task
 from .diagnostics import DiagnosticError
 
@@ -40,12 +39,17 @@ def retained_transfer_roles(plan, refs, progress):
 
 
 def _geometry_binding(client, capture, result, registration, entities, sam3_queries):
-    records = result.evidence['decision_records']
-    evidence = merge_decision_evidence(records, capture, 'rgbd_grounding')
-    evidence.update(source='rgbd_instance_association', observation_id=capture['observation_id'],
-        generation=capture['generation'], registration_basis='scene_association_v3',
-        identity_derivation='scene_identity_then_task_selection',
-        grounding=result.evidence, missing_evidence=list(result.missing_evidence))
+    assignment = result.evidence['assignments']
+    evidence = {'source': 'rgbd_instance_association', 'component': 'responses', 'purpose': 'scene_identity_and_roles',
+        'request_hash': assignment['request_hash'], 'questions': [], 'answers': [], 'diagnostic_checks': [],
+        'observation_id': capture['observation_id'], 'generation': capture['generation'],
+        'registration_basis': 'responses_scene_assignment', 'identity_derivation': 'responses_numbered_boxes_and_history',
+        'grounding': result.evidence, 'missing_evidence': list(result.missing_evidence)}
+    if assignment['request_hash'] is None:
+        evidence.update(component='local_map', purpose='inherit_unchanged_geometry',
+                        identity_derivation='no_current_identity_candidates')
+    visual_masks = {camera: {} for camera in capture['views']}
+    frame_obstacles = []
     evidence['committed_group_ids'] = dict(registration['group_ids'])
     if registration.get('searched_ids') is not None:
         evidence['searched_ids'] = sorted(registration['searched_ids'])
@@ -56,9 +60,17 @@ def _geometry_binding(client, capture, result, registration, entities, sam3_quer
     for group in result.groups:
         identifier = registration['group_ids'].get(group.group_id)
         if identifier is None:
+            if matches[group.group_id].evidence.get('transient_obstacle'):
+                members = [result.observation.candidates[i] for i in group.candidate_indices
+                           if result.observation.candidates[i]['depth_evidence']['status'] == 'measured']
+                if members:
+                    frame_obstacles.append([{**row, 'entity_id': 'frame-obstacle:' + group.group_id} for row in members])
             continue
         for index in group.candidate_indices:
             candidate = result.observation.candidates[index]
+            visual_masks[candidate['camera_id']][identifier] = candidate['silhouette_mask']
+            if candidate['depth_evidence']['status'] != 'measured':
+                continue
             entry = dict(candidate)
             entry.update(kind=entities[identifier]['kind'], entity_id=identifier)
             confirmed.append(entry)
@@ -67,7 +79,7 @@ def _geometry_binding(client, capture, result, registration, entities, sam3_quer
             entry['identity_evidence'] = [{**identity_provenance(matches[group.group_id]), 'entity_id': identifier,
                 'candidate': candidate['candidate_id'], 'camera': candidate['camera_id'],
                 'observation_id': capture['observation_id'], 'generation': capture['generation'],
-                'registration_basis': 'scene_association_v3', 'group_id': group.group_id}]
+                'registration_basis': 'responses_scene_assignment', 'group_id': group.group_id}]
             judgments['identity_' + str(len(detections))] = identifier
             names.append(candidate['candidate_id'])
             detections.append(entry)
@@ -83,7 +95,7 @@ def _geometry_binding(client, capture, result, registration, entities, sam3_quer
                for i in group.candidate_indices)
     head_table_masks = [c['silhouette_mask'] for c in unbound if c['kind'] == 'table' and c['camera_id'] == '3']
     return {'observation_id': capture['observation_id'], 'generation': capture['generation'],
-        'unbound_head_table_masks': head_table_masks, 'confirmed_candidates': confirmed, 'visual_result': visual,
+        'visual_masks': visual_masks, 'frame_obstacles': frame_obstacles, 'unbound_head_table_masks': head_table_masks, 'confirmed_candidates': confirmed, 'visual_result': visual,
         'sam3_queries': deepcopy(sam3_queries)}
 
 
@@ -227,6 +239,32 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         if not first_frame:
             reference['temporal_box_frame'] = frame
             reference['temporal_box_quotes'] = sorted(asked)
+        boxes = plan.scene_inventory if first_frame else current_inventory
+        allowed_quotes = {s.scene_quote for s in declarations}
+        boxes = [row for row in boxes if row.scene_quote in allowed_quotes and row.bbox]
+        if scene_only and capture['observation_id'] == (context.get('post_place_capture') or {}).get('observation_id') and not return_motion:
+            proposals = [s for s in plan.task_selectors if s.selection.role in {'target', 'destination', 'reference', 'support'}
+                         and s.selection.binding_mode == 'once' and isinstance(grounded_refs.get(s.ref), str)]
+        source_requested = plan.task.scope == 'all' and not scene_only
+        frame_state = (frame, tuple(row.proposal_id for row in boxes), tuple(s.ref for s in proposals), source_requested)
+        prior_result = context.get('_responses_assignment', {})
+        if tracked == set():
+            # The local map inherits all unchanged obstacles; there is no identity question on this exposure.
+            assignment = {'groups': [], 'hold': [], 'reject': [], 'selector_groups': {},
+                'source_state': 'NOT_REQUESTED', 'request_hash': None, 'observation_id': frame[1], 'generation': frame[0]}
+        elif prior_result.get('key') == frame_state:
+            assignment = prior_result['answer']
+        else:
+            controller.compiler.audit = audit
+            assignment = await controller.call_algorithm(controller.compiler.assign_instances, capture,
+                boxes, {i: active[i] for i in required}, reference, proposals,
+                instruction=controller.state['instruction'], task=plan.task, bound_refs=grounded_refs,
+                inspect_source=source_requested, post_release=later or bool(context.get('pending_landings')))
+            context['_responses_assignment'] = {'key': frame_state, 'answer': assignment}
+            _check_capture(controller, context, capture, run_id)
+        reference['responses_assignments'] = assignment
+        reference['batch_refs'] = [s.ref for s in proposals if s.selection.role == 'target'
+            and s.selection.binding_mode == 'each_selection' and plan.task.selection_order != 'explicit']
         result = await controller.call_algorithm(perception.ground, capture, entities={i: active[i] for i in required}, reference=reference,
             inventory=plan.scene_inventory, current_inventory=current_inventory,
             declared_objects=declarations, initial_probe_quotes=initial_probe_quotes,
@@ -262,10 +300,13 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             if (plan.task.placement_position == IN_BOX and bare_box_destination(plan.task.placement_quote)
                     and sum(e.get('kind') == 'bin' for e in role_entities.values()) > 1):
                 raise DiagnosticError('destination_box_not_specified', {'message': '请指明要放入哪个盒子。'})
-            roles = await controller.call_algorithm(perception.bind_task_roles, capture, result,
-                registration['group_ids'], role_entities, proposals, instruction=controller.state['instruction'],
-                bound_refs=grounded_refs, initial=initial, inventory=plan.scene_inventory,
-                proposal_observation_id=origin['observation_id'])
+            names = result.evidence['scene']['group_names']
+            role_ids = {name: registration['group_ids'][key] for name, key in names.items() if key in registration['group_ids']}
+            roles = resolved_roles(assignment, proposals, role_ids, grounded_refs)
+            context['responses_target_order'] = [role_ids[g] for s in proposals if s.selection.role == 'target'
+                for g in assignment['selector_groups'][s.ref] if g in role_ids]
+            context['responses_source'] = {'status': assignment['source_state'], 'observation_id': capture['observation_id'],
+                'generation': capture['generation'], 'request_hash': assignment['request_hash']}
             _check_capture(controller, context, capture, run_id)
             if controller.object_database.revision != registered_revision:
                 raise DiagnosticError('grounding_database_revision_changed', {'observation_id': capture['observation_id']})
@@ -280,7 +321,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
     refs = {**grounded_refs, **roles['identifiers']}
     registration['identifiers'] = refs
     task_status = 'not_checked' if scene_only else 'unknown' if roles['unresolved_proposals'] else 'success'
-    controller.emit('task_grounding_evidence', '当前实例与 Decisions 角色绑定', {
+    controller.emit('task_grounding_evidence', 'Responses 实例与任务角色绑定', {
         'status': task_status, 'observation_id': capture['observation_id'], 'generation': capture['generation'],
         'registered_ids': registration['group_ids'], 'role_bindings': roles['identifiers'],
         'missing_evidence': roles['unresolved_proposals'], 'role_decisions': roles['decision_records'],
@@ -347,7 +388,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                             task_bindings=deepcopy(controller.task_bindings))
     controller.state['facts']['task_grounded'] = True
     summary = {'success': True, 'status': 'success', 'observation_id': capture['observation_id'],
-        'entity_ref_bindings': deepcopy(refs), 'registration_basis': 'scene_association_v3'}
+        'entity_ref_bindings': deepcopy(refs), 'registration_basis': 'responses_scene_assignment'}
     context['_grounding_attempt'] = {'key': (capture['observation_id'], capture['generation'],
         controller.object_database.revision, json.dumps(refs, sort_keys=True)), 'status': 'success', 'summary': summary}
     controller.emit('task_grounding_committed', '已提交 RGBD 身份与任务引用', summary)

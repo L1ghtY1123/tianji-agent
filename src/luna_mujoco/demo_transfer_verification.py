@@ -8,8 +8,6 @@ import numpy as np
 
 from .core.placement import ReleaseLedgerSnapshot
 from .demo_placement import release_tcp_z
-from .decision_conditions import condition, parse_answers
-from .visual_api import VisualAPI, VisualDecisionError
 from .visual_identity import valid_placement_region
 
 
@@ -40,8 +38,9 @@ def valid_container_entry(evidence, target_id, destination_id, feedback_id):
         fields = ('target_id', 'destination_id', 'observation_id', 'binding_id', 'release_feedback_id', 'generation')
         return bool(evidence.get('receipt_id') and evidence.get('status') == 'inside'
             and evidence.get('rule') == 'bound_release_and_empty_gripper'
-            and evidence.get('placement_outcome') == visual.get('placement_outcome') == 'execution_assumed'
-            and visual.get('status') == 'at_destination' and visual.get('holding_presence', {}).get('status') == 'no'
+            and evidence.get('placement_outcome') == visual.get('placement_outcome')
+            and (visual.get('status'), visual.get('placement_outcome')) in {('released', 'unmeasured'), ('at_destination', 'execution_assumed')}
+            and visual.get('holding_presence', {}).get('status') == 'no'
             and evidence.get('target_id') == target_id and evidence.get('destination_id') == destination_id
             and feedback_id and evidence.get('release_feedback_id') == feedback_id
             and all(evidence.get(key) is not None and evidence[key] == visual.get(key) for key in fields)
@@ -71,11 +70,11 @@ def container_entry_receipt(binding, release_reference, capture, visual):
              and release_reference.get('rim_provenance', {}).get('entity_id') == binding['destination_id'],
              'container_entry_geometry_binding_changed')
     validate_release_capture(capture, binding)
-    _require(release_execution_evidence_id(visual) and visual.get('status') == 'at_destination'
+    _require(release_execution_evidence_id(visual) and visual.get('status') == 'released'
         and visual.get('binding_id') == binding['binding_id']
         and visual.get('observation_id') == capture['observation_id']
         and visual.get('target_id') == binding['target_id'] and visual.get('destination_id') == binding['destination_id']
-        and visual.get('placement_outcome') == 'execution_assumed', 'container_release_unconfirmed')
+        and visual.get('placement_outcome') == 'unmeasured', 'container_release_unconfirmed')
     position = release_position_check(binding)
     receipt = {key: deepcopy(binding[key]) for key in (
         'target_id', 'destination_id', 'arm', 'generation', 'region_id', 'placement_region',
@@ -351,77 +350,33 @@ def release_position_check(binding):
         'meaning': 'Opening-time TCP feedback from the completed release phase; landing pose is unmeasured.'}
 
 
-def gripper_release_payload(capture, arm, *, modalities=('rgb',), evidence=None):
-    from .raw_visual_input import capture_content, gripper_detail_content
-    from .robot_skills.grasp_verification import (
-        HOLDING_VISUAL_CRITERIA,
-        WRIST_CAMERAS,
-        gripper_evidence_context,
-        gripper_feedback_state,
-        object_held_question,
-    )
-
-    camera = WRIST_CAMERAS[arm]
-    if set(capture.get('views', {})) != {'3', '2', '1'}:
-        raise ValueError('release_decision_requires_three_current_views')
-    annotation = gripper_evidence_context(capture, evidence) if evidence is not None else {}
-    content = [{'type': 'input_text', 'text': json.dumps({
-        'observation_id': capture['observation_id'], 'selected_arm': arm,
-        'primary_wrist_camera_id': camera,
-        'holding_visual_criteria': HOLDING_VISUAL_CRITERIA,
-        'gripper_feedback': [gripper_feedback_state(capture, arm)],
-        'holding_segmentation': annotation.get('holding_segmentation', []),
-        'rules': 'Judge the CURRENT gripper using images and same-capture joint feedback. Each image has its own capture and role. '
-                 'Three current scene views give context. Use the selected wrist contact region to assess the fingers.'}, ensure_ascii=False)}]
-    content.extend(capture_content(capture, modalities=modalities, masks=annotation.get('visual_masks'),
-                                  camera_order=('3', '2', '1')))
-    content.extend(gripper_detail_content(capture, arm) or [])
-    question = object_held_question(arm)
-    return {'model': 'gpt-6-luna', 'input': [{'role': 'user', 'content': content}],
-            'questions': [condition(question.name, question.instructions)]}
-
-
-def verify_release_result(objects, capture, binding):
-    """A measured release at the bound destination and an empty gripper complete delivery."""
+def verify_release_result(capture, binding):
+    """Measure opening on the bound execution. Object landing is a separate skill."""
     from .observation_requirements import assessment
     from .robot_skills.grasp_verification import gripper_feedback_state
 
     validate_release_capture(capture, binding)
     position = release_position_check(binding)
     feedback = gripper_feedback_state(capture, binding['arm'])
-    holding = 'unknown'
+    state = feedback['measured'].get('position_state')
+    if state is None:
+        from .robot_errors import BaseFeedbackError
+        raise BaseFeedbackError('current_jaw_feedback_missing')
+    released = 'yes' if state == 'fully_open' else 'no'
+    holding = 'no' if released == 'yes' else 'unknown'
+    evidence = {'source': 'measured_gripper_opening', 'request_hash': None, 'camera_ids': [], 'model_called': False}
     raw_answers = []
-    evidence = {'source': 'capture_unavailable', 'request_hash': None, 'camera_ids': [], 'model_called': False}
-    zone = binding.get('placement_zone') or {}
-    if (zone.get('intent', {}).get('release_mode') == 'container_release'
-            and zone.get('semantic_scope') == 'entire_region'):
-        state = feedback['measured'].get('position_state')
-        holding = 'no' if state == 'fully_open' else 'unknown'
-        evidence = {'source': 'measured_gripper_opening', 'request_hash': None, 'camera_ids': [], 'model_called': False}
-    elif set(capture.get('views', {})) != {'3', '2', '1'}:
-        evidence['reason'] = 'release_decision_requires_three_current_views'
-    else:
-        payload = gripper_release_payload(capture, binding['arm'])
-        try:
-            body, evidence = VisualAPI.request(objects, payload, capture, 'verify_release_result',
-                                               lambda body, record: (body, record))
-            answers, raw_answers = parse_answers(body, payload['questions'])
-            holding = answers['object_held']
-        except VisualDecisionError as error:
-            evidence = {**error.evidence, 'error': str(error)}
-            holding = 'unknown'
-    released = {'no': 'yes', 'yes': 'no', 'unknown': 'unknown'}[holding]
-    outcome = {'yes': 'execution_assumed', 'no': 'failure', 'unknown': 'unknown'}[released]
-    status = {'yes': 'at_destination', 'no': 'rejected', 'unknown': 'unknown'}[released]
-    judgments = {'target_released': released, 'place_result': released}
-    observation = assessment(judgments, {'target_released': 'yes', 'place_result': 'yes'}, capture['observation_id'])
+    outcome = 'unmeasured'
+    status = 'released' if released == 'yes' else 'rejected'
+    judgments = {'target_released': released}
+    observation = assessment(judgments, {'target_released': 'yes'}, capture['observation_id'])
     visual = {key: deepcopy(binding[key]) for key in ('binding_id', 'target_id', 'destination_id', 'arm',
         'generation', 'region_id', 'layout_revision', 'placement_region', 'release_feedback_id')}
     visual.update(source='bound_release_execution', identity_source='execution_chain', status=status,
         observation_id=capture['observation_id'], post_release_metric_pose_measured=False,
         support_entity_id=(binding.get('placement_zone') or {}).get('support_entity_id', binding['destination_id']),
         placement_outcome=outcome, verification_steps={'holding_presence': holding,
-            'destination': outcome if released == 'yes' else 'not_checked'},
+            'destination': 'not_checked'},
         holding_presence={'status': holding, 'source': evidence.get('source'), 'feedback': feedback},
         verification_time=capture['time'], verification_perf_counter_ns=capture.get('captured_perf_counter_ns'),
         wrist_error=capture.get('wrist_error'), release_position_check=position, judgments=judgments, answers=raw_answers,

@@ -378,7 +378,7 @@ def response_schema(model, catalog):
                 return [inline(value) for value in node]
             return node
         variant['properties']['arguments'] = inline(arguments)
-        if name == 'verify_place' and 'release_mode' in variant['properties']['arguments'].get('properties', {}):
+        if name == 'verify_release' and 'release_mode' in variant['properties']['arguments'].get('properties', {}):
             mode = variant['properties']['arguments']['properties']['release_mode']
             mode['enum'] = ['surface_setdown', 'container_release']
             mode.pop('default', None)

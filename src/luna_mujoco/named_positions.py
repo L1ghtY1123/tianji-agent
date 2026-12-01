@@ -58,6 +58,10 @@ def validate_placement_language(plan):
                                        r'(?=$|[。.!！？，,；;\s]|然后|之后|以后|并|再)', action)
         in_action = bool(clause and clause in action and tail and end_of_destination and
                          not re.search(r'(?:不要|禁止|勿|不得|别|不能)\s*$', action.split(clause, 1)[0]))
+        if task.placement_position == '空间关系':
+            if not in_action or not task.placement_conditions:
+                raise ValueError('relative_placement_requires_quoted_destination')
+            continue
         if task.placement_position in (IN_BOX, ON_OBJECT):
             if not in_action or re.search(r'[，。；;！？]|放置位置[A-Z]', tail):
                 raise ValueError('放置关系需要动作中的明确目的地')

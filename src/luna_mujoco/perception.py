@@ -421,36 +421,14 @@ class Perception:
 
     def ground(self, capture, *, entities, reference, proposal_observation_id=None, inventory=(),
                current_inventory=None, declared_objects, initial_probe_quotes=(), measured_observation=None):
-        from .core.grounding import GroundingResult
-        from .scene_association import associate_scene
+        from .responses_instances import ground_assigned_instances
 
-        if (measured_observation is not None and capture['observation_id'] != proposal_observation_id
-                and reference.get('temporal_box_frame') != (capture['generation'], capture['observation_id'])):
-            raise ValueError('temporal_responses_boxes_required_for_this_frame')
-        observation = measured_observation
-        if observation is None:
-            observation = self.measure_grounding_candidates(capture, reference=reference, inventory=inventory,
-                current_inventory=current_inventory, proposal_observation_id=proposal_observation_id,
-                declared_objects=declared_objects, initial_probe_quotes=initial_probe_quotes)
-        elif (observation.observation_id, observation.generation) != (capture['observation_id'], capture['generation']):
-            raise ValueError('grounding_observation_frame_mismatch')
-        if observation.candidates:
-            groups, matches, scene = associate_scene(self.visual_identity, capture, observation,
-                entities=entities, reference=reference, initial_exposure=capture['observation_id'] == proposal_observation_id)
-        else:
-            groups, matches = (), ()
-            scene = {'current_correspondence': [], 'decision_records': [], 'physical_metadata': {},
-                'coverage': observation.coverage, 'missing_tracks': sorted(entities), 'unresolved_groups': []}
-        return GroundingResult('success', observation, groups, history_matches=matches,
-            evidence={'scene': scene, 'current_correspondence': scene['current_correspondence'],
-                      'scene_coverage': observation.coverage, 'mask_pairs': observation.mask_pair_evidence,
-                      'queries': observation.query_evidence, 'proposal_overlap': observation.proposal_overlap_evidence,
-                      'decision_records': scene['decision_records'], 'registration_basis': 'scene_association_v3'})
-
-    def bind_task_roles(self, capture, grounding, group_ids, entities, selectors, **options):
-        from .task_grounding import bind_task_roles
-
-        return bind_task_roles(self.visual_identity, capture, grounding, group_ids, entities, selectors, **options)
+        observation = measured_observation or self.measure_grounding_candidates(capture, reference=reference,
+            inventory=inventory, current_inventory=current_inventory, proposal_observation_id=proposal_observation_id,
+            declared_objects=declared_objects)
+        return ground_assigned_instances(capture, observation, reference['responses_assignments'], entities,
+            existing_only=reference.get('existing_ids_only', False), batch_refs=reference.get('batch_refs', ()),
+            completed_bins=reference.get('completed_box_regions', ()))
 
     def observe(self, capture, *, instruction="", checkpoint=None, source_hint=None):
         """Capture-scoped target and environment segmentation from measured RGBD."""
@@ -494,7 +472,8 @@ class Perception:
                                if key not in {'rgb', 'depth_m', 'valid_depth'}}
             for key in ('rgb', 'depth_m', 'valid_depth'):
                 views[camera_id][key] = _readonly(view[key])
-            views[camera_id].update(instance_masks={}, identity_masks={})
+            visuals = grounded.get('visual_masks', {}).get(camera_id, {})
+            views[camera_id].update(instance_masks={}, identity_masks={key: _readonly(mask) for key, mask in visuals.items()})
         timings["segmentation_and_depth"] = time.monotonic() - stage_started
         if progress:
             progress('observation_stage', '桌面与候选几何处理', {'completed_timings_s': dict(timings)})
@@ -532,6 +511,14 @@ class Perception:
             progress('observation_stage', '物体几何过滤与 CAD 配准', {'completed_timings_s': dict(timings)})
         geometry_cpu_started = time.thread_time()
         filter_started = time.monotonic()
+        frame_geometry = []
+        obstacle_groups, _ = _source_geometry_interiors(grounded.get('frame_obstacles', []), views)
+        for entries in obstacle_groups:
+            instance = _estimate_object(entries, table, color=entries[0]['color'], observation_provenance=provenance,
+                                        views=views, fuse_views=True)
+            frame_geometry.append(instance)
+            for entry in entries:
+                views[entry['camera_id']]['instance_masks'][instance['id']] = _readonly(entry['mask'])
         groups = visual_result['groups']
         groups, boundary_count = _source_geometry_interiors(groups, views)
         groups = self._filter_geometry_groups(groups, views, entities=entities)
@@ -632,7 +619,7 @@ class Perception:
                 "observation_provenance": provenance, "arms": _robot_feedback(capture["arms"]),
                 "perception_timings_s": timings, "perception_geometry_timing": geometry_timing, "views": views, "sam3_queries": queries, "sam3_request_count": sum(not query['cache_hit'] for query in queries),
                 "visual_identity": {key: value for key, value in visual_result.items() if key != 'groups'},
-                "scene_entities": deepcopy(entities), "visual_reference": reference,
+                "frame_obstacles": frame_geometry, "scene_entities": deepcopy(entities), "visual_reference": reference,
                 "visual_discovery": discovery_evidence,
                 "mapping_unresolved": [{'previous_id': identifier,
                     'status': 'unseen', 'candidates': [],
@@ -671,7 +658,7 @@ class Perception:
 
 def _robot_feedback(arms):
     return {arm: {key: deepcopy(value) for key, value in feedback.items()
-                  if key in {"joints_rad", "tcp", "gripper_closed_fraction", "gripper_position_rad",
+                  if key in {"joints_rad", "tcp", "gripper_closed_fraction", "gripper_position_counts", "gripper_raw_position_counts", "gripper_position_rad",
                              "gripper_limits_rad"}}
             for arm, feedback in arms.items() if arm in {"A", "B"}}
 
