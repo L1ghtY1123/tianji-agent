@@ -20,7 +20,7 @@ from ..demo_transfer_verification import (
     released_target_map_is_current,
     validate_release_capture,
 )
-from ..observation_motion import observation_poses, source_view_evidence
+from ..observation_motion import at_observation_pose, observation_poses, source_view_evidence
 from ..placement import observed_object
 from ..runner import Runner
 from ..skills import Registry
@@ -102,11 +102,7 @@ class RobotOperations(ProcessingSkills, Runner):
     def is_observation_pose(self, context, observation=None):
         poses = observation_poses(context["planning_settings"])
         current = observation if observation is not None else self.simulation.joint_feedback(self.state['generation'])
-        for arm, goal in poses.items():
-            joints = np.asarray(current.get('arms', {}).get(arm, {}).get('joints_rad'), dtype=float)
-            if joints.shape != (7,) or not np.allclose(joints, goal, atol=np.deg2rad(1), rtol=0):
-                return False
-        return True
+        return at_observation_pose(current, poses)
 
     def require_observation_pose(self, context, observation=None):
         if not self.is_observation_pose(context, observation):

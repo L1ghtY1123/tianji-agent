@@ -535,7 +535,11 @@ class PolicyController(RobotOperations):
                 'known_assets': self.compiler.known_assets,
                 'configured_regions': self.compiler.configured_regions,
                 'skill_detail': self.compiler.skill_detail})
-        capture = await self.capture_observation(context, bootstrap=True)
+        initial = context['initial']
+        capture = await self.capture_observation(context, bootstrap=True, after_time=initial['time'])
+        if capture['session_id'] != initial['session_id']:
+            from ..robot_errors import BaseFeedbackError
+            raise BaseFeedbackError('initial_capture_session_changed')
         self._mapping_scope(context, capture, capture)
         self.state['facts']['observation_pose_ready'] = True
         self.compiler.initial_facts = {

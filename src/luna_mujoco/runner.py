@@ -14,6 +14,7 @@ import numpy as np
 from pydantic import BaseModel
 
 from .observation_motion import (
+    at_observation_pose,
     initial_view_evidence,
     observation_poses,
     source_view_evidence,
@@ -1621,11 +1622,20 @@ class Runner:
                 raise ValueError('observation_motion_requires_current_map')
             if not scene:
                 raise ValueError('observation_motion_requires_current_map')
-            motion_scene = scene | {'return_after_place': retained_return}
-            plan = await self.call_algorithm(self.algorithms.plan_dual_observation_motion,
-                self.measured_state(context), motion_scene, poses,
-                planning_settings=context["planning_settings"])
-            results = await self.dispatch_observation_path(context, motion_scene, plan, 'observe_pose_AB')
+            already_at_pose = False
+            if joint_goals is None:
+                from .robot_errors import BaseStateError
+
+                feedback = self.simulation.joint_feedback(self.state['generation'])
+                if feedback.get('active_commands'):
+                    raise BaseStateError('observation_return_requires_idle_robot')
+                already_at_pose = at_observation_pose(feedback, poses)
+            if not already_at_pose:
+                motion_scene = scene | {'return_after_place': retained_return}
+                plan = await self.call_algorithm(self.algorithms.plan_dual_observation_motion,
+                    self.measured_state(context), motion_scene, poses,
+                    planning_settings=context["planning_settings"])
+                results = await self.dispatch_observation_path(context, motion_scene, plan, 'observe_pose_AB')
             # Keep the prior world for collision checks until a complete
             # fresh scene replaces it. It must not authorize manipulation.
             self.spatial_memory.invalidate([])
@@ -1639,7 +1649,8 @@ class Runner:
         context['observation_checkpoint'] = 'geometry_capture_pending'
         self.state["facts"].update(views_ready=False, scene_ready=False, grasps_ready=False, arms_evaluated=False,
                                   observation_map_ready=False, scene_available=True, geometry_capture_ready=False)
-        return {'movements': results, 'capture_required': True, 'semantic_processing': False}
+        return {'movements': results, 'already_at_observation_pose': already_at_pose,
+                'capture_required': True, 'semantic_processing': False}
 
     async def execute(self, skill, context, arguments=None):
         """Execute one shared primitive; task policy belongs to the registered graph."""

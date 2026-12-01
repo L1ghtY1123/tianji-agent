@@ -148,6 +148,18 @@ def observation_joint_limits():
     return limits
 
 
+def at_observation_pose(feedback, goals):
+    from .collision_objects import OBSERVATION_POSE_TOLERANCE_DEG
+
+    # Include the boundary after converting configured angles to radians.
+    tolerance = np.deg2rad(OBSERVATION_POSE_TOLERANCE_DEG + 1e-9)
+    for arm, goal in goals.items():
+        joints = np.asarray(feedback.get('arms', {}).get(arm, {}).get('joints_rad'), dtype=float)
+        if joints.shape != (7,) or not np.allclose(joints, goal, atol=tolerance, rtol=0):
+            return False
+    return True
+
+
 def observation_poses(settings=None):
     """Copy requested poses from a frozen full settings snapshot, validating robot limits.
 

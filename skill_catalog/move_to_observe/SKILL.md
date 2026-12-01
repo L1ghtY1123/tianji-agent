@@ -1,5 +1,5 @@
 # move_to_observe
 
-Plan and execute the collision-checked return to the configured observation pose with empty hands and a current map.
+用 Base 的双臂实测反馈核对配置观测位。双臂静止且每个关节偏差均在 1° 以内（含边界）时直接记录到位。只要一个关节超出范围，就在当前碰撞图上规划并执行回位。清台任务在确认到位后采集新三相机图。
 
 参数、前提、效果、绑定和结果以同目录 contract.json 为准。失败或结果未确认即结束本次任务。
