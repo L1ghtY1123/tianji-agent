@@ -22,12 +22,13 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import httpx
-from .gripper import CLOSED_BELOW, CLOSED_TARGET, OPEN_ABOVE, OPEN_TARGET, measured_counts
+from .gripper import CLOSE_COMMAND_TOLERANCE_COUNTS, CLOSED_TARGET, OPEN_ABOVE, OPEN_TARGET, measured_counts
 from .base_transport import base_client, base_origin
 import numpy as np
 from PIL import Image
 
 BRIDGE_PATH = "/api/extensions/jodell.robot-bridge/v1"
+RGBD_MAX_AGE_MS = 500
 from .robot_errors import BaseFeedbackError, BaseStateError, BaseTimeout, base_response_errors
 from .robot_contracts import CAMERA_ROLES, RGBDCaptureIncomplete, RobotFeedbackUnavailable, detached_capture, immutable, verified_timestamp_group
 
@@ -534,7 +535,7 @@ class BaseClient:
                 or any(camera_id not in CAMERA_ROLES for camera_id in selected)):
             raise ValueError("invalid_camera_selection")
         multiple = len(selected) > 1
-        payload = {"camera_ids": [CAMERA_ROLES[c] for c in selected], "max_age_ms": 500,
+        payload = {"camera_ids": [CAMERA_ROLES[c] for c in selected], "max_age_ms": RGBD_MAX_AGE_MS,
                    "require_stable": multiple and runtime_mode == 'real',
                    "require_same_frame": multiple and runtime_mode != 'real', "max_skew_ms": 20}
         return self._request("POST", "capture", json=payload)
@@ -767,14 +768,26 @@ class BaseClient:
             raise ValueError("arm_must_be_A_or_B")
         return self._execute_paths({arm: positions_rad}, dt, generation)
 
-    def wait_for_gripper_feedback(self, arms, generation, *, timeout=3.):
-        """Wait through mode switching for fresh, same-session measurements."""
+    def wait_for_gripper_feedback(self, arms, generation, *, timeout=3., after_time=None):
+        """Wait for valid feedback. For post-action RGBD, cover Base's exposure cache window."""
         deadline = time.monotonic() + timeout
+        first_fresh = None
         while True:
             self.refresh()
             state = self.check_generation(generation)
-            if all('gripper_position_counts' in state['arms'].get(arm, {}) for arm in arms):
-                return state
+            jaws = [state['arms'].get(arm, {}) for arm in arms]
+            if all('gripper_position_counts' in jaw for jaw in jaws):
+                if after_time is None:
+                    return state
+                stamps = [jaw.get('gripper_measured_time_s', -1) for jaw in jaws]
+                if min(stamps) > after_time:
+                    if first_fresh is None:
+                        first_fresh = max(stamps)
+                    # Even the oldest frame accepted by capture must follow both fresh samples.
+                    if state['time'] - first_fresh >= RGBD_MAX_AGE_MS / 1000.:
+                        return state
+            else:
+                first_fresh = None
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise BaseTimeout('gripper_feedback_unavailable')
@@ -844,7 +857,7 @@ class BaseClient:
         self.wait_for_gripper_feedback([arm], generation)
         target = CLOSED_TARGET if closed else OPEN_TARGET
         # Robot Bridge accepts closed fractions; its RAG provider maps these two endpoints to exact counts.
-        tolerance_counts = CLOSED_BELOW - 1 if closed else OPEN_TARGET - OPEN_ABOVE - 1
+        tolerance_counts = CLOSE_COMMAND_TOLERANCE_COUNTS if closed else OPEN_TARGET - OPEN_ABOVE - 1
         command = {'targets': {arm: 1.0 if closed else 0.0},
                    'arrival_tolerance': tolerance_counts / OPEN_TARGET, 'arrival_timeout_s': arrival_timeout_s}
         try:

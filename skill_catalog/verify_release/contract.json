@@ -1,6 +1,6 @@
 {
   "id": "verify_release",
-  "description": "核对本次执行的目标、夹爪到达的绑定释放位姿和实测全开。入盒按回执交付，其他放置等待 verify_placement。",
+  "description": "核对本次执行臂的实测全开。普通投盒交付须另有同一开爪事件的到位回执。盒外落点由 verify_placement 验收。",
   "requires": {
     "needs_place": true,
     "released": true,
@@ -16,7 +16,7 @@
     "target_id",
     "destination_id"
   ],
-  "capability": "Verify measured opening at the bound release TCP and record one physical release.",
+  "capability": "Verify physical opening from bound, fresh Base counts; container delivery additionally requires opening-time TCP evidence.",
   "outputs": [
     "release_verified",
     "execution_or_evidence_record",

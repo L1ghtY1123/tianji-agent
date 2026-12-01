@@ -67,15 +67,14 @@ def completed_box_entries(entities):
     return entries
 
 
-def record_box_opening(runner, context, events):
+def record_release_opening(runner, context, events):
+    """Persist the actual gripper event even if withdrawing the arm then fails."""
     from .demo_placement import release_endpoint_evidence
     from .memory_contracts import ObjectMotionReceipt, ObjectOperation
     from .robot_skills.grasp_verification import gripper_feedback_state
 
-    plan = context['place_plan']
+    plan, holding = context['place_plan'], context['holding']
     reference = plan['goal']['release_reference']
-    if reference['release_mode'] != 'container_release':
-        return
     arm, target, destination = runner.state['arm'], runner.state['target_id'], runner.state['destination_id']
     for event in events:
         if event.get('closed') is not False or event.get('phase') != 'place':
@@ -85,21 +84,38 @@ def record_box_opening(runner, context, events):
                 or completion.get('physical_completion_confirmed') is not True
                 or plan['target_id'] != target or plan['destination_id'] != destination or plan['arm'] != arm):
             continue
-        key = f"{runner.run_id}:{runner.state['current_step']['invocation_id']}:box_open"
+        key = f"{runner.run_id}:{runner.state['current_step']['invocation_id']}"
         opening = gripper_feedback_state({**feedback, 'observation_id': key}, arm)['measured']
-        endpoint = release_endpoint_evidence(plan['goal'], context['holding'], feedback['arms'][arm]['tcp'])
-        if opening.get('position_state') != 'fully_open' or not endpoint['at_release_goal']:
-            continue
+        opened = opening.get('position_state') == 'fully_open'
+        kind = 'release_opened' if opened else 'release_commanded'
+        tcp = feedback['arms'][arm]['tcp']
+        proof = {'source': 'tianji_base', 'target_id': target, 'destination_id': destination, 'arm': arm,
+            'session_id': feedback['session_id'], 'generation': feedback['generation'], 'scene_token': plan['scene_token'],
+            'release_feedback_time': feedback['time'], 'opening': opening, 'actual_tcp_world': deepcopy(tcp)}
+        carrying = {'source': 'verified_holding_and_actual_open_waypoint', 'destination_id': destination,
+            'source_observation_id': holding['observation_id'],
+            'grasp_verification_observation_id': holding['verification']['observation_id'],
+            'grasp_verification_source': holding['verification']['source'],
+            'object_reference_world_m': [row[3] for row in tcp[:3]], 'T_world_tcp': deepcopy(tcp),
+            'scope': 'Rigid carrying prediction at opening; landing is unmeasured.'}
+        motion = ObjectMotionReceipt(entity_id=target, kind=kind, arm=arm, generation=feedback['generation'],
+            feedback_time_s=feedback['time'], evidence={**proof, 'carried_geometry_at_open': carrying})
+        changes = {'current_region': None, 'confirmed_observation_id': None, 'observed_support': None,
+                   'transport_status': 'released'} if opened else {}
+        runner.record_object_operation(context, ObjectOperation(entity_id=target, event_key=key + ':' + kind,
+            kind=kind, last_motion_receipt=motion, evidence=proof, **changes))
+        context['release_opening_feedback'] = proof
+        if not opened or reference['release_mode'] != 'container_release':
+            return
+        endpoint = release_endpoint_evidence(plan['goal'], holding, tcp)
+        if not endpoint['at_release_goal']:
+            return
         zone = plan['placement_zone']
-        proof = {'source': 'measured_open_at_container_goal', 'target_id': target, 'destination_id': destination,
-            'generation': feedback['generation'], 'arm': arm, 'release_feedback_time': feedback['time'],
-            'session_id': feedback['session_id'], 'scene_token': plan['scene_token'], 'opening': opening,
+        entry = {**proof, 'source': 'measured_open_at_container_goal',
             'placement_region': {'polygon_world_xy_m': zone['polygon_world_xy_m'], 'floor_z_m': zone['floor_z_m']},
             'container_geometry': deepcopy(reference['rim_provenance']), 'release_endpoint': endpoint,
             'post_release_metric_pose_measured': False}
-        motion = ObjectMotionReceipt(entity_id=target, kind='release_opened', arm=arm, generation=feedback['generation'],
-                                     feedback_time_s=feedback['time'], evidence={'release_feedback_time': feedback['time']})
-        runner.record_object_operation(context, ObjectOperation(entity_id=target, event_key=key, kind='box_open_at_goal',
-            current_region=destination, confirmed_observation_id=None, observed_support=None, transport_status='confirmed',
-            box_release_feedback=proof, last_motion_receipt=motion, evidence=proof))
+        runner.record_object_operation(context, ObjectOperation(entity_id=target, event_key=key + ':box_open',
+            kind='box_open_at_goal', current_region=destination, transport_status='confirmed',
+            box_release_feedback=entry, evidence=entry))
         return

@@ -256,7 +256,7 @@ class PolicyController(RobotOperations):
             self.state['facts'].update(plan_ready=False, place_plan_ready=False)
             self.state['failed_step'] = copy.deepcopy(step)
 
-    async def capture_observation(self, context, *, capture=None, bootstrap=False):
+    async def capture_observation(self, context, *, capture=None, bootstrap=False, after_time=None):
         if context.get('single_transfer') and capture is None:
             raise DiagnosticError('single_transfer_frame_unavailable', {'purpose': context.get('capture_authority')})
         authority = context.get('capture_authority')
@@ -265,7 +265,7 @@ class PolicyController(RobotOperations):
         epochs = context.setdefault('capture_epochs', {})
         if capture is not None and epochs.get(capture['observation_id'], 0) != self.observation_epoch:
             raise ValueError('fresh_observation_required_after_action')
-        result = await super().capture_observation(context, capture=capture)
+        result = await super().capture_observation(context, capture=capture, after_time=after_time)
         if capture is None:
             result['capture_authority'] = 'task_bootstrap' if bootstrap else authority
         epochs[result['observation_id']] = self.observation_epoch
@@ -859,7 +859,10 @@ class PolicyController(RobotOperations):
         else:
             if 'source_presence' not in returned:
                 from .grounding import prepare_grounding
-                next_frame = await self.capture_observation(context)
+                next_frame = await self.capture_observation(context, after_time=returned['feedback_time'])
+                if (next_frame['session_id'] != returned['session_id']
+                        or not all(self.is_observation_pose(context, view) for view in next_frame['views'].values())):
+                    raise DiagnosticError('next_selection_requires_observation_pose', {'observation_id': next_frame['observation_id']})
                 returned['next_capture_id'] = next_frame['observation_id']
                 await prepare_grounding(self, context, next_frame, next_input=True)
                 returned['source_presence'] = self._source_presence(context, next_frame['observation_id'])
@@ -1111,15 +1114,17 @@ class PolicyController(RobotOperations):
             result = await super().execute(skill, context, arguments)
             if result_status(result) == 'success':
                 if arguments.get('viewpoint', 'configured') == 'configured':
-                    self.require_observation_pose(context)
+                    arrival = self.simulation.joint_feedback(self.state['generation'])
+                    self.require_observation_pose(context, arrival)
                     release = context.get('post_place_capture') or {}
                     transfer = context.get('pending_transfer') or {}
                     if (transfer.get('verified') and release.get('observation_id')
                             and (context.get('latest_capture') or {}).get('observation_id') == release['observation_id']):
                         context['delivery_return'] = {'release_id': release['observation_id'],
-                            'generation': release['generation'], 'epoch': self.observation_epoch}
+                            'generation': release['generation'], 'epoch': self.observation_epoch,
+                            'feedback_time': arrival['time'], 'session_id': arrival['session_id']}
                         result.pop('capture_required', None)
-                        result['next_observation'] = 'only_if_another_input_remains'
+                        result['next_observation'] = ('survey_source' if self.task_spec.scope == 'all' else 'check_task_ledger')
                         context['view_evidence'].update(geometry_analysis_pending=False, reason='delivery_return_completed')
                         context['observation_checkpoint'] = 'delivery_return_completed'
                 context.pop('unpacked_grasp_capture', None)
@@ -1312,10 +1317,12 @@ class PolicyController(RobotOperations):
                     or (context.get('post_place_capture') or {}).get('observation_id') != capture['observation_id']):
                 raise ValueError('completion_release_frame_changed')
         elif verification_capture is not None:
-            scope = (extra or {}).get('verification_scope')
-            valid_scope = scope == 'grasp_result'
-            if (not valid_scope or set(capture.get('views', {})) != {'1', '2', '3'} or capture.get('generation') != self.state['generation']
-                    or capture.get('source') != 'gripper_scene_rgbd' or capture.get('arm') != (extra or {}).get('selected_arm')
+            from ..robot_skills.grasp_verification import WRIST_CAMERAS
+            arm = self.state['arm']
+            if ((extra or {}).get('verification_scope') != 'grasp_result'
+                    or set(capture.get('views', {})) != {WRIST_CAMERAS[arm]}
+                    or capture.get('generation') != self.state['generation'] or capture.get('source') != 'gripper_wrist_rgbd'
+                    or capture.get('arm') != arm or (extra or {}).get('selected_arm') != arm
                     or len(requests) != 1 or requests[0].name != 'object_held'):
                 raise ValueError('invalid_wrist_judgment_scope')
         elif context.get('capture_epochs', {}).get(capture['observation_id']) != self.observation_epoch:

@@ -164,7 +164,7 @@ class RobotRuntime:
         return state
 
     def gripper_verification_sample(self, arm, generation, after_time, *, scene_context=False):
-        """Read Base counts after the action. A grasp also requires its executing wrist exposure."""
+        """Read post-action Base counts. Only a near-closed grasp requires a wrist image."""
         from .robot_skills.grasp_verification import WRIST_CAMERAS, gripper_feedback_state
 
         camera = WRIST_CAMERAS[arm]
@@ -201,31 +201,41 @@ class RobotRuntime:
         position = gripper_feedback_state(packet, arm)['measured'].get('position_state')
         if position is None:
             raise BaseFeedbackError('current_jaw_feedback_missing')
-        if scene_context:
+        if scene_context or position != 'fully_closed':
             return packet
         capture = self.fresh_scene_after(generation, after_time, arm=arm)
         check_idle()
         if (capture['generation'] != generation or capture.get('session_id') != packet['session_id']
-                or set(capture['views']) != set(CAMERA_ROLES) or capture.get('active_commands')):
+                or set(capture['views']) != {camera} or capture.get('active_commands')):
             raise BaseFeedbackError('wrist_verification_binding_changed')
         exposure = capture['views'][camera]
         capture['arms'] = exposure['arms']
-        capture.update(arm=arm, feedback_id=packet['feedback_id'], source='gripper_scene_rgbd')
+        capture.update(arm=arm, feedback_id=packet['feedback_id'], source='gripper_wrist_rgbd',
+                       command_revision=revision, manifest_revision=capture['geometry_revision'])
         return capture
 
     def fresh_scene_after(self, generation, after_time, *, arm=None):
         """Wait for a new sensor exposure after the physical event without dispatching motion."""
-        deadline = time.monotonic() + 4.
         revision = self._command_revision
+        self.gateway.wait_for_gripper_feedback(['A', 'B'], generation, after_time=after_time)
+        deadline = time.monotonic() + 4.
         while True:
-            capture = self.capture_rgbd()
+            if arm is None:
+                capture = self.capture_rgbd()
+            else:
+                from .robot_skills.grasp_verification import WRIST_CAMERAS
+                camera = WRIST_CAMERAS[arm]
+                capture = self.gateway.capture_rgbd([camera])
+                if set(capture.get('views', {})) != {camera}:
+                    raise BaseFeedbackError('executing_wrist_capture_missing')
+                view = capture['views'][camera]
+                view['arms'] = self._tool_poses(view['arms'])
             if (capture['generation'] != generation or self._command_revision != revision
                     or capture.get('active_commands') or self._cancelled.is_set()):
                 raise BaseFeedbackError('post_action_capture_invalidated')
             stamps = [view['capture_time'] for view in capture['views'].values()]
             if arm:
-                from .robot_skills.grasp_verification import WRIST_CAMERAS
-                feedback = capture['views'][WRIST_CAMERAS[arm]]['arms'][arm]
+                feedback = view['arms'][arm]
                 stamps.append(feedback.get('gripper_measured_time_s', -1))
             if stamps and min(stamps) > after_time:
                 return capture

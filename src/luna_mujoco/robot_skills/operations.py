@@ -318,7 +318,7 @@ class RobotOperations(ProcessingSkills, Runner):
             binding = build_release_binding(self.state, context,
                 self.task_progress.release_snapshot(target, self.state['destination_id']),
                 self.run_id, result, scene=self.spatial_memory.scene)
-            self.emit("release_verification_binding", "放置结果核验的执行链与目标区域", binding)
+            self.emit("release_verification_binding", "本次开爪的执行链与目标 ID", binding)
             capture = await self.sample_gripper(context, binding['arm'], binding['release_feedback_time'], 'verify_release')
             validate_release_capture(capture, binding)
             context['release_feedback_sample'] = capture
@@ -365,7 +365,7 @@ class RobotOperations(ProcessingSkills, Runner):
                 "observation_id": capture["observation_id"],
                 "visual_observation_id": evidence["observation_id"], "binding_id": binding["binding_id"]}
             self.sync_result_evidence(context, "post_place")
-            self.emit("visual_transfer_result", "实测释放到位与空爪反馈", after)
+            self.emit("visual_transfer_result", "夹爪释放实测结果", after)
             zone = binding.get('placement_zone', {})
             if (zone.get('intent', {}).get('release_mode') == 'container_release'
                     and zone.get('semantic_scope') == 'entire_region'

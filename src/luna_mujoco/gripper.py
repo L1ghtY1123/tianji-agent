@@ -1,7 +1,8 @@
 """Tianji Base RAG encoder counts. Commands and observations are separate."""
 CLOSED_TARGET = 0
 OPEN_TARGET = 10050
-CLOSED_BELOW = 100
+CLOSE_COMMAND_TOLERANCE_COUNTS = 99
+CLOSED_BELOW = 300
 OPEN_ABOVE = 10000
 
 

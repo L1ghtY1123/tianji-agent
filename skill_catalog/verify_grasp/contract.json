@@ -1,6 +1,6 @@
 {
   "id": "verify_grasp",
-  "description": "每次正常抬升后，由执行臂腕图与同次实测夹爪反馈确认指间持物，通过后沿用已绑定的目标 ID。",
+  "description": "抬升后先读执行臂的 Base 实测开度。超过 10000 判空，300 至 10000（含边界）判持物，小于 300 调用一次执行臂腕图 Decisions。",
   "requires": {
     "lifted": true,
     "verified": false
@@ -13,9 +13,9 @@
     "arm",
     "grasp_execution",
     "post_lift_gripper_feedback",
-    "post_lift_executing_wrist_rgb"
+    "executing_wrist_rgb_if_counts_below_300"
   ],
-  "capability": "Verify grasp using the executing wrist and measured gripper feedback after each lift.",
+  "capability": "Verify post-lift holding from Base counts; consult the executing wrist only below 300.",
   "outputs": [
     "verified",
     "holding_presence",

@@ -584,7 +584,7 @@ class Runner:
         return {'normal': {'used': context.get('normal_capture_count', 0), 'limit': 2 * transfers + final_visual_capture},
                 'decision_limit': max(400, 40 * transfers + 80)}
 
-    async def capture_observation(self, context, *, capture=None):
+    async def capture_observation(self, context, *, capture=None, after_time=None):
         seen = context.setdefault('captured_observation_ids', set())
         if capture is not None and capture['observation_id'] in seen:
             return capture
@@ -593,7 +593,10 @@ class Runner:
             raise ValueError('normal_observation_budget_exhausted')
         if capture is None:
             with timed_stage('rgbd_acquisition'):
-                capture = await asyncio.to_thread(self.simulation.capture_rgbd)
+                if after_time is None:
+                    capture = await asyncio.to_thread(self.simulation.capture_rgbd)
+                else:
+                    capture = await asyncio.to_thread(self.simulation.fresh_scene_after, self.state['generation'], after_time)
             self.check_generation()
         seen.add(capture['observation_id'])
         context['normal_capture_count'] = budget['used'] + 1
@@ -1066,7 +1069,7 @@ class Runner:
             if any(binding.get(key) != value for key, value in expected.items()):
                 raise ValueError('holding_binding_mismatch')
             if not holding.get('verified'):
-                raise ValueError('carrying_requires_visual_grasp_verification')
+                raise ValueError('carrying_requires_grasp_verification')
         return await self.call_algorithm(
             self.algorithms.validate_execution, observation, self.state["arm"],
             scene, phase, command, binding,
@@ -1139,7 +1142,7 @@ class Runner:
         return executed
 
     async def _release_and_retreat(self, context, motion_id, planned_retreat, binding, checks, transport):
-        from .container_occupancy import record_box_opening
+        from .container_occupancy import record_release_opening
         from .demo_placement import release_endpoint_evidence
 
         arm, settings = self.state['arm'], context['planning_settings']
@@ -1169,11 +1172,11 @@ class Runner:
                 gripper_events=[{'phase': 'place', 'closed': False, 'time_s': 0.}], motion_id=motion_id)
         except Exception as error:
             try:
-                record_box_opening(self, context, getattr(error, 'executed_gripper_events', ()))
+                record_release_opening(self, context, getattr(error, 'executed_gripper_events', ()))
             except Exception as receipt_error:
-                error.add_note(f'Box release receipt: {receipt_error}')
+                error.add_note(f'Gripper event receipt: {receipt_error}')
             raise
-        record_box_opening(self, context, result['gripper_events'])
+        record_release_opening(self, context, result['gripper_events'])
         result['transport_before_release'] = transport
         result['duration_s'] += transport['duration_s']
         return result
@@ -1252,20 +1255,22 @@ class Runner:
             inherit_grasp_identity,
             object_held_question,
         )
+        from .robot_errors import BaseFeedbackError
         from .visual_api import VisualDecisionError
 
         if context.get('grasp_execution', {}).get('completed') is not True:
-            raise ValueError('visual_grasp_requires_completed_sequence')
+            raise ValueError('grasp_verification_requires_completed_sequence')
         target, arm = self.state['target_id'], self.state['arm']
         capture = await self.sample_gripper(context, arm, context['grasp_execution']['completed_feedback_time_s'],
                                             'verify_grasp')
         context['grasp_verification_sample'] = capture
-        holding_judgment = {'judgments': {'object_held': {'status': 'unknown'}},
-            'evidence': {'source': 'capture_unavailable', 'observation_id': capture['observation_id'],
-                         'wrist_error': capture.get('wrist_error'), 'model_called': False}}
-        feedback = gripper_feedback_state(capture, arm)
-        position = feedback['measured'].get('position_state')
-        if position is not None and capture.get('views'):
+        measured = gripper_feedback_state(capture, arm)['measured']
+        position = measured.get('position_state')
+        if position is None:
+            raise BaseFeedbackError('current_jaw_feedback_missing')
+        if position == 'fully_closed':
+            if not capture.get('views'):
+                raise BaseFeedbackError('executing_wrist_capture_missing')
             presence_context = grasp_visual_context(capture, context['holding'])
             presence_context.pop('target_id')
             presence_context['visual_camera_ids'] = [presence_context['primary_wrist_camera_id']]
@@ -1275,13 +1280,17 @@ class Runner:
             except VisualDecisionError as error:
                 holding_judgment = {
                     'judgments': {'object_held': {'status': 'unknown', 'reason': 'visual_request_failed'}},
-                    'evidence': {**copy.deepcopy(error.evidence), 'error': str(error)}}
+                    'evidence': {'source': 'openai_decisions', **copy.deepcopy(error.evidence), 'error': str(error)}}
+        else:
+            held = 'no' if position == 'fully_open' else 'yes'
+            holding_judgment = {'judgments': {'object_held': {'status': held}},
+                'evidence': {'source': 'tianji_base', 'observation_id': capture['observation_id'],
+                             'model_called': False, 'position_counts': measured['position_counts']}}
         judgment = holding_judgment['judgments']['object_held']
         presence = {'held': 'yes', 'not_confirmed': 'no'}.get(judgment.get('value'), judgment.get('status', 'unknown'))
-        if position == 'fully_open':
-            presence = 'no'
-        source = holding_judgment['evidence'].get('source', 'capture_unavailable')
-        presence_evidence = {'status': presence, 'rule': 'post_lift_executing_wrist_and_feedback',
+        source = holding_judgment['evidence']['source']
+        presence_evidence = {'status': presence, 'position_counts': measured['position_counts'],
+            'rule': 'executing_wrist_decision' if position == 'fully_closed' else 'measured_gripper_opening',
             'source': source,
             'observation_id': capture['observation_id']}
         identity_binding = None
@@ -1305,7 +1314,7 @@ class Runner:
         result = {'success': answer == 'yes', 'status': 'held' if answer == 'yes' else answer,
             'source': 'gripper_holding_and_execution_identity',
             'visual_evidence': {'source': presence_evidence['source'], 'observation_id': capture['observation_id'],
-                'generation': capture['generation'], 'image_input': 'executing_wrist_rgb' if capture.get('views') else None,
+                'generation': capture['generation'], 'image_input': 'executing_wrist_rgb' if position == 'fully_closed' else None,
                 'grasp_execution': copy.deepcopy(context['grasp_execution'])},
             'reason': reason,
             'observation_id': capture['observation_id'],
@@ -1367,7 +1376,7 @@ class Runner:
         self.record_object_operation(context, ObjectOperation(entity_id=self.state['target_id'],
             event_key=self.run_id + ':' + holding['verification']['feedback_id'] + ':grasp_verified',
             kind='grasp_verified', current_region=None, observed_support=None,
-            transport_status='held', evidence={'source': 'visual_holding_execution_identity_and_attachment',
+            transport_status='held', evidence={'source': 'verified_holding_execution_identity_and_attachment',
                 'identity_binding': copy.deepcopy(holding['verification']['identity_binding']),
                 'holding_presence': copy.deepcopy(holding['verification']['holding_presence']),
                 'arm': self.state['arm'], 'feedback_id': holding['verification']['feedback_id'],
@@ -1511,7 +1520,7 @@ class Runner:
         await self.verify_scene(context)
         holding = context['holding']
         if not holding.get('attached') or not holding.get('verified'):
-            raise ValueError('place_requires_visual_grasp_and_attachment')
+            raise ValueError('place_requires_verified_grasp_and_attachment')
         if not np.array_equal(holding['points_tool_m'], plan['holding_reference']):
             raise ValueError('holding_geometry_changed_since_place_plan')
         binding = copy.deepcopy(plan['carrying_binding'])
@@ -1530,39 +1539,28 @@ class Runner:
         checking['arms'][arm].update(gripper_position_rad=open_position, gripper_pose_source='planned_open_for_collision_check')
         checks['retreat'] = await self.validate_motion(context, 'retreat', phases['retreat'],
             measured_observation=checking, previous_check=plan.get('command_checks', {}).get('retreat'))
+        context.pop('release_opening_feedback', None)
         async with self._transfer_phase('place') as motion_id:
             executed = await self._dispatch_transfer(context, 'place', motion_id, phases, binding, checks)
         release_feedback = next(event['feedback'] for event in executed['gripper_events'] if not event['closed'])
         context['release_tcp'] = release_feedback['arms'][arm]['tcp']
         endpoint = release_endpoint_evidence(plan['goal'], holding, context['release_tcp'])
         context['release_endpoint_evidence'] = endpoint
-        context['pending_transfer'] = {'release_mode': mode, 'target_id': self.state['target_id'],
+        context['pending_transfer'] = {'release_mode': mode, 'opening_feedback': context.get('release_opening_feedback'),
+            'target_id': self.state['target_id'],
             'destination_id': self.state['destination_id'],
             'destination_kind': observed_object(context['observation'], self.state['destination_id'])['kind'],
             'scene_token': self.spatial_memory.motion_binding['scene_token'],
             'tcp_before_lift': copy.deepcopy(holding['grasp_support_reference']['T_world_tcp_at_grasp']),
             'release_tcp': copy.deepcopy(context['release_tcp']),
             'release_height_m': plan['goal']['release_reference']['tcp_relative_z_m']}
-        self.record_motion_receipt(context, 'release_commanded', {
-            'source': 'continuous_place_command', 'release_feedback_time': release_feedback['time'],
-            'carried_geometry_at_open': {
-                'source': 'visually_verified_holding_and_actual_open_waypoint',
-                'destination_id': self.state['destination_id'],
-                'source_observation_id': holding['observation_id'],
-                'grasp_verification_observation_id': holding['verification']['observation_id'],
-                'grasp_verification_source': holding['verification']['source'],
-                'object_reference_world_m': copy.deepcopy(endpoint['actual_reference_world_m']),
-                'T_world_tcp': copy.deepcopy(context['release_tcp']),
-                'scope': 'Rigid carrying prediction at the recorded opening command. '
-                    'Current RGBD supplies the subsequent landing and identity evidence.'},
-            'meaning': 'Opening command dispatched at release waypoint. Visual placement confirmation is pending.'})
         await self.call_algorithm(self.algorithms.detach_carrying)
         holding.update(state='release_pending', attached=False)
         self.state['facts'].update(released=True, grasp_held=False, attached=False)
         self.spatial_memory.invalidate([self.state['target_id']])
         self.state['facts'].update(scene_available=False, scene_ready=False, observation_map_ready=False)
-        if not endpoint['at_release_goal']:
-            raise ValueError('release_endpoint_not_reached')
+        if mode == 'container_release' and not endpoint['at_release_goal']:
+            raise ValueError('container_release_endpoint_not_reached')
         completed = self.simulation.robot_snapshot()
         self.check_generation()
         return {'arm': arm, 'motion_id': motion_id, 'released': True, 'release_commanded': True,

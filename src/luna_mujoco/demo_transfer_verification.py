@@ -36,7 +36,9 @@ def valid_container_entry(evidence, target_id, destination_id, feedback_id):
     if evidence.get('source') == 'bound_container_release':
         visual = evidence.get('visual_evidence') or {}
         fields = ('target_id', 'destination_id', 'observation_id', 'binding_id', 'release_feedback_id', 'generation')
-        return bool(evidence.get('receipt_id') and evidence.get('status') == 'inside'
+        endpoint = evidence.get('release_endpoint') or {}
+        return bool(evidence.get('receipt_id') and endpoint.get('at_release_goal') is True
+            and evidence.get('status') == 'inside'
             and evidence.get('rule') == 'bound_release_and_empty_gripper'
             and evidence.get('placement_outcome') == visual.get('placement_outcome')
             and (visual.get('status'), visual.get('placement_outcome')) in {('released', 'unmeasured'), ('at_destination', 'execution_assumed')}
@@ -75,6 +77,13 @@ def container_entry_receipt(binding, release_reference, capture, visual):
         and visual.get('observation_id') == capture['observation_id']
         and visual.get('target_id') == binding['target_id'] and visual.get('destination_id') == binding['destination_id']
         and visual.get('placement_outcome') == 'unmeasured', 'container_release_unconfirmed')
+    opening = binding['evidence'].get('opening_feedback') or {}
+    from .gripper import position_state
+    _require(opening.get('source') == 'tianji_base' and opening.get('session_id') == capture.get('session_id')
+             and all(opening.get(k) == binding[k] for k in ('arm', 'target_id', 'destination_id', 'generation', 'scene_token'))
+             and position_state(opening.get('opening', {}).get('position_counts')) == 'fully_open'
+             and np.array_equal(opening.get('actual_tcp_world'), binding['release_tcp']),
+             'container_opening_feedback_missing')
     position = release_position_check(binding)
     receipt = {key: deepcopy(binding[key]) for key in (
         'target_id', 'destination_id', 'arm', 'generation', 'region_id', 'placement_region',
@@ -84,7 +93,7 @@ def container_entry_receipt(binding, release_reference, capture, visual):
         rule='bound_release_and_empty_gripper', observation_id=capture['observation_id'],
         pre_release_measurement_observation_id=binding['observation_id'],
         identity_source='execution_chain', post_release_metric_pose_measured=False,
-        visual_evidence=deepcopy(visual),
+        visual_evidence=deepcopy(visual), opening_feedback=deepcopy(opening),
         release_position_check={key: value for key, value in position.items() if key != 'meaning'},
         container_geometry=deepcopy(release_reference['rim_provenance']),
         release_endpoint=deepcopy(binding['evidence']['release_endpoint']))
@@ -193,8 +202,7 @@ def build_release_binding(state, context, ledger: ReleaseLedgerSnapshot, run_id,
              and execution.get("release_commanded") is True
              and check.get("collision_free") is True and check.get("attached") is True
              and check.get("scene_token") == scene["scene_token"]
-             and check.get("carrying_owner_id") == run_id
-             and context.get("release_endpoint_evidence", {}).get("at_release_goal") is True,
+             and check.get("carrying_owner_id") == run_id,
              "place_execution_incomplete")
     _require(pending.get("target_id") == target and pending.get("destination_id") == state["destination_id"]
              and pending.get("scene_token") == scene["scene_token"]
@@ -222,6 +230,7 @@ def build_release_binding(state, context, ledger: ReleaseLedgerSnapshot, run_id,
         "identity_source": "execution_chain", "source": "validated_held_attachment_place_release",
         "evidence": {"held": deepcopy(held), "attachment": deepcopy(attachment),
                      "release_endpoint": deepcopy(context["release_endpoint_evidence"]),
+                     "opening_feedback": deepcopy(pending.get("opening_feedback")),
                      "release_collision_check": deepcopy(check), "physical_release": deepcopy(release)}}
     if "verified_perf_counter_ns" in release:
         binding["release_verified_perf_counter_ns"] = release["verified_perf_counter_ns"]
@@ -267,6 +276,9 @@ def validate_release_capture(capture, binding):
     if capture.get('source') in {'gripper_feedback', 'gripper_wrist_rgbd', 'gripper_scene_rgbd'}:
         expected = {'gripper_feedback': set(), 'gripper_wrist_rgbd': {WRIST_CAMERAS[binding['arm']]},
                     'gripper_scene_rgbd': {'3', '2', '1'}}[capture['source']]
+        opening = binding['evidence'].get('opening_feedback')
+        if opening:
+            _require(capture.get('session_id') == opening.get('session_id'), 'gripper_session_changed')
         _require(cameras == expected and capture.get('arm') == binding['arm']
                  and capture.get('feedback_id') and capture.get('session_id'), 'gripper_sample_binding_invalid')
     else:
@@ -356,7 +368,6 @@ def verify_release_result(capture, binding):
     from .robot_skills.grasp_verification import gripper_feedback_state
 
     validate_release_capture(capture, binding)
-    position = release_position_check(binding)
     feedback = gripper_feedback_state(capture, binding['arm'])
     state = feedback['measured'].get('position_state')
     if state is None:
@@ -379,7 +390,7 @@ def verify_release_result(capture, binding):
             'destination': 'not_checked'},
         holding_presence={'status': holding, 'source': evidence.get('source'), 'feedback': feedback},
         verification_time=capture['time'], verification_perf_counter_ns=capture.get('captured_perf_counter_ns'),
-        wrist_error=capture.get('wrist_error'), release_position_check=position, judgments=judgments, answers=raw_answers,
+        wrist_error=capture.get('wrist_error'), judgments=judgments, answers=raw_answers,
         request_hash=evidence.get('request_hash'), camera_ids=evidence.get('camera_ids', []),
         observation_assessment=observation)
     visual['execution_evidence_id'] = _execution_key(visual)

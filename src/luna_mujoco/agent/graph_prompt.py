@@ -108,13 +108,14 @@ Visual questions use scoped RGB and optional depth. Labelled boxes from SAM3 or 
 locate the queried subjects. Identity compares real appearance and physical history across views.
 The grasp approach follows the tool Z axis. Lift follows world +Z.
 Place starts vertically above the release pose, descends along world Z and retracts along world +Z.
-After each normal close-and-lift, verify_grasp asks Decisions once on the executing wrist and its feedback.
-It confirms material held between the fingers, or the grasp acceptance fails. Retain the ID bound to the action.
+After close-and-lift, verify_grasp reads the executing gripper's Base counts. Above 10000 means empty.
+From 300 through 10000 inclusive means held. Below 300, ask Decisions once on that arm's current wrist image.
+Only a confirmed grasp inherits the ID bound to the action.
 Surface setdown preserves the measured grasp rotation at release. For every container, the task settings bind
 the TCP +Z pitch from Link_Base +X toward -Z (0 to 90 degrees, default 45). TCP +X points along Link_Base -Y for arm A and +Y for arm B.
 Record a conflicting explicit orientation in unsupported_placement_constraints.
-verify_release binds the completed release and retreat with empty-gripper feedback to the target and destination IDs.
-verify_release measures opening at the bound release TCP. A container release settles the item and retires it from association.
+verify_release verifies opening from fresh Base counts for this action and arm. The task ledger separately
+accepts a container delivery from a measured full opening at the bound container TCP and retires that item.
 For all other destinations, verify_placement is an independent skill after release. It observes the identified original target,
 checks all compiled relations and only then settles the item. A marked area can ask Decisions once about overlap.
 Depth independently measures support and directions. Never infer landing from a successful release.
@@ -123,7 +124,7 @@ then Responses groups numbered boxes across cameras, matches active history, bin
 SAM3 segments inside those boxes. Only independently measured views contribute points. A valid singleton is enough.
 On an all-input batch check_remaining_inputs obtains a new frame after return. Its source coverage and ranking are reused by observe_scene.
 Only complete source coverage with EMPTY_CONFIRMED closes an unbounded batch. For ids/count, check the ledger.
-A return-motion map can use the release exposure or retained map. Capture the executing wrist for grasp acceptance on every lift.
+A return-motion map can use the release exposure or retained map. Only a post-lift count below 300 requires the executing wrist for grasp acceptance.
 
 DATABASE, NEXT OBJECT AND ONE ARM
 The temporal database is the sole physical object record. Queries and task receipts are not another object list.

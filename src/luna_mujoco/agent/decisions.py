@@ -105,11 +105,8 @@ class DecisionsJudgments(VisualAPI):
         if requests[0].name == 'object_held':
             for arm in arms:
                 camera = {'A': '2', 'B': '1'}[arm]
-                detail = gripper_detail_content(capture, arm)
-                if detail:
-                    content.extend(detail)
-                else:
-                    content.extend(capture_content({**capture, 'views': {camera: capture['views'][camera]}}, modalities=('rgb',)))
+                content.extend(capture_content({**capture, 'views': {camera: capture['views'][camera]}}, modalities=('rgb',)))
+                content.extend(gripper_detail_content(capture, arm))
         else:
             content.extend(capture_content(visual_capture, modalities=modalities,
                 masks=context.get('visual_masks'), boxes=context.get('visual_boxes'), camera_order=(primary,) if primary else (),

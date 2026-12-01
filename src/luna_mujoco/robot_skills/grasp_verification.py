@@ -8,7 +8,7 @@ from ..raw_visual_input import CAMERA_ROLES
 
 WRIST_CAMERAS = {'A': '2', 'B': '1'}
 
-HOLDING_POSITION_RULE = 'Base 实测 position_counts 越大，夹爪越开。0 是闭合目标，10050 是张开目标。结合该开度和指间图像判断指腹是否夹住材料。'
+HOLDING_POSITION_RULE = 'Base 实测 position_counts 越大，夹爪越开。0 是闭合目标，10050 是张开目标。抬升后超过 10000 判空，300 至 10000（含边界）判持物，小于 300 用执行臂腕图判断。'
 
 HOLDING_VISUAL_CRITERIA = {
     'jaw_state': HOLDING_POSITION_RULE,
@@ -18,7 +18,7 @@ HOLDING_VISUAL_CRITERIA = {
     'visibility': '结合指腹附近的轮廓和遮挡关系观察夹持处。远处桌面或盒内的物体属于背景。'
                   '深色或黑色物体也属于有效视觉证据。夹持处不可见时保留不确定性。',
     'annotations': '当前夹持局部 RGB 不带实例标签。直接观察两指夹持处的材料，持物判断不依赖 SAM3 检出。',
-    'comparison': '持物题只使用 CURRENT 夹持接触区及同次实测反馈，不用不同姿态和尺度的历史图推断当前夹持。',
+    'comparison': '使用执行腕同一时刻的全景、指尖局部和开度反馈。全景用于辨认夹指，局部用于检查指间材料。',
 }
 
 def inherit_grasp_identity(holding, execution, capture, *, target_id, arm, owner_id, motion_epoch, action_epoch):
@@ -88,6 +88,8 @@ def grasp_visual_context(capture, holding):
 
 def object_held_question(arm):
     return ChoiceRequest(name='object_held', choices=('held', 'not_confirmed'),
-        instructions=f'执行臂 {arm} 抬升后，请按当前指间图和同次实测反馈验收夹持。只确认指腹夹住的材料，包括受压薄物。',
+        instructions=(f'对照执行臂 {arm} 的同一张腕图全景和指尖局部。沿夹指辨认指垫的边界。若指腹夹着另一件物体的材料，选 held。'
+                      '露出指尖的物体、薄边或被挤压的材料也可以是证据。'
+                      '若看到的是指垫彼此接触、夹爪连杆或远处背景，选 not_confirmed。'),
         descriptions={'held': '确认指腹夹持物体材料。',
                       'not_confirmed': '未能确认夹持，当前抓取验收不通过。'})
