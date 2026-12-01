@@ -1,0 +1,8 @@
+newmtl CameraWindow
+Kd 0.0100 0.0110 0.0130
+Ka 0 0 0
+Ks 0.1 0.1 0.1
+Ns 40
+d 1
+illum 2
+

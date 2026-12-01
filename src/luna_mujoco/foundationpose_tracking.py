@@ -4,8 +4,8 @@ import json
 import urllib.error
 import urllib.request
 
-from tianji_foundationpose.client import FoundationPoseClient
-from tianji_foundationpose.contracts import SDK_COMMIT, PoseError, encode_request, validate_pose
+from foundationpose_service.client import FoundationPoseClient
+from foundationpose_service.contracts import SDK_COMMIT, PoseError, encode_request, validate_pose
 
 
 class FoundationPoseTrackingClient(FoundationPoseClient):

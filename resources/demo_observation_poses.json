@@ -43,9 +43,9 @@
   },
   "provenance": "User observe preset from /home/guangyu/.local/state/jodell-tianji/instances/guangyu/var/joint-preview/presets.json; exact A/B values",
   "validation": {
-    "source": "data/acceptance/workbench-observe/observe-validation.json",
+    "source": "/home/guangyu/projects/tianji-agent/data/acceptance/official-spheres-vision-xppo670x/observe-quality-fit.json",
     "sdk": "cuRoboV2-Fast v0.9.0",
-    "robot_config_sha256": "2810a255669a4f61bef796c910b59f5136a6c4b1da06f8bb2fadf76716748a48",
+    "robot_config_sha256": "196f42d0542c9327fc96b0048ac175a2948ca3f372d5aedbe3365c285752ba85",
     "scope": "Joint bounds and robot self collision for both open/closed and mixed grippers; environment remains observation-dependent"
   }
 }

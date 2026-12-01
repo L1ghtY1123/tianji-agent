@@ -36,13 +36,23 @@ def proposal_box_labels(capture, proposals):
             continue
         left, top, right, bottom = proposal.bbox
         items.append({'id': proposal.proposal_id, 'camera_id': proposal.camera_id,
-            'label': proposal.proposal_id, 'name': proposal.description, 'role': 'proposal',
+            'label': f'{proposal.proposal_id} {proposal.scene_quote}', 'name': proposal.description, 'role': 'proposal',
             'status': 'unverified', 'box_source': 'openai_responses', 'geometry_status': 'not_measured',
             'x': left, 'y': top, 'width': right-left, 'height': bottom-top})
     return {'observation_id': capture['observation_id'], 'generation': capture.get('generation'),
         'analysis_status': 'proposed', 'overlay_scope': 'capture_identity_geometry',
         'image_source': 'captured_rgb', 'overlay_source': 'responses_boxes',
         'used_as_model_input': False, 'items': items}
+
+
+def boxed_mask_preview(capture, observation, proposals):
+    labels = proposal_box_labels(capture, proposals)
+    labels.update(overlay_source='sam3_box_masks', analysis_status='segmented')
+    views = {}
+    for camera, view in capture['views'].items():
+        masks = [row['silhouette_mask'] for row in observation.candidates if row['camera_id'] == camera]
+        views[camera] = {**view, 'rgb': outline_masks(view['rgb'], masks)}
+    return {**capture, 'views': views}, labels
 
 
 def registered_reference_labels(capture, reference):
@@ -155,7 +165,8 @@ def project_placement_regions(observation, regions, *, require_visible_support=T
             height, width = mask.shape if mask is not None else view['rgb'].shape[:2]
             transform, intrinsics = np.asarray(view['T_world_camera']), view['intrinsics']
             xy = np.asarray([layout['center_world_xy_m'], *layout['region_polygon_world_xy_m']])
-            world = np.column_stack((xy, np.full(len(xy), layout['floor_z_m'])))
+            world = (np.asarray([layout['center_world_xyz_m'], *layout['polygon_world_xyz_m']])
+                     if 'polygon_world_xyz_m' in layout else np.column_stack((xy, np.full(len(xy), layout['floor_z_m']))))
             camera = (world - transform[:3, 3]) @ transform[:3, :3]
             if np.any(camera[:, 2] <= 0) or not np.isfinite(camera).all():
                 continue
@@ -340,7 +351,8 @@ def annotated_rgb_svg(rgb, labels, camera_id):
     root = Element('svg', xmlns='http://www.w3.org/2000/svg', width=str(width), height=str(height + 28),
                    viewBox=f'0 0 {width} {height + 28}')
     SubElement(root, 'rect', width=str(width), height='28', fill='#10212d')
-    state = '已分析' if labels.get('analysis_status') == 'analyzed' else '未分析：尚无本帧掩码与 ID 关联'
+    states = {'proposed': 'Responses 原框', 'segmented': 'SAM3 入选轮廓与 Responses 原框', 'analyzed': '已分析'}
+    state = states.get(labels.get('analysis_status'), '尚无分割与身份关联')
     SubElement(root, 'text', x='8', y='19', fill='white', **{'font-size': '12'}).text = (
         f"相机 {camera_id} · {labels['observation_id']} · {state}")
     SubElement(root, 'image', x='0', y='28', width=str(width), height=str(height),

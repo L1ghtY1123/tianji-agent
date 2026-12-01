@@ -10,22 +10,19 @@ export function mountCollisionSpheres(root) {
   spheres.setOpacity(.35);
   spheres.setContactArm('A');
   let manifestRevision = null;
-  let following = true;
   let loading = false;
   let stopped = true;
-  let timer = null;
   let snapshotTime = null;
+  let displayedSpheres = [];
 
   function showStatus() {
     const time = snapshotTime === null ? '等待快照' : `机器人快照 ${snapshotTime.toFixed(2)} s`;
-    element('sphere-status').textContent = `${following ? '实时跟随' : '已暂停'} · ${time}`;
+    element('sphere-status').textContent = `${time}`;
   }
 
   async function refresh() {
     if (loading || stopped) return;
-    clearTimeout(timer);
     loading = true;
-    element('refresh-spheres').disabled = true;
     try {
       const payload = await request('/api/collision-spheres');
       validateCollisionSpheres(payload);
@@ -44,8 +41,8 @@ export function mountCollisionSpheres(root) {
       if (snapshotTime === null) view.home();
       snapshotTime = Number.isFinite(snapshot.time) ? snapshot.time : null;
       element('sphere-count').textContent = `${payload.link_count} 个 link · ${payload.sphere_count} 个碰撞球`;
-      const arm = element('contact-arm').value;
-      element('contact-count').textContent = `${arm} 臂目标接触豁免 ${payload.spheres.filter(sphere => sphere.target_contact_arms?.includes(arm)).length} 球`;
+      displayedSpheres = payload.spheres;
+      showContactCount();
       element('sphere-source').textContent = `来源：${payload.source}`;
       element('sphere-loading').hidden = true;
       showStatus();
@@ -54,24 +51,18 @@ export function mountCollisionSpheres(root) {
       element('sphere-loading').hidden = true;
     } finally {
       loading = false;
-      element('refresh-spheres').disabled = false;
-      if (following && !stopped) timer = setTimeout(refresh, 500);
     }
   }
 
   element('home-view').addEventListener('click', () => view.home());
+  function showContactCount() {
+    const arm = element('contact-arm').value;
+    element('contact-count').textContent = `${arm} 臂目标接触豁免 ${displayedSpheres.filter(sphere => sphere.target_contact_arms?.includes(arm)).length} 球`;
+  }
   element('contact-arm').addEventListener('change', event => {
     spheres.setContactArm(event.target.value);
-    refresh();
-  });
-  element('refresh-spheres').addEventListener('click', refresh);
-  element('toggle-follow').addEventListener('click', () => {
-    following = !following;
-    element('toggle-follow').textContent = following ? '暂停跟随' : '继续跟随';
-    element('toggle-follow').setAttribute('aria-pressed', String(!following));
-    clearTimeout(timer);
-    showStatus();
-    if (following) refresh();
+    showContactCount();
+    view.setOverlay(spheres.object);
   });
   element('show-meshes').addEventListener('change', event => view.setGeometryVisible(event.target.checked));
   element('show-spheres').addEventListener('change', event => {
@@ -88,8 +79,7 @@ export function mountCollisionSpheres(root) {
     setActive(active) {
       stopped = !active;
       view.setActive(active);
-      clearTimeout(timer);
-      if (active && (following || snapshotTime === null)) void refresh();
+      if (active && snapshotTime === null) void refresh();
     },
   };
 }

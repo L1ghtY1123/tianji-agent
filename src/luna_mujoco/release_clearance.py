@@ -3,6 +3,8 @@
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from .collision_objects import OBB_SOURCES
+
 # Match the existing trajectory validator's numerical activation-cost epsilon.
 CLEARANCE_COST_EPSILON = 0.0
 
@@ -13,6 +15,8 @@ def carrying_geometry_coverage(binding):
         return None
     if binding.cad_tool is not None:
         return 'registered_cad_volume_with_uncertainty'
+    if (binding.measurement_provenance or {}).get('source') in OBB_SOURCES:
+        return 'entire_oriented_box'
     return 'observed_tsdf_surface_voxels_with_uncertainty'
 
 
@@ -23,7 +27,7 @@ def release_clearance_evidence(spheres_tool_m, request, query_world_cost, *, sce
     The public checker returns activation costs, not signed metric distances.
     A zero cost proves neither reachability nor observed free-space coverage.
     """
-    if geometry_coverage not in {'observed_tsdf_surface_voxels_with_uncertainty',
+    if geometry_coverage not in {'entire_oriented_box', 'observed_tsdf_surface_voxels_with_uncertainty',
             'registered_cad_volume_with_uncertainty'}:
         raise ValueError('release_requires_bound_geometry_coverage')
     spheres = np.asarray(spheres_tool_m, dtype=float)

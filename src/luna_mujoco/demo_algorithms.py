@@ -11,13 +11,10 @@ import yaml
 
 from .algorithms import AlgorithmError, Algorithms
 from .demo_grasp import prepare_grasp_candidates
-from .demo_placement import (
-    fixed_release_goal,
-)
+from .demo_placement import fixed_release_goal
 from .demo_sampling import grasp_candidate_count
 from .geometry import TCP_FRAMES, front_tcp_offset, rigid_matrix
 from .kinematics import link_poses
-from .observation_geometry import SOURCE_BIN_MIN_XY_FRACTION
 from .placement import measured_object_geometry, observed_object
 from .planning_settings import PlanningSettings
 from .robot_skills.placement_selection import (
@@ -60,7 +57,7 @@ class DemoAlgorithms(Algorithms):
         side = "L" if arm == "A" else "R"
         names = [f"Joint{i}_{side}" for i in range(1, 8)]
         try:
-            expected = {"source": "curobo_public_compute_kinematics", "frame": "world",
+            expected = {"source": "curobov2fast_public_compute_kinematics", "frame": "world",
                         "arm": arm, "tool_frame": TCP_FRAMES[arm],
                         "scene_token": scene["scene_token"], "joint_names": names}
             if not isinstance(evidence, dict) or any(evidence.get(k) != v for k, v in expected.items()):
@@ -88,7 +85,7 @@ class DemoAlgorithms(Algorithms):
                 "position_error_m": position, "rotation_error_rad": rotation,
                 "position_threshold_m": settings["ik_position_threshold_m"],
                 "rotation_threshold_rad": settings["ik_rotation_threshold_rad"],
-                "reference": "prepared_tianji_front_tcp_after_insertion_and_jaw_symmetry"}
+                "reference": "prepared_tianji_front_tcp_after_insertion"}
 
 
     def _grasp_plan_evidence(self, candidate, item, phases, snapshot, target_id, arm, scene, settings):
@@ -122,10 +119,6 @@ class DemoAlgorithms(Algorithms):
             return vertices @ transform[:3, :3].T + transform[:3, 3]
         return measured_object_geometry(target)
 
-    @staticmethod
-    def _graspgen_object_points(snapshot, target):
-        return Algorithms._graspgen_object_points(snapshot, target)
-
     def generate_grasps(self, snapshot, target_id, *, arm=None, placement_request=None,
                         planning_settings=None, sampling_round=1, progress=None, cancelled=None):
         self._check_cancelled(cancelled)
@@ -134,7 +127,6 @@ class DemoAlgorithms(Algorithms):
             raise ValueError("demo_grasps_require_selected_arm")
         settings = PlanningSettings.model_validate(planning_settings or {})
         target = observed_object(snapshot, target_id)
-        input_source = 'registered_cad' if target.get('cad') is not None else 'measured'
         result = super().generate_grasps(
             snapshot, target_id, arm=arm, candidate_count=candidate_count,
             progress=progress, cancelled=cancelled)
@@ -165,17 +157,12 @@ class DemoAlgorithms(Algorithms):
                 "measured_point_count": len(target["points_world_m"]),
                 "synthetic_point_count": 0}
         all_generated = result.pop('all_generated_candidates', result['candidates'])
-        prefer_top_entry = not offline and any(
-            item.get('relation') == 'above_observed_bin_floor'
-            and item.get('visible_xy_fraction', 0.) >= SOURCE_BIN_MIN_XY_FRACTION
-            for item in target.get('measured_relationships', []))
-        candidates, evidence = prepare_grasp_candidates(all_generated, prefer_top_entry=prefer_top_entry,
+        candidates, evidence = prepare_grasp_candidates(all_generated,
             planning_settings=settings.model_dump(),
-            reference_tcp=snapshot.get('arms', {}).get(arm, {}).get('tcp'),
-            target_surface=None if offline else self._graspgen_object_points(snapshot, target),
-            cell_size=None if offline else target['tsdf_surface']['tsdf_voxel_size_m'])
+            target_surface=None if offline else target['points_world_m'],
+            uncertainty_m=None if offline else target['uncertainty_m'])
         if not candidates:
-            raise AlgorithmError('No TSDF grasp fits the Tianji pads and opening',
+            raise AlgorithmError('No measured grasp passed the Tianji physical jaw opening check',
                 code='no_tianji_contact_candidate', details=evidence)
         replay = {"stage": "before_ik", "target_id": target_id, "sampling_round": sampling_round,
             "all_generated_candidates": all_generated, "prepare_all_generated": True,
@@ -187,6 +174,7 @@ class DemoAlgorithms(Algorithms):
             "cad_library": ({key: deepcopy(result[key]) for key in
                 ('library_id', 'library_sha256', 'asset_id', 'source_sha256', 'T_world_source')}
                 if offline else None),
+            "measurement_camera_selection": deepcopy(target.get("measurement_camera_selection")),
             "graspgen_input_cloud": deepcopy(result.get("cloud")),
             "measured_cloud_reference": deepcopy(result.get("measured_cloud_reference")),
             "candidate_preparation": evidence}
@@ -322,7 +310,7 @@ class DemoAlgorithms(Algorithms):
 
     def prepare_fixed_placement(self, observation, target_id, arm, scene, holding, destination_id, *,
                           placement_request, placement_zone, planning_settings=None, progress=None, cancelled=None):
-        from .robot_skills.placement_resolution import digest, resolution_input
+        from .robot_skills.placement_resolution import digest, placement_input_digest, resolution_input
 
         settings = PlanningSettings.model_validate(planning_settings or {}).model_dump()
         if placement_zone['destination_id'] != destination_id:
@@ -331,13 +319,16 @@ class DemoAlgorithms(Algorithms):
             planning_settings=settings, placement_request=placement_request, progress=progress, cancelled=cancelled)
         inputs = resolution_input(observation, target_id, arm, scene, holding, destination_id, placement_request, settings)
         candidate = {'candidate_id': 'placement-0', 'request': deepcopy(placement_request), **resolved}
-        result = {'status': 'success', 'candidates': [candidate], 'candidate_failures': [],
-            'selection_evidence': {'source': 'operator_configured_square', 'candidate_count': 1,
+        candidates = [candidate]
+        result = {'status': 'success', 'candidates': candidates, 'candidate_failures': [],
+            'selection_evidence': {'source': 'operator_configured_tcp_point', 'candidate_count': len(candidates),
                 'xy_search_performed': False, 'height_search_performed': False},
-            'semantic_selection': {'status': 'success', 'scope': 'configured_xy', 'candidate_ids': ['placement-0']},
+            'semantic_selection': {'status': 'success', 'scope': 'configured_xy',
+                                   'candidate_ids': [c['candidate_id'] for c in candidates]},
             'placement_zone': deepcopy(placement_zone), 'trajectory_checked': False,
             'robot_feedback': deepcopy(inputs['robot_feedback']),
-            'robot_feedback_time': observation.get('feedback_time'), 'input_digest': digest(inputs)}
+            'robot_feedback_time': observation.get('feedback_time'), 'input_digest_version': 2,
+            'input_digest': placement_input_digest(inputs, 2)}
         result['resolution_id'] = digest(result)
         return result
 
@@ -416,17 +407,18 @@ class DemoAlgorithms(Algorithms):
             prepared = self.prepare_carrying(observation, arm, scene, holding, planning_settings=settings)
         if prepared.get('scene_token', scene['scene_token']) != scene['scene_token']:
             raise AlgorithmError('attachment belongs to another scene', code='planning_stale_scene')
-        bottom_clearance = settings['place_bottom_clearance_m']
+        release_margin = settings['place_bottom_clearance_m']
         if request['release_mode'] == 'container_release':
             from .container_release import container_release_reference
 
             rim = container_release_reference(destination, scene, observation, settings)
             request.update(release_surface_z_m=rim['rim_z_m'], rim_provenance=rim['rim_provenance'],
                            scene_token=scene['scene_token'])
-            bottom_clearance = settings['container_release_bottom_clearance_m']
+            release_margin = rim['release_margin_m']
         goal = fixed_release_goal(destination, holding, request, prepared['attachment_spheres_tool_m'],
             self.gripper_release_spheres(observation, arm), clearance_m=settings['trajectory_collision_clearance_m'],
-            observation_id=observation['observation_id'], bottom_clearance_m=bottom_clearance)
+            observation_id=observation['observation_id'], release_margin_m=release_margin,
+            container_pitch_deg=settings['container_release_pitch_deg'])
         goal['release_reference']['goal_workspace'] = check_goal_workspace(self.workspace_lookup, arm,
             np.asarray(goal['T_world_tcp'])[:3, 3].tolist())
         binding = self._held_binding(observation, target_id, arm, scene, holding)
@@ -453,7 +445,7 @@ class DemoAlgorithms(Algorithms):
         # The pose stays frozen; trajectory planning starts from current joint feedback.
         payload.update(self._motion_request(observation, arm, scene, goal['T_world_tcp'], settings))
         if progress:
-            progress("planning_start", "cuRobo 固定单目标放置开始", {"arm": arm, "candidate_count": 1,
+            progress("planning_start", "cuRoboV2-Fast 固定单目标放置开始", {"arm": arm, "candidate_count": 1,
                      "release_reference": goal["release_reference"]})
         self._check_cancelled(cancelled)
         started = time.monotonic()
@@ -472,10 +464,10 @@ class DemoAlgorithms(Algorithms):
         raw = self._native_phases(response['phases'], arm)
         phases, checks = self._complete_place_candidate(
             observation, arm, scene, binding, raw, settings, cancelled=cancelled)
-        selection = {"candidate_index": 0, "rule": "single_fixed_object_reference_and_grasp_rotation",
-                     "retreat_checked": True, "release_mode": goal["release_reference"]["release_mode"], "yaw_delta_deg": 0., "candidate_count": 1}
+        selection = {"candidate_index": 0, "rule": "fixed_release_point_with_bound_rotation",
+                     "retreat_checked": True, "release_mode": goal["release_reference"]["release_mode"], "orientation_policy": goal["release_reference"]["orientation_policy"], "candidate_count": 1}
         if progress:
-            progress("planning_complete", "cuRobo 放置模式对应轨迹校验完成",
+            progress("planning_complete", "cuRoboV2-Fast 放置模式对应轨迹校验完成",
                      {**selection, "duration_s": time.monotonic() - started})
         return {"arm": arm, "target_id": target_id, "destination_id": destination_id,
             "observation_id": observation["observation_id"], "generation": observation["generation"],

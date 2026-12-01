@@ -9,13 +9,13 @@ from .observation_geometry import SOURCE_BIN_MIN_XY_FRACTION, measured_position
 
 
 def confirmed_task_source(record):
-    """Task membership is a bound visual judgment, never a free-space certificate."""
+    """Return the original input’s bound and measured task source."""
     initial = record.get('initial_source', {})
     evidence = initial.get('task_source_evidence', {})
-    if (evidence.get('source') == 'openai_decisions' and evidence.get('status') == 'yes'
+    if (evidence.get('source') == 'measured_rgbd_geometry' and evidence.get('status') == 'yes'
             and evidence.get('target_id') == record.get('id')
             and evidence.get('source_id') and evidence.get('source_kind')
-            and evidence.get('request_hash') and evidence.get('observation_id')
+            and evidence.get('measurement_digest') and evidence.get('observation_id')
             and evidence['observation_id'] == initial.get('measurement_observation_id')):
         return evidence
     return None
@@ -102,11 +102,17 @@ class TaskProgress:
                          - np.dot(polygon[:, 1], np.roll(polygon[:, 0], 1))) / 2)
         if area <= 0:
             raise ValueError('shared_work_area_requires_polygon')
-        layout = {'center_world_xy_m': polygon.mean(axis=0).tolist(),
+        center = (np.asarray(reference['position_world_m'], float)[:2] if reference.get('fixed_xy')
+                  else polygon.mean(axis=0))
+        if center.shape != (2,) or not np.isfinite(center).all():
+            raise ValueError('invalid_placement_center')
+        layout = {'center_world_xy_m': center.tolist(),
             'region_polygon_world_xy_m': polygon.tolist(),
             'floor_z_m': reference['floor_z_m'], 'region_id': 'region:' + destination['id'],
             'support_entity_id': reference.get('support_entity_id', destination['id']),
             'observation_id': observation['observation_id'], 'source': reference.get('source')}
+        if reference.get('named_position'):
+            layout['named_position'] = deepcopy(reference['named_position'])
         key = (self.current_id, self.transfer_index(), destination['id'])
         self.placement_requests[key] = {'transfer_index': key[1],
             'destination_id': destination['id'], 'region_id': layout['region_id'],
@@ -128,6 +134,7 @@ class TaskProgress:
             if layout:
                 item['region_id'] = request['region_id']
                 item['placement_region'] = {
+                    **({'named_position': deepcopy(layout['named_position'])} if 'named_position' in layout else {}),
                     'polygon_world_xy_m': deepcopy(layout['region_polygon_world_xy_m']),
                     'center_world_xy_m': deepcopy(layout['center_world_xy_m']),
                     'floor_z_m': layout['floor_z_m'], 'layout_revision': request['layout_revision']}
@@ -148,12 +155,13 @@ class TaskProgress:
             raise ValueError('requested_arm_cannot_switch')
         self.records[self.current_id]['execution_arm'] = arm
 
-    def observe(self, objects, observation_id):
+    def observe(self, objects, observation_id, *, searched_ids=None):
         before = deepcopy(self.records)
         self.observation_id = observation_id
         self.visible_ids = {obj['id'] for obj in objects}
         for record in self.records.values():
-            record['visibility'] = 'visible' if record['id'] in self.visible_ids else 'unseen'
+            if searched_ids is None or record['id'] in searched_ids:
+                record['visibility'] = 'visible' if record['id'] in self.visible_ids else 'unseen'
         for obj in objects:
             if obj.get('kind') in {'table', 'bin', 'marker'}:
                 continue
@@ -210,12 +218,9 @@ class TaskProgress:
         key = identifier or 'task'
         counted = evidence.get('status') != 'unknown' and evidence.get('executed') is not False
         self.attempts[key] = self.attempts.get(key, 0) + int(counted)
-        previous = self.failure or {}
-        repeated = previous.get('target_id') == identifier and previous.get('code') == code
-        same_code_count = previous.get('consecutive_same_code_count', 1) + 1 if repeated else 1
         self.failure = {'target_id': identifier, 'stage': stage, 'code': code,
                         'evidence': deepcopy(evidence), 'attempt_count': self.attempts[key],
-                        'retry_limit': 3, 'consecutive_same_code_count': same_code_count,
+                        'failure_source': evidence.get('failure_source', 'task'),
                         'counts_as_attempt': counted}
 
     def record_release(self, identifier, *, feedback_id, action_id=None):

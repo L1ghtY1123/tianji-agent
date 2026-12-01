@@ -65,7 +65,8 @@ def visual_identity_state(reference):
     state = (reference or {}).get('object_memory_snapshot', {})
     fields = ('id', 'input_entity_id', 'output_entity_id', 'process_id', 'processing_skill', 'skill', 'status')
     transformations = state.get('transformations', {})
-    return {'retired_entity_ids': list(state.get('retired_entity_ids', ())),
+    return {'lost_entity_ids': list(state.get('lost_entity_ids', ())),
+            'retired_entity_ids': list(state.get('retired_entity_ids', ())),
             'object_history': deepcopy(state.get('object_history', {})),
             'transformations': {identifier: {key: deepcopy(record[key]) for key in fields if key in record}
                                 for identifier, record in transformations.items()}}

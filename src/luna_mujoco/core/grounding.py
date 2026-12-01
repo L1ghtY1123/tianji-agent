@@ -1,4 +1,5 @@
 """Task semantics and observation-local evidence, independent of storage and control."""
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -6,7 +7,28 @@ from pydantic import ConfigDict, Field, model_validator
 
 from .graph import StrictModel
 
-COLOR_CATEGORIES = ('black', 'blue', 'pink', 'red', 'green', 'yellow', 'orange', 'white', 'gray', 'brown')
+RELATIVE_OPERATORS = ('left_of', 'right_of', 'in_front_of', 'behind', 'above', 'below', 'inside', 'on')
+
+
+def with_declared_color(prompt, color):
+    """Keep the explicit semantic qualifier on every SAM3 text prompt."""
+    if not color or color in {'unknown', 'any'}:
+        return prompt
+    if re.search(r'(?<!\w)' + re.escape(color) + r'(?!\w)', prompt, re.IGNORECASE):
+        return prompt
+    return f'{color} {prompt}'
+
+
+def confirmed_declaration(rows):
+    """Return the unique declaration selected for these measured masks."""
+    matches = {}
+    for row in rows:
+        quote = row.get('scene_quote')
+        if quote:
+            for hint in row.get('retrieval_hypotheses', ()):
+                if hint.get('scene_quote') == quote:
+                    matches[quote] = hint
+    return next(iter(matches.values())) if len(matches) == 1 else None
 
 
 class Relation(StrictModel):
@@ -14,8 +36,8 @@ class Relation(StrictModel):
     op: Literal['true', 'and', 'or', 'not', 'robot_left', 'robot_right',
                 'left_of', 'right_of', 'in_front_of', 'behind', 'above', 'below',
                 'inside', 'on', 'history'] = Field(description=(
-        'robot_left/right mean the corresponding robot half-space (+Y/-Y). '
-        'Use these for left-side/right-side descriptions, independent of image position. '
+        'robot_left/right mean the left/right half of the head camera image (camera 3). '
+        'Use these for left-side/right-side descriptions, using the head view. '
         'left_of/right_of compare against an explicitly named reference entity.'))
     ref: str | None = None
     value: str | None = None
@@ -28,8 +50,7 @@ class Relation(StrictModel):
                 raise ValueError('invalid_relation_operands')
         elif self.terms:
             raise ValueError('unexpected_relation_operands')
-        relative = {'left_of', 'right_of', 'in_front_of', 'behind', 'above', 'below', 'inside', 'on'}
-        if (self.op in relative) != bool(self.ref):
+        if (self.op in RELATIVE_OPERATORS) != bool(self.ref):
             raise ValueError('relation_reference_required_or_unexpected')
         if (self.op == 'history') != bool(self.value):
             raise ValueError('history_condition_required_or_unexpected')
@@ -37,7 +58,7 @@ class Relation(StrictModel):
 
 
 class SelectionRule(StrictModel):
-    """Immutable robot-frame selection semantics, separate from identity.
+    """Immutable head-camera selection semantics, separate from identity.
 
     Distinguish operated targets, destinations, sources and supporting references.
     Compile relations and ordinal/count requirements explicitly. For all/count
@@ -47,13 +68,13 @@ class SelectionRule(StrictModel):
     role: Literal['target', 'source', 'destination', 'support', 'reference']
     predicate: Relation
     quantifier: Literal['one', 'all', 'count', 'ordinal'] = Field(description=(
-        'one for one specifically described subject, including a robot-side subject. '
+        'one for one specifically described subject, including a subject on one side of the head image. '
         'ordinal only for an explicitly ranked subject (second, leftmost, rightmost), '
         'not for left-side/right-side. all/count for collection inputs.'))
     quantity: int | None = Field(default=None, ge=1, le=1024)
-    axis: Literal['x', 'y', 'z'] = 'y'
-    order: Literal['ascending', 'descending'] = Field(default='descending', description=(
-        'Robot frame only. Left-to-right is decreasing Y; front-to-back decreasing X. '
+    axis: Literal['x', 'y', 'z'] = 'x'
+    order: Literal['ascending', 'descending'] = Field(default='ascending', description=(
+        'Head camera: x increases right, y down, optical depth z away. Left-to-right, top-to-bottom and front-to-back are ascending x, y and z respectively. '
         'This ranks the comparison set, independently of later action order.'))
     binding_mode: Literal['once', 'each_selection'] = Field(description=(
         'once freezes a specifically described physical identity after RGBD grounding. '
@@ -77,6 +98,14 @@ def relation_refs(relation):
     for term in relation.terms:
         result.update(relation_refs(term))
     return result
+
+
+class InitialSubjectUnconfirmed(ValueError):
+    """No usable RGBD candidate for a required subject in the frozen initial capture."""
+
+    def __init__(self, quote):
+        super().__init__(quote)
+        self.quote = quote
 
 
 @dataclass(frozen=True)
@@ -110,10 +139,13 @@ def identity_provenance(match):
     """Program-derived identity never fabricates a Decisions request or answer."""
     records = match.evidence.get('records', [])
     source = match.evidence.get('source')
-    if source in {'confirmed_same_capture_masks', 'empty_registry_and_confirmed_current_group'}:
+    if source == 'same_committed_capture':
+        return {'source': match.evidence.get('original_source') or source,
+                'request_hash': match.evidence.get('original_request_hash')}
+    if source == 'empty_registry_and_confirmed_current_group':
         return {'source': source, 'request_hash': None}
     requests = [record['request_hash'] for record in records if record.get('request_hash')
-                and record.get('identity_stage') in {'joint_history_and_novelty', 'joint_current_conflict_review'}]
+                and record.get('identity_stage') == 'temporal_assignment']
     return {'source': 'openai_decisions_rgbd_grounding' if requests else match.evidence.get('source', 'unknown'),
             'request_hash': requests[-1] if requests else None}
 

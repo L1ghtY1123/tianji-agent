@@ -21,39 +21,31 @@ RAG_PAD_HALF_Y = .008
 RAG_PAD_Z = (-.0466, -.0041)
 
 
-def rag_contact_geometry(pose, points, cell_size):
+def rag_contact_geometry(pose, points, uncertainty_m):
     local = (points - pose[:3, 3]) @ pose[:3, :3]
-    half_cell = .5 * cell_size
-    band = ((np.abs(local[:, 1]) <= RAG_PAD_HALF_Y + half_cell)
-            & (local[:, 2] >= RAG_PAD_Z[0] - half_cell)
-            & (local[:, 2] <= RAG_PAD_Z[1] + half_cell))
+    band = ((np.abs(local[:, 1]) <= RAG_PAD_HALF_Y + uncertainty_m)
+            & (local[:, 2] >= RAG_PAD_Z[0] - uncertainty_m)
+            & (local[:, 2] <= RAG_PAD_Z[1] + uncertainty_m))
     faces = local[band, 0]
-    if not len(faces):
-        return {'accepted': False, 'reason': 'no_surface_at_rag_pads'}
-    lo, hi = float(faces.min()), float(faces.max())
-    margin = min(lo - RAG_PAD_X[0], RAG_PAD_X[1] - hi) - half_cell
-    # Two opposed observed sides must actually straddle the intended jaw centre.
-    accepted = margin >= 0 and lo < -half_cell and hi > half_cell
-    projected = float(np.ptp(local[:, 0]))
-    # Gravity loads a grasp through the horizontal offset from the measured object centre.
-    # Estimate the pad contact midpoint at the depth occupied by the TSDF surface.
-    middle = np.array([(lo + hi) / 2, np.median(local[band, 1]), np.median(local[band, 2])])
-    contact_xy = (pose[:3, 3] + pose[:3, :3] @ middle)[:2]
-    centre_xy = (points[:, :2].min(axis=0) + points[:, :2].max(axis=0)) / 2
-    offset = float(np.linalg.norm(contact_xy - centre_xy))
-    return {'accepted': bool(accepted), 'reason': 'pad_span_fit' if accepted else
-            'rag_opening_exceeded' if margin < 0 else 'opposed_contact_unobserved',
-            'pad_band_points': len(faces), 'opening_margin_m': margin,
-            'centre_offset_m': offset, 'centre_band': int(offset / max(.010, 2 * cell_size)),
-            'pad_span_m': hi-lo, 'projected_span_m': projected,
-            'width_band': int(np.ceil(projected / .010 - 1e-4))}
+    opening = {'gripper': 'tianji_rag100_050', 'open_pad_inner_x_m': list(RAG_PAD_X),
+               'maximum_opening_m': RAG_PAD_X[1] - RAG_PAD_X[0]}
+    if not len(local):
+        raise ValueError('rag_contact_requires_current_target_surface')
+    # With no depth in the finger slice, use the entire measured silhouette along the closing axis.
+    width_points = faces if len(faces) else local[:, 0]
+    lo, hi = float(width_points.min()), float(width_points.max())
+    margin = min(lo - RAG_PAD_X[0], RAG_PAD_X[1] - hi)
+    accepted = margin >= 0
+    return {**opening, 'accepted': accepted, 'reason': 'pad_span_fit' if accepted else 'rag_opening_exceeded',
+            'width_source': 'pad_band' if len(faces) else 'measured_cloud',
+            'pad_band_points': len(faces), 'measurement_uncertainty_m': uncertainty_m, 'opening_margin_m': margin,
+            'pad_span_m': hi-lo if len(faces) else None, 'projected_span_m': float(np.ptp(local[:, 0]))}
 
 
-def prepare_grasp_candidates(candidates, *, reference_tcp=None, planning_settings=None,
-                             target_surface=None, cell_size=None, prefer_top_entry=False):
-    """Screen the actual arm-front approach in Link_Base before ranking grasps."""
+def prepare_grasp_candidates(candidates, *, planning_settings=None,
+                             target_surface=None, uncertainty_m=None):
+    """Apply insertion to the calibrated arm TCP and check the physical opening."""
     settings = PlanningSettings.model_validate(planning_settings or {})
-    reference = rigid_matrix(reference_tcp)[:3, :3] if reference_tcp is not None else None
     prepared_candidates, rejected = [], []
     for candidate in candidates:
         prepared = deepcopy(candidate)
@@ -62,52 +54,30 @@ def prepare_grasp_candidates(candidates, *, reference_tcp=None, planning_setting
                                           candidate["T_world_tcp"])).copy()
         prepared["T_world_tcp_before_insertion"] = pose.tolist()
         offline = candidate.get('source') == 'cad_offline_library'
-        if not offline:
-            forward, lateral, vertical = pose[:3, 2]
-            # Pitch spans forward through down. Limit departure from that plane independently.
-            top_entry = -vertical >= forward
-            if forward < -1e-6 or vertical > 1e-6 or abs(lateral) > np.sqrt(.5) + 1e-6:
-                rejected.append({'index': candidate['index'], 'reason': 'approach_outside_forward_down',
-                                 'approach_z_base': pose[:3, 2].tolist()})
-                continue
         insertion_m = settings.cad_grasp_insertion_m if offline else settings.rag_grasp_insertion_m
         insertion = insertion_m * pose[:3, 2]
         pose[:3, 3] += insertion
         prepared.update(insertion_applied=bool(insertion_m), insertion_m=insertion_m,
                         insertion_offset_world_m=insertion.tolist(), T_world_tcp=pose.tolist())
-        # Parallel jaws have a half-turn equivalent about their approach Z.
-        # Choose before IK/collision planning without changing that direction.
-        if reference is not None and not offline:
-            alternative = pose[:3, :3] @ np.diag([-1., -1., 1.])
-            flip = np.trace(reference.T @ alternative) > np.trace(reference.T @ pose[:3, :3]) + 1e-9
-            prepared['T_world_tcp_before_symmetry'] = pose.tolist()
-            prepared['jaw_symmetry_half_turn'] = bool(flip)
-            if flip:
-                pose[:3, :3] = alternative
-        prepared["T_world_tcp"] = pose.tolist()
         if not offline:
-            if target_surface is None or not cell_size or cell_size <= 0:
+            if target_surface is None or not uncertainty_m or uncertainty_m <= 0:
                 raise ValueError('rag_contact_requires_current_target_surface')
-            contact = rag_contact_geometry(pose, target_surface, cell_size)
-            if prefer_top_entry:
-                contact['top_entry'] = bool(top_entry)
+            contact = rag_contact_geometry(pose, target_surface, uncertainty_m)
             prepared.update(execution_gripper='tianji_rag100_050', rag_contact=contact)
             if not contact['accepted']:
                 rejected.append({'index': candidate['index'], **contact})
                 continue
         prepared_candidates.append(prepared)
-    if prepared_candidates and 'rag_contact' in prepared_candidates[0]:
-        prepared_candidates.sort(key=lambda c: (not c['rag_contact'].get('top_entry', False),
-                                                c['rag_contact']['width_band'], c['rag_contact']['centre_band'],
-                                                -c['score'], c['index']))
     return prepared_candidates, {
         "insertion_m": (settings.cad_grasp_insertion_m if candidates and candidates[0].get("source") == "cad_offline_library"
                         else settings.rag_grasp_insertion_m), "rejected_candidates": rejected,
         "cad_insertion_m": settings.cad_grasp_insertion_m,
-        "prefer_top_entry": prefer_top_entry,
-        "contact_profile": "tianji-rag100-050-pad-fit-centering-v2",
-        "operation_order": ["arm_front_tcp_conversion", "forward_down_filter_for_tsdf", "local_z_insertion", "arm_jaw_symmetry",
-                            "rag_pad_fit_for_tsdf", "official_plan_grasp_goalset"],
+        "candidate_order": "generator_order",
+        "contact_profile": "tianji-rag100-050-pad-fit",
+        "execution_gripper": "tianji_rag100_050", "open_pad_inner_x_m": list(RAG_PAD_X),
+        "maximum_opening_m": RAG_PAD_X[1] - RAG_PAD_X[0],
+        "operation_order": ["arm_front_tcp_conversion", "local_z_insertion",
+                            "rag_opening_fit_for_measured_cloud", "official_plan_grasp_goalset"],
         "input_count": len(candidates), "prepared_count": len(prepared_candidates)}
 
 

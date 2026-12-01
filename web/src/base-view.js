@@ -5,9 +5,9 @@ function serializeOverlay(overlay) {
   if (!overlay) return null;
   overlay.updateMatrixWorld(true);
   const result = overlay.toJSON();
-  const geometries = new Map();
+  const geometries = new Map(result.geometries?.map(geometry => [geometry.uuid, geometry]));
   overlay.traverse(object => {
-    if (!object.geometry || geometries.has(object.geometry.uuid)) return;
+    if (!object.geometry || geometries.get(object.geometry.uuid)?.type === 'BufferGeometry') return;
     // EdgesGeometry and other derived geometries lack a portable fromJSON.
     // Send their actual buffers so the renderer does not reconstruct geometry.
     const geometry = new BufferGeometry().copy(object.geometry);
@@ -17,6 +17,27 @@ function serializeOverlay(overlay) {
   });
   result.geometries = [...geometries.values()];
   return result;
+}
+
+export async function boundBaseUrl(manifest, field) {
+  const published = new URL(manifest[field]);
+  const direct = new URL(published.pathname + published.search, manifest.base_endpoint);
+  const urls = [published.href, direct.href];
+  const port = new URLSearchParams(location.search).get('basePort');
+  if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+      && /^\d{1,5}$/.test(port || '') && Number(port) > 0 && Number(port) <= 65535) {
+    const tunnel = new URL(published.pathname + published.search, location.origin);
+    tunnel.port = port;
+    urls.unshift(tunnel.href);
+  }
+  for (const href of new Set(urls)) {
+    try {
+      const result = await fetch(href, {method: 'HEAD', credentials: 'omit', cache: 'no-store',
+        redirect: 'error', signal: AbortSignal.timeout(2000)});
+      if (result.status === 204) return new URL(href);
+    } catch { /* The browser may reach Base only through its SSH forward. */ }
+  }
+  throw new Error('浏览器未连接到 Agent 选定的 Base 实例，请检查 Base 端口转发。');
 }
 
 export function createBaseView(root, {externalScene = false} = {}) {
@@ -29,16 +50,22 @@ export function createBaseView(root, {externalScene = false} = {}) {
   let generation = null;
   let scene = null;
   let active = true;
+  let ready = false;
+  let pendingOverlay = true;
   let showRobot = true;
   const send = data => { if (origin) frame.contentWindow.postMessage(data, origin); };
   function sendOverlay() {
+    pendingOverlay = true;
+    if (!active || !ready || (externalScene && !scene)) return;
     const object = serializeOverlay(overlay);
+    pendingOverlay = false;
     if (externalScene) {
       if (scene) send({type: 'robot-display-frame', scene, object, showRobot});
     } else send({type: 'measured-observation-overlay', object});
   }
   window.addEventListener('message', event => {
     if (event.source === frame.contentWindow && event.origin === origin && event.data?.type === 'robot-view-ready') {
+      ready = true;
       send({type: 'robot-view-active', active});
       sendOverlay();
     }
@@ -46,10 +73,13 @@ export function createBaseView(root, {externalScene = false} = {}) {
   return {
     async loadManifest(manifest) {
       if (manifest.source !== 'tianji_base' || !manifest.viewer_url) throw new Error('Base 数字孪生接口不可用');
-      const url = new URL(manifest.viewer_url);
+      const url = await boundBaseUrl(manifest, 'viewer_url');
       if (externalScene) url.searchParams.set('external_scene', '1');
       origin = url.origin;
-      if (frame.src !== url.href) frame.src = url.href;
+      if (frame.src !== url.href) {
+        ready = false;
+        frame.src = url.href;
+      }
     },
     update(snapshot) {
       if (externalScene) throw new Error('use_display_frame_for_diagnostic_view');
@@ -64,7 +94,11 @@ export function createBaseView(root, {externalScene = false} = {}) {
       sendOverlay();
     },
     setGeometryVisible(value) { showRobot = Boolean(value); sendOverlay(); },
-    setActive(value) { active = Boolean(value); send({type: 'robot-view-active', active}); },
+    setActive(value) {
+      active = Boolean(value);
+      send({type: 'robot-view-active', active});
+      if (active && pendingOverlay) sendOverlay();
+    },
     home() { send({type: 'robot-view-home'}); },
   };
 }

@@ -4,6 +4,8 @@ import time
 
 import numpy as np
 
+from ..robot_errors import joint_feedback_matches
+
 
 def capture_reuse_rejection(capture, feedback, *, epoch_matches, now, max_age_s=10.):
     """Return why a photograph must be refreshed, or None for reusable evidence.
@@ -40,7 +42,9 @@ def stationary_feedback_rejection(capture, feedback):
     for arm in ('A', 'B'):
         previous = capture.get('arms', {}).get(arm, {})
         current = feedback.get('arms', {}).get(arm, {})
-        fields = [('joints_rad', (7,), np.deg2rad(.05)), ('gripper_position_rad', (), 1e-4)]
+        if not joint_feedback_matches(previous.get('joints_rad'), current.get('joints_rad')):
+            return arm + '_joints_rad_changed_or_missing'
+        fields = [('gripper_position_rad', (), 1e-4)]
         # A freshly started Base may have no issued gripper target. Compare
         # echoes whenever either observation has one; never infer a command
         # from the measured opening.
@@ -55,27 +59,16 @@ def stationary_feedback_rejection(capture, feedback):
     return None
 
 
-def stationary_capture_reference(previous, current, *, stopped=None):
-    """Authorize comparing fresh surfaces after unchanged feedback or one acknowledged stop."""
+def stationary_capture_reference(previous, current):
+    """Authorize comparing fresh surfaces while robot feedback remains stationary."""
     if (not previous or not current.get('observation_id')
             or previous.get('observation_id') == current['observation_id']
             or current.get('time', 0.) <= previous.get('time', 0.)
             or any(not previous.get(field) or previous[field] != current.get(field)
                    for field in ('session_id', 'bridge_instance_id', 'geometry_revision'))):
         return None
-    comparable = previous
-    source = 'unchanged_command_revision'
-    if stopped is not None:
-        if (stopped.get('ok') is not True or stopped.get('robot_identity_changed') is not False
-                or stopped.get('previous_generation') != previous.get('generation')
-                or stopped.get('generation') != current.get('generation')
-                or type(previous.get('command_revision')) is not int
-                or current.get('command_revision') != previous['command_revision'] + 1):
-            return None
-        comparable = {**previous, 'generation': current['generation'], 'command_revision': current['command_revision']}
-        source = 'stationary_acknowledged_stop'
-    if capture_reuse_rejection(comparable, current, epoch_matches=True, now=time.monotonic(), max_age_s=None):
+    if capture_reuse_rejection(previous, current, epoch_matches=True, now=time.monotonic(), max_age_s=None):
         return None
-    return {'source': source, 'reference_observation_id': previous['observation_id'],
+    return {'source': 'unchanged_command_revision', 'reference_observation_id': previous['observation_id'],
             'reference_generation': previous['generation'], 'observation_id': current['observation_id'],
             'generation': current['generation']}

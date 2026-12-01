@@ -5,12 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0c121a" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230c121a'/%3E%3Cpath d='M7 10h18M16 10v15M10 19l6-9 6 9' stroke='%2364e0c0' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
-    <title>Tianji Luna Base</title>
+    <title>Tianji Agent</title>
   </head>
   <body class="workbench-page">
     <header class="app-header">
       <div class="brand-mark" aria-hidden="true">T</div>
-      <div class="brand"><h1>Tianji <span>/</span> Luna Base</h1></div>
+      <div class="brand"><h1>Tianji <span>/</span> Agent</h1></div>
       <nav class="header-actions" aria-label="工作台操作">
 
         <button id="open-planning" class="button secondary" aria-haspopup="dialog">参数设置</button>
@@ -28,7 +28,7 @@
 <main class="workspace" id="workspace">
       <aside class="panel editor-panel" id="editor-panel" aria-label="设备状态">
         <div class="panel-heading"><h2>设备与相机</h2><span id="scene-badge">待连接</span></div>
-        <p id="scene-note" class="helper-text">Base 管理设备与标定；仿真场景在 Luna 配置。</p>
+        <p id="scene-note" class="helper-text">Base 管理设备与标定；仿真场景在 Agent 配置。</p>
         <div class="device-actions">
           <button id="prepare-devices" class="button primary">准备设备与三相机</button>
           <a id="base-console" class="button secondary" href="#base">打开 Base 控制台</a>
@@ -40,36 +40,30 @@
           <div class="viewer-tabs" role="tablist" aria-label="中央视图">
             <button id="view-tab-scene" role="tab" aria-selected="true" aria-controls="viewport-shell">三维场景</button>
             <button id="view-tab-cameras" role="tab" aria-selected="false" aria-controls="camera-panel" tabindex="-1">三路相机</button>
-            <button id="view-tab-pointcloud" role="tab" aria-selected="false" aria-controls="pointcloud-panel" tabindex="-1">点云诊断</button>
           </div>
           <div class="viewer-content" id="viewer-content">
             <div class="viewport-shell" id="viewport-shell" role="tabpanel" aria-label="三维场景">
               <div class="viewport-topbar"><div><span class="live-dot"></span><strong>Base</strong></div><div class="sim-clock" title="任务开始计时，结束冻结，Reset 归零"><span>任务用时</span><b id="sim-time">0.00</b><span>s</span></div></div>
               <div id="viewport" aria-label="Base 实测数字孪生"></div>
               <div id="viewport-loading" class="viewport-loading"><div class="loader"></div><strong>连接数字孪生</strong><span>正在连接 Base 实测机器人视图</span></div>
-              <div class="viewport-bottom"><div class="view-actions"><button id="hide-pointcloud" class="view-button" type="button" hidden>隐藏点云</button><a class="view-button" href="#spheres">碰撞球</a><a class="view-button" href="#workspaces">工作空间</a><details class="view-help"><summary class="view-button">操作说明</summary><p>拖动旋转 · 右键平移 · 滚轮缩放。设备在 Base 控制台设置，仿真场景在 Luna 编辑。</p></details></div></div>
+              <div class="viewport-bottom"><div class="view-actions"><a class="view-button" href="#spheres">碰撞球</a><a class="view-button" href="#workspaces">工作空间</a><details class="view-help"><summary class="view-button">操作说明</summary><p>拖动旋转 · 右键平移 · 滚轮缩放。设备在 Base 控制台设置，仿真场景在 Agent 编辑。</p></details></div></div>
               <div class="axis-legend"><span class="axis-x">X</span><span class="axis-y">Y</span><span class="axis-z">Z↑</span><span>mm</span></div>
             </div>
             <details class="camera-panel" id="camera-panel" role="tabpanel" aria-label="三路相机" hidden>
               <summary class="sr-only">三路 RGBD 相机</summary>
               <div class="camera-toolbar"><label>画面来源 <select id="camera-mode"><option value="preview">实时预览 RGB</option><option value="task">最近任务观察 RGBD</option></select></label><p class="sim-clock">任务用时 <b id="camera-task-time">0.00</b> s</p></div>
-              <p class="camera-note">左腕 — 头部 — 右腕 · 实时预览用于检查相机；任务观察为同步且稳定的三路 RGBD 冻结帧</p>
+              <p class="camera-note">数据源为当前 Base 的左腕、头部和右腕相机。实时预览用于检查相机；任务观察为同步且稳定的三路 RGBD 冻结帧</p>
               <div id="camera-grid" class="camera-grid"></div>
               <p id="camera-status" class="helper-text" role="status">等待三路 RGBD 相机采集。</p>
-            </details>
-            <details class="pointcloud-panel" id="pointcloud-panel" role="tabpanel" aria-label="点云诊断" hidden>
-              <summary class="sr-only">原始 RGBD 点云与碰撞场景</summary>
-              <p class="pointcloud-note">选择原始 RGBD 点云或当前碰撞场景，点击“显示点云”叠加最近建图快照。可查看已发布的 CAD、TSDF/ESDF 和桌面几何。</p>
-              <p id="pointcloud-status" class="helper-text" role="status">等待观察节点完成点云建图。</p>
-              <div id="pointcloud-content"></div>
             </details>
           </div>
         </section>
         <section class="instruction-panel" aria-labelledby="task-heading">
           <div class="instruction-heading"><h2 id="task-heading">TASK <span>任务指令</span></h2><div class="run-strip"><span class="run-dot" id="run-dot"></span><strong id="run-status">等待场景</strong></div></div>
-          <label class="sr-only" for="instruction">任务指令</label>
-          <textarea id="instruction" rows="2" placeholder="场景：列出允许识别的物体。&#10;任务：描述操作。" maxlength="4000">场景：一张桌子、一个黑色 CAD 物体、两个蓝色盒子、一个粉色物体。
-任务：把桌面上的黑色 CAD 物体放到右侧盒子。</textarea>
+          <label class="instruction-label" for="scene-description">场景描述</label>
+          <textarea class="instruction-input" id="scene-description" rows="2" maxlength="4000" placeholder="列出场景中需要识别的物体">一张桌子、一个黑色 CAD 物体、两个蓝色盒子、一个粉色物体。</textarea>
+          <label class="instruction-label" for="instruction">任务描述</label>
+          <textarea class="instruction-input" id="instruction" rows="2" maxlength="4000" placeholder="描述要执行的操作">把桌面上的黑色 CAD 物体放到右侧盒子。</textarea>
           <div class="experiment-controls">
             <label class="experiment-name">实验名称<input id="experiment-name" type="text" maxlength="120" placeholder="可选，便于查找" /></label>
             <label>保存方式<select id="experiment-save-mode"><option value="auto" selected>自动保存</option><option value="ask">完成后决定</option><option value="none">不保存</option></select></label>
@@ -101,7 +95,6 @@
     <main class="sphere-workspace"><h2>规划碰撞球 · 实测关节，夹爪显示为张开</h2>
       <section class="sphere-toolbar" aria-label="查看器控制">
         <div class="sphere-summary"><strong id="spheres-sphere-count" data-id="sphere-count">正在读取碰撞球…</strong><span id="spheres-sphere-status" data-id="sphere-status" role="status" aria-live="polite">连接中</span></div>
-        <div class="sphere-actions"><button id="spheres-toggle-follow" data-id="toggle-follow" class="button secondary" type="button" aria-pressed="false">暂停跟随</button><button id="spheres-refresh-spheres" data-id="refresh-spheres" class="button secondary" type="button">刷新快照</button></div>
         <div class="sphere-display-options">
           <label>抓取接触策略预览 <select id="spheres-contact-arm" data-id="contact-arm"><option value="A">A 臂</option><option value="B">B 臂</option></select></label>
           <span id="spheres-contact-count" data-id="contact-count"></span>
@@ -125,7 +118,6 @@
     <main class="sphere-workspace"><h2>双臂工作空间 · 实测机器人</h2>
       <section class="sphere-toolbar" aria-label="工作空间查看控制">
         <div class="sphere-summary"><strong id="workspaces-workspace-count" data-id="workspace-count">正在读取工作空间…</strong><span id="workspaces-workspace-status" data-id="workspace-status" role="status" aria-live="polite">连接中</span></div>
-        <div class="sphere-actions"><button id="workspaces-toggle-follow" data-id="toggle-follow" class="button secondary" type="button" aria-pressed="false">暂停跟随</button><button id="workspaces-refresh-workspaces" data-id="refresh-workspaces" class="button secondary" type="button">刷新视图</button></div>
         <div class="sphere-display-options">
           <label class="workspace-left"><input id="workspaces-show-A" data-id="show-A" type="checkbox" checked />左臂工作空间</label>
           <label class="workspace-right"><input id="workspaces-show-B" data-id="show-B" type="checkbox" checked />右臂工作空间</label>
@@ -143,7 +135,7 @@
     </main>
 
   </section>
-<section id="panel-scene" class="workbench-panel scene-page" aria-label="scene" hidden>
+<section id="panel-scene" class="workbench-panel scene-page" aria-label="仿真场景" hidden>
 
   <main><h2>仿真场景</h2><p id="scene-revision" data-id="revision">等待连接</p>
     <p id="scene-connection-mode" data-id="connection-mode">正在确认 Base 连接的设备类型…</p>
@@ -176,11 +168,11 @@
         <label class="search-label" for="replay-experiment-search">搜索名称或指令</label>
         <input id="replay-experiment-search" data-id="experiment-search" type="search" placeholder="筛选实验…" />
         <p id="replay-experiment-count" data-id="experiment-count" class="muted" aria-live="polite">正在读取实验…</p>
-        <div class="experiment-selection">
+        <details class="archive-batch"><summary>批量管理</summary><div class="experiment-selection">
           <label class="select-experiments"><input id="replay-select-all-experiments" data-id="select-all-experiments" type="checkbox" />全选筛选结果</label>
           <p id="replay-selected-count" data-id="selected-count" class="muted" aria-live="polite">已选 0 条</p>
           <div class="actions"><button id="replay-delete-selected" data-id="delete-selected" class="button danger" disabled>删除所选</button><button id="replay-clear-selection" data-id="clear-selection" class="button" disabled>取消选择</button></div>
-        </div>
+        </div></details>
         <div id="replay-experiment-list" data-id="experiment-list" class="experiment-list"></div>
         <details class="storage-details"><summary>存储位置</summary><p id="replay-experiment-root" data-id="experiment-root" class="muted"></p></details>
       </aside>
@@ -189,7 +181,7 @@
         <div id="replay-experiment-content" data-id="experiment-content" hidden>
           <section class="experiment-summary panel">
             <div class="section-heading"><h2 id="replay-experiment-title" data-id="experiment-title">实验</h2><span id="replay-retention-badge" data-id="retention-badge" class="badge"></span></div>
-            <p id="replay-experiment-instruction" data-id="experiment-instruction"></p>
+            <details class="instruction-source"><summary>完整任务指令</summary><p id="replay-experiment-instruction" data-id="experiment-instruction"></p></details>
             <p id="replay-experiment-meta" data-id="experiment-meta" class="muted"></p>
             <div id="replay-replay-metrics" data-id="replay-metrics" class="replay-metrics"></div>
             <div id="replay-experiment-errors" data-id="experiment-errors" class="inline-error" hidden></div>
@@ -202,7 +194,7 @@
             <div class="tabs" role="tablist" aria-label="回放视图">
               <button id="replay-tab-graph" data-id="tab-graph" role="tab" aria-controls="replay-view-graph" aria-selected="true" data-view="graph">graph</button>
               <button id="replay-tab-video" data-id="tab-video" role="tab" aria-controls="replay-view-video" aria-selected="false" data-view="video" tabindex="-1">视频</button>
-              <button id="replay-tab-observations" data-id="tab-observations" role="tab" aria-controls="replay-view-observations" aria-selected="false" data-view="observations" tabindex="-1">decisions</button>
+              <button id="replay-tab-observations" data-id="tab-observations" role="tab" aria-controls="replay-view-observations" aria-selected="false" data-view="observations" tabindex="-1">视觉证据</button>
               <button id="replay-tab-visual" data-id="tab-visual" role="tab" aria-controls="replay-view-visual" aria-selected="false" data-view="visual" tabindex="-1">数据库</button>
               <button id="replay-tab-collision" data-id="tab-collision" role="tab" aria-controls="replay-view-collision" aria-selected="false" data-view="collision" tabindex="-1">碰撞场景</button>
               <button id="replay-tab-data" data-id="tab-data" role="tab" aria-controls="replay-view-data" aria-selected="false" data-view="data" tabindex="-1">原始数据</button>
@@ -218,17 +210,20 @@
                 <figure class="video-card" hidden><figcaption><strong>头部相机</strong><span id="replay-head-time" data-id="head-time" class="video-time">00:00:00.000</span></figcaption><div class="video-frame"><video id="replay-head-video" data-id="head-video" preload="auto" muted playsinline aria-label="头部相机录制视频"></video><p id="replay-head-video-message" data-id="head-video-message" class="video-message">尚未载入视频</p></div><p id="replay-head-video-status" data-id="head-video-status" class="muted"></p></figure>
                 <figure class="video-card" hidden><figcaption><strong>左腕相机</strong><span id="replay-left_wrist-time" data-id="left_wrist-time" class="video-time">00:00:00.000</span></figcaption><div class="video-frame"><video id="replay-left_wrist-video" data-id="left_wrist-video" preload="auto" muted playsinline aria-label="左腕相机录制视频"></video><p id="replay-left_wrist-video-message" data-id="left_wrist-video-message" class="video-message">尚未载入视频</p></div><p id="replay-left_wrist-video-status" data-id="left_wrist-video-status" class="muted"></p></figure>
                 <figure class="video-card" hidden><figcaption><strong>右腕相机</strong><span id="replay-right_wrist-time" data-id="right_wrist-time" class="video-time">00:00:00.000</span></figcaption><div class="video-frame"><video id="replay-right_wrist-video" data-id="right_wrist-video" preload="auto" muted playsinline aria-label="右腕相机录制视频"></video><p id="replay-right_wrist-video-message" data-id="right_wrist-video-message" class="video-message">尚未载入视频</p></div><p id="replay-right_wrist-video-status" data-id="right_wrist-video-status" class="muted"></p></figure>
-                <figure class="video-card"><figcaption><strong>主场景</strong><span id="replay-scene-time" data-id="scene-time" class="video-time">00:00:00.000</span></figcaption><div class="video-frame"><video id="replay-scene-video" data-id="scene-video" preload="auto" muted playsinline aria-label="主场景录制视频"></video><p id="replay-scene-video-message" data-id="scene-video-message" class="video-message">尚未载入视频</p></div><p id="replay-scene-video-status" data-id="scene-video-status" class="muted"></p></figure>
+                <figure class="video-card"><figcaption><strong data-id="scene-video-title">主场景</strong><span id="replay-scene-time" data-id="scene-time" class="video-time">00:00:00.000</span></figcaption><div class="video-frame"><video id="replay-scene-video" data-id="scene-video" preload="auto" muted playsinline aria-label="主场景录制视频"></video><p id="replay-scene-video-message" data-id="scene-video-message" class="video-message">尚未载入视频</p></div><p id="replay-scene-video-status" data-id="scene-video-status" class="muted"></p></figure>
                 <figure class="video-card cameras-card"><figcaption><strong>三相机 · 左腕 / 头部 / 右腕</strong><span id="replay-cameras-time" data-id="cameras-time" class="video-time">00:00:00.000</span></figcaption><div class="video-frame"><video id="replay-cameras-video" data-id="cameras-video" preload="auto" muted playsinline aria-label="三相机水平拼接录制视频"></video><p id="replay-cameras-video-message" data-id="cameras-video-message" class="video-message">尚未载入视频</p></div><p id="replay-cameras-video-status" data-id="cameras-video-status" class="muted"></p></figure>
               </div>
-              <p class="view-note muted">各视角共用任务时间轴。录制时间范围、缺帧与编码信息可在「原始数据」中的 video-metadata.json 查看。</p>
+              <div data-id="video-boxes"></div>
+              <p class="view-note muted">视频按任务时间轴播放。录制时间范围、缺帧与编码信息可在「原始数据」中的 video-metadata.json 查看。</p>
             </section>
             <section id="replay-view-observations" data-id="view-observations" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-observations" hidden>
-              <div class="section-heading"><h2>Decisions</h2><span id="replay-observation-count" data-id="observation-count" class="badge">0 次请求</span></div>
+              <div class="section-heading"><h2>视觉证据</h2><span id="replay-observation-count" data-id="observation-count" class="badge">0 次请求</span></div>
               <label class="search-label" for="replay-observation-select">选择观测时刻</label>
-              <div class="observation-controls"><select id="replay-observation-select" data-id="observation-select" disabled aria-label="选择 Decisions 使用的观测"></select><button id="replay-observation-seek" data-id="observation-seek" class="button" disabled>定位任务时间</button></div>
+              <div class="observation-controls"><select id="replay-observation-select" data-id="observation-select" disabled aria-label="选择模型使用的观测"></select><button id="replay-observation-seek" data-id="observation-seek" class="button" disabled>定位任务时间</button></div>
               <p id="replay-observation-meta" data-id="observation-meta" class="view-note muted" aria-live="polite"></p>
-              <label for="replay-observation-model-call">Decisions 请求</label><select id="replay-observation-model-call" data-id="observation-model-call"></select>
+              <div data-id="evidence-providers" class="observation-controls" role="group" aria-label="视觉证据来源"></div>
+              <div data-id="grounding-images"></div>
+              <label for="replay-observation-model-call">模型请求</label><select id="replay-observation-model-call" data-id="observation-model-call"></select>
               <div id="replay-observation-model-evidence" data-id="observation-model-evidence" class="node-evidence" aria-live="polite"></div>
             </section>
             <section id="replay-view-graph" data-id="view-graph" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-graph" hidden>
@@ -245,12 +240,9 @@
               </details>
             </section>
             <section id="replay-view-visual" data-id="view-visual" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-visual" hidden>
-              <div class="section-heading"><h2>时间记忆数据库</h2></div>
-              <p class="view-note muted">查看已提交的实例身份、观测、操作历史和输入／产物关系。</p>
-              <div id="replay-objects-origin" data-id="objects-origin" class="objects-origin"></div>
-              <label class="search-label" for="replay-objects-snapshot">查看记忆时刻</label><select id="replay-objects-snapshot" data-id="objects-snapshot"></select>
+              <div class="section-heading"><h2>物体数据库</h2><div id="replay-objects-origin" data-id="objects-origin" class="objects-origin"></div></div>
+              <label class="search-label" for="replay-objects-snapshot">记录来源与时刻</label><select id="replay-objects-snapshot" data-id="objects-snapshot"></select>
               <div id="replay-objects-board" data-id="objects-board"></div>
-              <details class="legacy-objects"><summary>任务结束时的原始记录</summary><section id="replay-replay-object-list" data-id="replay-object-list" class="object-list" hidden></section></details>
             </section>
             <section id="replay-view-collision" data-id="view-collision" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-collision" hidden>
               <h2>碰撞场景</h2>

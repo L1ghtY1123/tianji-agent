@@ -7,7 +7,6 @@ import numpy as np
 
 from ..algorithms import AlgorithmError
 from ..demo_sampling import (
-    MAX_SAMPLING_ROUNDS, grasp_candidate_count,
     empty_pool_filter,
     grasp_input_identity,
     round_evidence,
@@ -29,7 +28,7 @@ from .container_geometry import container_transport_region
 from .processing import ProcessingSkills
 from .return_pose import prepare_empty_hand_motion_scene
 
-DESTINATION_ID = "demo-destination"
+from ..named_positions import TABLE_POSITION as DESTINATION_ID
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -40,22 +39,28 @@ def configured_destination(observation, region, *, identifier=DESTINATION_ID, su
     from .placement_region import measured_table_region
 
     center = np.asarray(region["center_world_xy_m"], dtype=float)
-    polygon = np.asarray(region["region_polygon_world_xy_m"], dtype=float)
-    if (center.shape != (2,) or polygon.shape != (4, 2)
-            or not np.isfinite(center).all() or not np.isfinite(polygon).all()):
+    if center.shape != (2,) or not np.isfinite(center).all():
         raise ValueError("invalid_configured_destination")
+    from ..named_positions import TABLE_NAME, square_on_support
+
+    named = region.get('name') == TABLE_NAME
+    work_polygon = region.get('region_polygon_world_xy_m') if region.get('required_robot_configurations') else None
+    support_points = np.vstack((center, work_polygon)) if work_polygon is not None else center[None, :]
     supports = []
     for table_id in observation.get('demo_tables', {}).get('tables', {}):
         if support_id is not None and table_id != support_id:
             continue
         measured = measured_table_region(observation, table_id)['placement_reference']
         hull = ConvexHull(np.asarray(measured['region_polygon_world_xy_m']))
-        if np.all(np.vstack((center, polygon)) @ hull.equations[:, :2].T + hull.equations[:, 2] <= 1e-9):
+        if np.all(support_points @ hull.equations[:, :2].T + hull.equations[:, 2] <= 1e-9):
             supports.append((table_id, measured))
     if len(supports) != 1:
         raise ValueError('configured_region_requires_unique_measured_table:' + identifier)
     support_id, measured = supports[0]
-    floor = measured['floor_z_m']
+    from ..demo_geometry import table_height_at
+    floor = float(table_height_at(observation['demo_tables']['tables'][support_id], center))
+    named_config = square_on_support(region, measured['region_polygon_world_xy_m']) if named else {}
+    polygon = named_config.get('region_polygon_world_xy_m', measured['region_polygon_world_xy_m'] if work_polygon is None else work_polygon)
     precise = {}
     if region.get('precise_xy'):
         tolerance = region.get('xy_tolerance_m')
@@ -70,8 +75,8 @@ def configured_destination(observation, region, *, identifier=DESTINATION_ID, su
         "position": [*center.tolist(), floor], "visible_centroid_world": [*center.tolist(), floor],
         "roles": ["target_region"], "visual_membership": "excluded",
         "coverage": {"camera_ids": [], "configured_region": True},
-        "placement_reference": {**precise, **constraints, "floor_z_m": floor, "position_world_m": [*center.tolist(), floor],
-            "region_polygon_world_xy_m": polygon.tolist(), "region_id": "region:" + identifier,
+        "placement_reference": {**({"named_position": region} if named else {}), **precise, **constraints, "floor_z_m": floor, "position_world_m": [*center.tolist(), floor],
+            "fixed_xy": True, "region_polygon_world_xy_m": copy.deepcopy(polygon), "region_id": "region:" + identifier,
             "support_entity_id": support_id, "observation_id": observation["observation_id"],
             "support_measurement": copy.deepcopy(measured),
             "source": "configured_xy_measured_support"}}
@@ -91,7 +96,6 @@ class RobotOperations(ProcessingSkills, Runner):
         # Resource bounds must not encode the number of legs in a particular task.
         # The bounded graph controls when captures are requested.
         return {"normal": {"used": context.get("normal_capture_count", 0), "limit": 0},
-            "recovery": {"used": context.get("recovery_capture_count", 0), "limit": 0},
             "decision_limit": 0}
 
 
@@ -142,69 +146,40 @@ class RobotOperations(ProcessingSkills, Runner):
         """Each graph generation node requests one pool for the current transfer input."""
         binding = self.motion_plan_binding(context, observation=observation)
         placement = context['grasp_placement_request']
-        budget = context.get('grasp_sampling_budget')
-        if budget is None or budget['binding'] != binding or budget['placement'] != placement:
-            target = observed_object(observation, binding.target_id)
-            budget = {'binding': binding, 'placement': copy.deepcopy(placement), 'issued': 0,
-                      'limit': 1 if target.get('cad') is not None else MAX_SAMPLING_ROUNDS,
-                      'retry_allowed': False, 'rounds': []}
-            context['grasp_sampling_budget'] = budget
-            context.pop('sampling_evidence', None)
-        if budget['issued'] >= budget['limit']:
-            raise AlgorithmError('grasp_sampling_budget_exhausted', code='grasp_sampling_budget_exhausted')
-        if budget['issued'] and not budget['retry_allowed']:
-            raise AlgorithmError('grasp_pool_exhaustion_unconfirmed', code='grasp_pool_exhaustion_unconfirmed')
-        budget['issued'] += 1
-        budget['retry_allowed'] = False
-        try:
-            grasps = await self.call_algorithm(self.algorithms.generate_grasps,
-                observation, binding.target_id, arm=binding.arm, placement_request=placement,
-                planning_settings=context['planning_settings'], sampling_round=budget['issued'], report_progress=True)
-        except AlgorithmError as error:
-            # A completely filtered TSDF pool can fail during generation, before a planning node.
-            detail = error.details or {}
-            rejected = detail.get('rejected_candidates') or []
-            rejected_indices = {row['index'] for row in rejected if isinstance(row, dict)
-                                and type(row.get('index')) is int and row.get('reason')}
-            budget['retry_allowed'] = (error.code == 'no_tianji_contact_candidate'
-                and detail.get('prepared_count') == 0
-                and detail.get('input_count') == len(rejected_indices) == len(rejected) > 0)
-            if budget['retry_allowed']:
-                budget['rounds'].append({'sampling_round': budget['issued'], 'outcome': 'no_tianji_contact_candidate',
-                    'requested_candidate_count': grasp_candidate_count(budget['issued']),
-                    'generated_candidate_count': len(rejected), 'prepared_candidate_count': 0,
-                    'tested_count': 0, 'valid_count': 0, 'source_ik_success_count': 0,
-                    'rejected_candidates': copy.deepcopy(rejected)})
-            raise
+        context.pop('sampling_evidence', None)
+        grasps = await self.call_algorithm(self.algorithms.generate_grasps,
+            observation, binding.target_id, arm=binding.arm, placement_request=placement,
+            planning_settings=context['planning_settings'], sampling_round=1, report_progress=True)
         self.check_generation()
         binding.require_current(self.motion_plan_binding(context))
-        identity = grasp_input_identity(grasps)
-        if grasps['sampling_round'] != budget['issued'] or identity != budget.get('input', identity):
+        if grasps['sampling_round'] != 1:
             raise AlgorithmError('grasp_sampling_input_changed', code='planning_stale_evaluation')
-        budget['input'] = identity
+        context['grasp_sampling_input'] = {'binding': binding, 'placement': copy.deepcopy(placement),
+                                            'input': grasp_input_identity(grasps)}
         return grasps
 
     async def plan_grasp_candidates(self, snapshot, target, arm, context):
         """Evaluate only the pool supplied by the graph's generate_grasps node."""
-        budget = context['grasp_sampling_budget']
+        sampling_input = context['grasp_sampling_input']
         grasps = context['grasps']
         scene = self.spatial_memory.scene
         settings = context['planning_settings']
         destination = self.state['destination_id']
-        sampling_round = budget['issued']
+        sampling_round = 1
+
         def check_current():
             self.check_generation()
-            budget['binding'].require_current(self.motion_plan_binding(context))
-            if budget['placement'] != context.get('grasp_placement_request'):
+            sampling_input['binding'].require_current(self.motion_plan_binding(context))
+            if sampling_input['placement'] != context.get('grasp_placement_request'):
                 raise AlgorithmError('grasp_sampling_input_changed', code='planning_stale_evaluation')
 
         check_current()
-        if (budget['retry_allowed'] or grasps.get('sampling_round') != sampling_round
-                or budget['input'] != grasp_input_identity(grasps)):
+        if (grasps.get('sampling_round') != sampling_round
+                or sampling_input['input'] != grasp_input_identity(grasps)):
             raise AlgorithmError('grasp_pool_changed_or_already_spent', code='planning_stale_evaluation')
         if grasps['candidates']:
             evaluations = await self.call_algorithm(self.algorithms.evaluate_arms, snapshot, target, grasps, scene,
-                requested_arm=arm, placement_request=budget['placement'], planning_settings=settings,
+                requested_arm=arm, placement_request=sampling_input['placement'], planning_settings=settings,
                 **({'destination_id': destination} if destination else {}), report_progress=True)
             check_current()
             evaluation = evaluations.get(arm, {})
@@ -214,12 +189,11 @@ class RobotOperations(ProcessingSkills, Runner):
         else:
             evaluation = {'valid_candidates': [], 'tested_count': 0}
         record = round_evidence(grasps, evaluation, sampling_round)
-        rounds = [*budget['rounds'], record]
-        evidence = {'rounds': rounds, 'maximum_sampling_rounds': budget['limit'], 'arm': arm,
+        evidence = {'rounds': [record], 'maximum_sampling_rounds': 1, 'arm': arm,
                     'target_id': target, 'scene_token': scene['scene_token'],
-                    'total_requested_candidate_count': sum(r['requested_candidate_count'] for r in rounds),
-                    'total_tested_count': sum(r['tested_count'] for r in rounds),
-                    'trajectory_attempt_count': sum(bool(r['valid_count']) for r in rounds)}
+                    'total_requested_candidate_count': record['requested_candidate_count'],
+                    'total_tested_count': record['tested_count'],
+                    'trajectory_attempt_count': int(bool(record['valid_count']))}
         context['sampling_evidence'] = evidence
         failure = None
         if not grasps['candidates']:
@@ -253,11 +227,9 @@ class RobotOperations(ProcessingSkills, Runner):
             else:
                 code = 'grasp_candidate_preconditions_rejected' if record['source_ik_success_count'] else 'no_collision_free_source_ik'
                 record['outcome'] = 'no_eligible_source_ik'
-        budget.update(retry_allowed=True, rounds=rounds)
         self.state['facts']['grasps_ready'] = False
         details = {**failure.details, 'sampling_evidence': evidence} if failure is not None else evidence
         raise AlgorithmError('no valid grasp in the current bounded candidate pool', code=code, details=details) from failure
-
 
     async def capture_scene_observation(self, context, arguments):
         capture = context.get('unpacked_grasp_capture')
@@ -268,21 +240,6 @@ class RobotOperations(ProcessingSkills, Runner):
         return await self.capture_observation(context, capture=capture)
 
     async def execute(self, skill, context, arguments=None):
-        from .failure_return import (
-            build_failure_scene,
-            observe_after_failure,
-            prepare_failure_return,
-            return_after_failure,
-        )
-        terminal = {'prepare_failure_return': prepare_failure_return,
-                    'observe_after_failure': observe_after_failure,
-                    'build_failure_scene': build_failure_scene,
-                    'return_after_failure': return_after_failure}
-        if skill in terminal:
-            return await terminal[skill](self, context)
-        if skill == 'recover_failed_grasp':
-            from .grasp_recovery import recover_failed_grasp
-            return await recover_failed_grasp(self, context)
         if skill == 'prepare_unpack':
             return await self._prepare_unpack(context)
         if skill == 'vla_unpack':
@@ -294,25 +251,12 @@ class RobotOperations(ProcessingSkills, Runner):
                 from .return_pose import return_to_initial_pose
                 return await return_to_initial_pose(self, context)
             prepare_empty_hand_motion_scene(context, collision=self.spatial_memory.collision_snapshot())
-            from ..observation_motion import observation_viewpoint_poses
-
-            viewpoint = (arguments or {}).get('viewpoint', 'configured')
-            if viewpoint == 'configured':
-                return {**await self.move_to_observe(context), 'viewpoint': viewpoint}
-            goals = observation_viewpoint_poses(context['planning_settings'], viewpoint)
-            if viewpoint != 'configured':
-                feedback = self.simulation.robot_snapshot()['arms']
-                if all(np.max(np.abs(np.asarray(feedback[arm]['joints_rad']) - goals[arm]))
-                       <= np.deg2rad(.05) for arm in ('A', 'B')):
-                    raise ValueError('observation_viewpoint_unchanged')
-            result = await self.move_to_observe(context, joint_goals=goals)
-            return {**result, 'viewpoint': viewpoint, 'requested_joints_rad': goals}
+            return {**await self.move_to_observe(context), 'viewpoint': 'configured'}
         if skill == "observe_scene":
             capture = await self.capture_scene_observation(context, arguments or {})
-            if (arguments or {}).get('full_collision_survey'):
-                capture = {**capture, 'full_collision_survey': True}
             resources = await self.call_algorithm(self.algorithms.prepare_observation_memory)
-            result = await self.observe(context, checkpoint="initial", capture=capture)
+            result = await self.observe(context, checkpoint="initial", capture=capture,
+                                        purpose=(arguments or {}).get('analysis_scope'))
             result['observation_gpu_memory'] = resources
             context["observation_pose_capture_id"] = result["observation_id"]
             context["observation_pose_reference"] = {
@@ -363,23 +307,14 @@ class RobotOperations(ProcessingSkills, Runner):
                 if receipt.get('destination_id') != self.state['destination_id']:
                     raise ValueError('container_entry_receipt_binding_changed')
                 return copy.deepcopy(completed)
-            previous = context.get('release_verification_attempt')
-            if previous and previous['target_id'] == target:
-                carried = copy.deepcopy(previous['carried'])
-                result = copy.deepcopy(previous['physical_release'])
-            else:
-                carried = copy.deepcopy(release_execution_context(self.state, context, self.run_id).get('holding'))
-                result = await self.verify_place(context)
-                if not result["success"]:
-                    result['verification_steps'] = {'holding_presence': 'not_checked', 'destination': 'not_checked'}
-                    return result
-                result["verified_perf_counter_ns"] = time.perf_counter_ns()
-                self.task_progress.record_release(target, feedback_id=result["feedback_id"])
-                context['release_verification_attempt'] = {
-                    'target_id': target, 'carried': copy.deepcopy(carried),
-                    'physical_release': copy.deepcopy(result)}
-            # Rechecks retain the original physical release. A view change
-            # cannot create a new release or erase the held/attachment proof.
+            carried = copy.deepcopy(release_execution_context(self.state, context, self.run_id).get('holding'))
+            result = await self.verify_place(context)
+            if not result["success"]:
+                result['verification_steps'] = {'holding_presence': 'not_checked', 'destination': 'not_checked'}
+                return result
+            result["verified_perf_counter_ns"] = time.perf_counter_ns()
+            self.task_progress.record_release(target, feedback_id=result["feedback_id"])
+            context['release_verification_attempt'] = {'target_id': target, 'physical_release': copy.deepcopy(result)}
             context['holding'] = carried
             binding = build_release_binding(self.state, context,
                 self.task_progress.release_snapshot(target, self.state['destination_id']),
@@ -390,10 +325,6 @@ class RobotOperations(ProcessingSkills, Runner):
             context['post_place_capture'] = capture
             after = await self.call_algorithm(self.algorithms.verify_release, capture, binding,
                 context["identity_reference"], self.state["instruction"])
-            if after.get('observation_assessment', {}).get('needs_observation'):
-                self.emit('visual_transfer_result', '释放后的夹爪状态需要补充观测', after)
-                context['use_retained_scene_for_return'] = True
-                after['observation_assessment']['retry_owner'] = 'policy_graph'
             self.check_generation()
             current = build_release_binding(self.state, {**context, "holding": carried},
                 self.task_progress.release_snapshot(target, self.state['destination_id']),
@@ -435,7 +366,7 @@ class RobotOperations(ProcessingSkills, Runner):
                 "observation_id": capture["observation_id"],
                 "visual_observation_id": evidence["observation_id"], "binding_id": binding["binding_id"]}
             self.sync_result_evidence(context, "post_place")
-            self.emit("visual_transfer_result", "放置结果核验", after)
+            self.emit("visual_transfer_result", "实测释放到位与空爪反馈", after)
             zone = binding.get('placement_zone', {})
             if (zone.get('intent', {}).get('release_mode') == 'container_release'
                     and zone.get('semantic_scope') == 'entire_region'

@@ -1,11 +1,11 @@
-"""Preserve raw cuRobo derivatives and prepare candidate execution trajectories."""
+"""Preserve raw cuRoboV2-Fast derivatives and prepare candidate execution trajectories."""
 
 from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 
-from tianji_curobo.contracts import NativeTrajectory
-from tianji_curobo.trajectory_interpolation import quintic_hermite_points
+from luna_mujoco.integrations.curobov2fast.contracts import NativeTrajectory
+from luna_mujoco.integrations.curobov2fast.trajectory_interpolation import quintic_hermite_points
 
 
 @dataclass(frozen=True, kw_only=True)

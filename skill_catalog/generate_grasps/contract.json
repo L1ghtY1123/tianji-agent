@@ -1,6 +1,6 @@
 {
   "id": "generate_grasps",
-  "description": "For CAD, use the execution-arm offline library and current FoundationPose, with 0 mm extra insertion by default. For an unknown object, send its current TSDF surface to GraspGen for 100 candidates per round. Convert the model contact frame to the actual Tianji gripper_front_A/B. The model base-to-contact offset is 195 mm and the robot mount-to-front offset is 185 mm. Retain tool +Z across the continuous forward-to-down pitch sector with at most 45 degrees lateral deviation, apply the configured local +Z insertion (default 10 mm, range 0–20 mm), select the equivalent jaw rotation, and verify the RAG pad support and opening. Over an observed bin floor, prefer top-entry candidates, then forward candidates. Within each approach group, try the narrower projected openings first. Numerical endpoint, collision and sampled FK checks cover the three-phase trajectory and the 150 mm world +Z lift. Remain bound to the arm, target, capture and scene. The graph may request a second round after confirmed exhaustion.",
+  "description": "For CAD, use the execution-arm offline library and current FoundationPose, with 0 mm extra insertion by default. For an unknown object, send its current associated depth points to GraspGen for one pool of 100 candidates. Convert the model contact frame to the actual Tianji gripper_front_A/B. The model base-to-contact offset is 195 mm and the robot mount-to-front offset is 185 mm. Apply the configured local +Z insertion (default 10 mm, range 0–20 mm) and check the measured target against the physical Tianji jaw opening. Preserve GraspGen score order for every source, including containers. Numerical endpoint, collision and sampled FK checks cover the three-phase trajectory and the 150 mm world +Z lift. Remain bound to the arm, target, capture and scene.",
   "requires": {
     "target_selected": true,
     "arm_selected": true,
@@ -20,7 +20,7 @@
     "placement_request",
     "planning_settings"
   ],
-  "capability": "For CAD use the execution-arm offline library with current FoundationPose and default extra insertion 0 mm; TSDF GraspGen poses use the actual arm front TCP with the configured local +Z insertion, applied once before IK",
+  "capability": "For CAD use the execution-arm offline library with current FoundationPose and default extra insertion 0 mm; RGBD GraspGen poses use the actual arm front TCP with the configured local +Z insertion, applied once before IK",
   "outputs": [
     "grasps_ready",
     "execution_or_evidence_record"
@@ -38,6 +38,6 @@
     "plan_ready": false,
     "place_plan_ready": false
   },
-  "retry_safe": true,
+  "repeatable": true,
   "captures_observation": false
 }

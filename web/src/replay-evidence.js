@@ -2,10 +2,11 @@ import { modelCallInfo, modelResult } from './replay-story.js';
 import { renderPolicyGraph } from './replay-policy.js';
 import { renderTaskBindings } from './task-ledger.js';
 
-const STAGE_NAMES = { raw_graspgen: '① GraspGen 全部生成位姿', before_ik: '② 方向与执行臂预筛选', after_ik: '③ Batched IK 筛选', after_plan_grasp_batch: '④ plan_grasp_batch 筛选' };
+const STAGE_NAMES = { raw_graspgen: '① GraspGen 全部生成位姿', before_ik: '② 执行臂与 Tianji 夹爪预处理', after_ik: '③ Batched IK 筛选', after_plan_grasp_batch: '④ plan_grasp_batch 筛选' };
 const STATUS_NAMES = { passed: '通过', failed: '未通过', unknown: '未记录判定' };
 
 function imageSource(role) {
+  if (role === 'responses_rgb' || role === 'current_camera_boxes_rgb') return '框选请求发送的当帧原始 RGB。';
   if (role === 'catalog_reference') return '实际发送的 CAD 目录预览图，模型编号见图片元数据。';
   if (role?.endsWith('_mask')) return '实际发送的独立主体掩码，标签与对应 RGB 一致。';
   if (role?.endsWith('_depth')) return '实际发送的深度证据，标定与采集时间见原请求。';
@@ -59,7 +60,7 @@ export function extractReplayEvidence(value) {
                 text.frame_role = 'STATIC_REFERENCE';
               }
               if (!text.image_role && text.camera_id && item.endpoint === '/v1/responses') {
-                text.image_role = 'current_rgb';
+                text.image_role = 'responses_rgb';
                 text.frame_role = 'CURRENT';
               }
               if (text.image_role) {
@@ -71,7 +72,7 @@ export function extractReplayEvidence(value) {
                 frame = text.frame_role === 'CURRENT' || text.image_role.startsWith('current_') ? 'current'
                   : ['BEFORE', 'SAME_CAPTURE', 'DATED_REFERENCE'].includes(text.frame_role) || text.image_role.startsWith('initial_') || text.image_role.startsWith('reference_') || text.image_role.startsWith('historical_') || text.image_role === 'verified_product_reference' ? 'reference' : 'other';
                 const roles = { catalog_reference: `CAD 参考 ${text.reference ?? ''}`,
-                  current_rgb: '当前 RGB', current_mask: '当前独立掩码', current_depth: '当前深度',
+                  responses_rgb: '本次框选原图', current_rgb: '当前 RGB', current_mask: '当前独立掩码', current_depth: '当前深度',
                   reference_rgb: text.frame_role === 'SAME_CAPTURE' ? '同次采集参考 RGB' : '带日期参考 RGB',
                   reference_mask: '参考掩码', reference_depth: '参考深度',
                   historical_rgb: '历史原始 RGB', historical_mask: '历史独立掩码', historical_depth: '历史深度',
@@ -86,8 +87,9 @@ export function extractReplayEvidence(value) {
                 const camera = /camera\s+(\d)/i.exec(part.text)?.[1];
                 cameraId = camera ?? null;
                 annotationItems = [];
-                frame = /CURRENT/i.test(part.text) ? 'current' : /INITIAL|BEFORE/i.test(part.text) ? 'reference' : 'other';
-                imageRole = /cyan (region|polygon)/i.test(part.text) ? 'region_annotations' : frame === 'current' ? 'current_rgb' : 'reference_rgb';
+                const boxInput = item.purpose === 'current_camera_boxes';
+                frame = boxInput || /CURRENT/i.test(part.text) ? 'current' : /INITIAL|BEFORE/i.test(part.text) ? 'reference' : 'other';
+                imageRole = boxInput ? 'current_camera_boxes_rgb' : /cyan (region|polygon)/i.test(part.text) ? 'region_annotations' : frame === 'current' ? 'current_rgb' : 'reference_rgb';
                 sourceObservationId = null;
                 const when = frame === 'current' ? '当前' : /INITIAL/i.test(part.text) ? '初始参考' : frame === 'reference' ? '动作前' : '观测';
                 label = `相机 ${camera} · ${when} · ${/cyan (region|polygon)/i.test(part.text) ? '区域标注' : '原始 RGB'}`;
@@ -105,7 +107,7 @@ export function extractReplayEvidence(value) {
             result.images.push({ ...part.image_url, label: message.questionName ? `${message.questionName} · ${label}` : label,
               frame, imageRole, source: imageSource(imageRole),
               cameraId, annotationItems, questionName: message.questionName ?? null,
-              endpoint: item.endpoint, observationId: item.observation_id,
+              endpoint: item.endpoint, requestHash: item.request_hash, observationId: item.observation_id,
               sourceObservationId: sourceObservationId ?? (frame === 'current' ? item.observation_id : null) });
           }
         }
@@ -166,7 +168,8 @@ export function candidateRows(replay) {
       index: candidate.index, score: candidate.score, matrix: candidate.T_world_tcp,
       beforeInsertion: candidate.T_world_tcp_before_insertion,
       status: 'unknown',
-      reason: '已完成 TCP 与夹爪对称处理；可行性由后续 IK 和碰撞检查判定',
+      reason: Number.isFinite(candidate.rag_contact?.maximum_opening_m)
+        ? `Tianji 张开内宽 ${(candidate.rag_contact.maximum_opening_m * 1000).toFixed(2)} mm` : 'TCP 与夹爪预处理完成',
     }));
   }
   const items = new Map((replay.response?.items ?? []).map(item => [item.candidate_index, item]));
@@ -184,8 +187,15 @@ export function candidateCloudSources(replay) {
   const available = reference => Array.isArray(reference) || reference?.type === 'ndarray';
   const composition = {
     height_completed: ['测量 + 先验补全', '真实提交数组包含测量点和按高度先验构造的点，不是全部实测。'],
+    associated_mask_rgbd: ['实测点', '该实例当帧掩码内的实测深度点。T_world_cloud 将请求点还原到世界系。'],
     measured: ['实测点', '真实提交数组使用测量点；按归档的 T_world_cloud 还原世界坐标。'],
   }[replay.graspgen_input_source] ?? ['构成未归档', '使用归档的真实请求数组；输入构成未归档，无法断言全部为实测。'];
+  const contributions = replay.measurement_camera_selection?.contributed_points_by_camera;
+  if (contributions && replay.graspgen_input_source === 'associated_mask_rgbd') {
+    const names = {'1': '右腕', '2': '左腕', '3': '头部'};
+    composition[1] += ' 去重后' + Object.entries(contributions)
+      .map(([camera, count]) => `${names[camera] ?? camera} ${count} 点`).join('，') + '。';
+  }
   if (replay.T_world_cloud) {
     for (const [id, title, key] of [
       ['graspgen-object', 'GraspGen 实际物体输入', 'object_points_camera_m'],
@@ -309,9 +319,41 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
     const evidence = extractReplayEvidence([...values, ...loaded]);
     status.textContent = [evidence.images.length && `${evidence.images.length} 张实际模型输入`, evidence.segmentation.length && `${evidence.segmentation.length} 次 SAM3 查询`, evidence.candidates.length && `${evidence.candidates.length} 份候选结果`].filter(Boolean).join(' · ') || '此节点没有归档图片、分割或候选数据。';
     if (failures.length) container.append(element('p', `部分证据读取失败：${failures.join('；')}`, 'inline-warning'));
+    function appendModelInputs(model, provider, callImages) {
+      const images = element('details', '', 'evidence-section');
+      images.append(element('summary', `本次 ${provider} 的实际输入 · ${callImages.length} 张`));
+      const grid = element('div', '', 'evidence-images');
+      const filter = element('select');
+      filter.setAttribute('aria-label', '模型输入图片时刻');
+      const frames = new Set(callImages.map(image => image.frame));
+      for (const [value, title] of [['all', '全部实际输入（按发送顺序）'], ['current', '当前画面'], ['reference', '初始 / 动作前参考'], ['other', '其他观测输入']]) {
+        if (value !== 'all' && !frames.has(value)) continue;
+        const option = element('option', title); option.value = value; filter.append(option);
+      }
+      filter.value = 'all';
+      const figures = [];
+      for (const [index, image] of callImages.entries()) {
+        const figure = element('figure');
+        const link = element('a');
+        link.href = fileUrl(runId, image.path); link.dataset.previewImage = '';
+        const img = element('img'); img.src = link.href; img.alt = `${image.label} · 输入 ${index + 1}`; img.loading = 'lazy';
+        link.append(img);
+        const metadata = element('details');
+        metadata.append(element('summary', '图片来源与校验值'), element('p', `SHA-256 ${image.sha256 ?? '未归档'} · 请求绑定观测 ${image.observationId ?? '未归档'} · 图片源采集 ${image.sourceObservationId ?? '未独立记录，请核对参考类型与原请求'}`, 'evidence-hash'));
+        metadata.append(element('p', image.source, 'muted'));
+        figure.append(element('figcaption', `${index + 1}. ${image.label}`), link, metadata);
+        figure.hidden = filter.value !== 'all' && image.frame !== filter.value;
+        figures.push({ figure, frame: image.frame });
+        grid.append(figure);
+      }
+      filter.addEventListener('change', () => { for (const item of figures) item.figure.hidden = filter.value !== 'all' && item.frame !== filter.value; });
+      images.append(filter, grid);
+      model.append(images);
+    }
     for (const archive of evidence.models) {
       const info = modelCallInfo(archive);
       const result = modelResult(archive);
+      const callImages = extractReplayEvidence(archive).images;
       const model = section(`${info.type} · ${info.purpose}`, true);
       if (info.type === 'Decisions') {
         const state = element('details');
@@ -337,6 +379,41 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
         model.append(state, questions);
       }
       if (info.failed) model.append(element('p', `调用失败：${archive.error ?? `HTTP ${archive.http_status}`}`, 'inline-error'));
+      if (result.missingSubjects.length) {
+        model.append(element('p', `首帧三台相机均未见任务所需物体：${result.missingSubjects.join('、')}。任务已停止。`));
+      }
+      if (result.cameraBoxes !== null) {
+        const grid = element('div', '', 'evidence-images camera-box-grid');
+        model.append(element('p', [`模型返回 ${result.cameraBoxes.length} 个候选框`, Number.isFinite(info.elapsed) && `用时 ${info.elapsed} 秒`].filter(Boolean).join('，')), grid);
+        for (const [camera, name] of [['3', '头部相机'], ['2', '左腕相机'], ['1', '右腕相机']]) {
+          const boxes = result.cameraBoxes.filter(box => box.camera === camera);
+          const input = callImages.find(image => image.frame === 'current' && image.cameraId === camera);
+          const figure = element('figure');
+          figure.append(element('figcaption', `${name} · ${boxes.length} 个框`));
+          if (input) {
+            const view = element('div', '', 'camera-box-view');
+            const image = element('img');
+            image.alt = `${name} · Responses 返回框`;
+            image.src = fileUrl(runId, input.path);
+            view.append(image);
+            for (const {category, bbox: [x, y, right, bottom]} of boxes) {
+              const box = element('span', '', 'returned-camera-box');
+              Object.assign(box.style, {left: `${100*x}%`, top: `${100*y}%`,
+                width: `${100*(right-x)}%`, height: `${100*(bottom-y)}%`});
+              box.append(element('small', category));
+              view.append(box);
+            }
+            figure.append(view);
+          } else figure.append(element('p', '此相机的请求原图未归档。', 'muted'));
+          if (boxes.length) {
+            const coordinates = element('details');
+            coordinates.append(element('summary', '返回框坐标 xyxy'));
+            for (const box of boxes) coordinates.append(element('p', `${box.category} · [${(box.rawBox ?? box.bbox).join(', ')}] · ${box.rawBox ? '0–1000' : '0–1'}`));
+            figure.append(coordinates);
+          }
+          grid.append(figure);
+        }
+      }
       if (result.objects) {
         const objects = result.objects;
         if (objects.task_bindings) renderTaskBindings(model, objects.task_bindings);
@@ -350,8 +427,9 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
         program.append(element('summary', '查看 Responses 编排（包含尚未执行的步骤）'));
         const tree = element('div', '', 'policy-tree');
         const graph = objects.policy_graph ?? objects.graph;
-        if (graph) renderPolicyGraph(tree, graph);
-        else tree.append(element('p', '未归档 policy_graph；以下为原始模型输出，不重建历史编排。', 'muted'));
+        if (Array.isArray(graph?.subgraphs) && [graph, ...graph.subgraphs].every(scope =>
+            Array.isArray(scope?.nodes) && Array.isArray(scope.edges))) renderPolicyGraph(tree, graph);
+        else tree.append(element('p', '归档保存的编排 JSON 见下方。', 'muted'));
         program.append(tree, element('pre', JSON.stringify(graph ?? objects, null, 2), 'candidate-detail'));
         model.append(entities, program);
       }
@@ -400,35 +478,9 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
           answers.append(row);
         }
         model.append(answers);
-      } else if (!result.objects) model.append(element('p', '完整结构化回答未归档；请检查原始 JSON。', 'muted'));
+      } else if (result.cameraBoxes === null && !result.objects && !result.missingSubjects.length) model.append(element('p', '完整结构化回答未归档；请检查原始 JSON。', 'muted'));
+      if (callImages.length) appendModelInputs(model, info.type, callImages);
     }
-    const images = evidence.images.length ? section(`实际输入图片 · ${evidence.images.length} 张`, true) : element('div');
-    const grid = element('div', '', 'evidence-images');
-    const filter = element('select');
-    filter.setAttribute('aria-label', '模型输入图片时刻');
-    const frames = new Set(evidence.images.map(image => image.frame));
-    for (const [value, title] of [['all', '全部实际输入（按发送顺序）'], ['current', '当前画面'], ['reference', '初始 / 动作前参考'], ['other', '其他观测输入']]) {
-      if (value !== 'all' && !frames.has(value)) continue;
-      const option = element('option', title); option.value = value; filter.append(option);
-    }
-    filter.value = 'all';
-    const figures = [];
-    for (const [index, image] of evidence.images.entries()) {
-      const figure = element('figure');
-      const link = element('a');
-      link.href = fileUrl(runId, image.path); link.dataset.previewImage = '';
-      const img = element('img'); img.src = link.href; img.alt = `${image.label} · 输入 ${index + 1}`; img.loading = 'lazy';
-      link.append(img);
-      const metadata = element('details');
-      metadata.append(element('summary', '图片来源与校验值'), element('p', `SHA-256 ${image.sha256 ?? '未归档'} · 请求绑定观测 ${image.observationId ?? '未归档'} · 图片源采集 ${image.sourceObservationId ?? '未独立记录，请核对参考类型与原请求'}`, 'evidence-hash'));
-      metadata.append(element('p', image.source, 'muted'));
-      figure.append(element('figcaption', `${index + 1}. ${image.label}`), link, metadata);
-      figure.hidden = filter.value !== 'all' && image.frame !== filter.value;
-      figures.push({ figure, frame: image.frame });
-      grid.append(figure);
-    }
-    filter.addEventListener('change', () => { for (const item of figures) item.figure.hidden = filter.value !== 'all' && item.frame !== filter.value; });
-    images.append(element('p', '图片直接读取该次请求归档，按发送顺序显示。图中已有的框、轮廓和编号随图发送给模型。C 标记当前候选，P 标记上次观测实例，历史档案按各请求的标签定义识别。', 'muted'), filter, grid);
     const sam = evidence.segmentation.length ? section(`SAM3 提示与掩码 · ${evidence.segmentation.length} 次`) : element('div');
     sam.append(element('p', 'SAM3 score 是分割模型输出的候选分数，不是身份正确率。掩码 IoU = 两掩码交集像素数 / 并集像素数；它衡量轮廓重合，不证明是同一物体。Decisions 的分类置信度与谓词概率是另一组指标。阈值须用已标注的成功和失败样本校准，不能按一次失败临时降低。', 'muted'));
     for (const query of evidence.segmentation) {

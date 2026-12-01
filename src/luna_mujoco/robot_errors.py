@@ -1,22 +1,72 @@
 """Execution failures shared by the controller and Base transport boundary."""
+from contextlib import contextmanager
 from copy import deepcopy
+from math import isclose
+
+import numpy as np
 
 JOINT_COMMAND_PERIOD_S = .02
 MAX_TRAJECTORY_TRACKING_ERROR_RAD = .03
-CHECKED_START_TOLERANCE_DEG = .05
+JOINT_FEEDBACK_TOLERANCE_DEG = .1
+
+
+def joint_feedback_matches(actual_rad, expected_rad):
+    actual = np.asarray(actual_rad, dtype=float)
+    expected = np.asarray(expected_rad, dtype=float)
+    if actual.shape != (7,) or expected.shape != (7,):
+        return False
+    delta_deg = float(np.rad2deg(np.max(np.abs(actual - expected))))
+    # Include the nominal boundary after converting and subtracting joint angles.
+    return delta_deg <= JOINT_FEEDBACK_TOLERANCE_DEG or isclose(delta_deg, JOINT_FEEDBACK_TOLERANCE_DEG, rel_tol=1e-12)
+
+
+class BaseStateError(RuntimeError):
+    failure_source = 'tianji_base'
+
+
+class BaseFeedbackError(ValueError):
+    failure_source = 'tianji_base'
+
+
+class BaseTimeout(TimeoutError):
+    failure_source = 'tianji_base'
+
+
+@contextmanager
+def base_response_errors():
+    """Preserve HTTP and decoder exception types for idempotent Base receipt reconciliation."""
+    try:
+        yield
+    except Exception as error:
+        error.failure_source = 'tianji_base'
+        raise
+
+
+def failure_source(error):
+    """Read the originating service even when a task checkpoint adds context."""
+    while error is not None:
+        source = getattr(error, 'failure_source', None)
+        if source is None and isinstance(getattr(error, 'details', None), dict):
+            source = error.details.get('failure_source')
+        if source in {'task', 'tianji_base'}:
+            return source
+        error = error.__cause__
+    return 'task'
 
 
 class StaleCommandError(RuntimeError):
     """Robot session, world or command epoch changed."""
 
 
-class TrajectoryExecutionError(RuntimeError):
+class TrajectoryExecutionError(BaseStateError):
     def __init__(self, message, details):
         super().__init__(message)
         self.details = deepcopy(details)
 
 
 class CheckedStartChanged(TrajectoryExecutionError):
+    # Valid measured joints can invalidate the Agent's previously checked trajectory.
+    failure_source = 'task'
     code = 'trajectory_start_changed_after_collision_check'
 
 
@@ -28,9 +78,24 @@ class GripperLimitError(ValueError):
         self.details = deepcopy(details or {})
 
 
-class GripperStabilityError(TimeoutError):
+class GripperStabilityError(BaseTimeout):
     code = 'gripper_stability_timeout'
 
     def __init__(self, message, details):
         super().__init__(message)
         self.details = deepcopy(details)
+
+
+def rejected_dispatch(details):
+    """A timeout, an accepted prefix or contradictory receipt is never proof of non-dispatch."""
+    return (isinstance(details, dict) and details.get('dispatched') is False
+            and details.get('dispatch_uncertain') is not True and details.get('accepted') is not True
+            and not details.get('submitted_points') and not details.get('segments_timing')
+            and not details.get('motion_cleanup_error'))
+
+
+def all_commands_rejected(step):
+    receipts = step.get('motor_receipts', [])
+    return bool(receipts and len(receipts) == len(step.get('motor_commands', []))
+                and not step.get('effect_commands')
+                and all(row.get('disposition') == 'not_dispatched' for row in receipts))

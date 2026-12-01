@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, model_validator
 from .observation_motion import observation_joint_limits, observation_poses
 from .vla_configuration import default_vla_input_size
 
-CUROBO_DEFAULTS = {
+CUROBOV2FAST_DEFAULTS = {
     'ik_num_seeds': 32, 'ik_seed_solver_num_seeds': 32,
     'ik_position_threshold_m': .005, 'ik_rotation_threshold_rad': .05,
     'random_seed': 123, 'self_collision_check': True,
@@ -97,8 +97,8 @@ class ObservationSettings(BaseModel):
 def vla_input_field(axis):
     from .vla_configuration import default_vla_input_xy
     return Field(default_factory=lambda: default_vla_input_xy()[axis],
-        title=f"VLA 输入位置 {'X' if axis == 0 else 'Y'}",
-        description="世界坐标，单位米。指定 VLA 桌面正方形区域的中心；区域内自主选点，保留既有姿态。",
+        title=f"VLA 加工输入位置 {'X' if axis == 0 else 'Y'}",
+        description="VLA 拆包设备的输入中心，机器人基座坐标，单位米。",
         json_schema_extra={'group': 'vla', 'unit': 'm', 'display_scale': 1, 'step': .001})
 
 
@@ -107,7 +107,7 @@ class VLAUnpackSettings(BaseModel):
     input_x_m: float = vla_input_field(0)
     input_y_m: float = vla_input_field(1)
     input_size_m: float = Field(default_factory=default_vla_input_size, ge=.02, le=.5,
-        title='VLA 输入区域边长', description='无可见标记的桌面正方形边长；与 X/Y 共同定义数值放置边界。',
+        title='VLA 输入区域边长', description='VLA 加工设备的输入工作范围，仅用于加工。',
         json_schema_extra={'group': 'vla', 'unit': 'm', 'display_scale': 1, 'step': .01})
 
 
@@ -115,7 +115,7 @@ class PlanningSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
     holding_position_tolerance_fraction: float = setting(.02, "夹爪稳定位置容差", "执行稳定窗口内允许的位置变化，占有效行程的比例。", "verification", ge=.001, le=.1, step=.005)
-    gripper_timeout_s: float = setting(3., "夹爪到位超时", "传给 Base 的独立夹爪命令等待上限；稳定与堵转由 Base 实测反馈判定，视觉节点负责夹持结果。", "verification", unit="s", step=.1, ge=.5, le=15)
+    gripper_timeout_s: float = setting(3., "夹爪到位超时", "独立开闭爪及抓取轨迹内开闭爪的反馈等待上限。Base 根据设备反馈判定动作完成。", "verification", unit="s", step=.1, ge=.5, le=15)
     motion_position_tolerance_rad: float = setting(.005, "运动到位误差", "轨迹结束后关节位置误差上限；不改变沿途跟踪保护。", "execution", unit="°", scale=180 / math.pi, step=.1, gt=0, le=.02)
     motion_settle_timeout_s: float = setting(3., "运动到位超时", "轨迹结束后的最大等待时间；超时失败。", "execution", unit="s", step=.1, gt=0, le=15)
     grasp_goalset_size: int = setting(32, "抓取候选批大小", "每次 goalset 请求的候选上限，通过完整数值检查的首条轨迹结束搜索。", "grasp", ge=1, le=128, strict=True)
@@ -148,7 +148,7 @@ class PlanningSettings(BaseModel):
                                     "planner", ge=1, le=10, strict=True)
     finetune_dt_scale: float = setting(.6, "finetune dt scale", "仅批量普通plan_pose公开支持；plan_grasp内部用官方默认。独立于执行time_scale。",
                                        "planner", step=.05, gt=0, le=1)
-    freq_hz: int = setting(40, "SDK 轨迹采样频率", "实际映射 cuRobo interpolation_dt=1/frequency；不是 MuJoCo 物理步频。",
+    freq_hz: int = setting(40, "SDK 轨迹采样频率", "实际映射 cuRoboV2-Fast interpolation_dt=1/frequency；不是 MuJoCo 物理步频。",
                            "planner", unit="Hz", ge=20, le=100, strict=True)
 
     approach_axis: Literal["x", "y", "z"] = setting("z", "Approach 轴", "抓取沿末端 Z 轴接近。", "grasp")
@@ -167,12 +167,14 @@ class PlanningSettings(BaseModel):
     place_retreat_offset_m: float = setting(.15, '撤离偏移', '撤离终点在释放点竖直上方 150 mm。', 'place', unit='mm', scale=1000)
     place_retreat_in_tool_frame: bool = setting(False, '撤离使用末端坐标', '放置撤离使用固定基座坐标系。', 'place')
 
-    container_release_bottom_clearance_m: float = setting(.02, "容器释放高度余量", "末端 Z = 实测盒口最高点 + 物体高度 + 余量；默认20mm，含为保守附着包络增加的10mm。", "place", unit="mm", scale=1000, step=1, ge=0, le=1)
-    container_release_fixed_xy: bool = setting(True, "容器使用配置释放区域", "container_release 使用下方配置的固定 XY，目标盒必须包含此区域。", "place")
-    container_release_x_m: float = setting(.430, "容器释放 X", "机器人基坐标系中的固定物体参考点 X。", "place", unit="mm", scale=1000, step=1, ge=-2, le=2)
-    container_release_y_m: float = setting(-.560, "容器释放 Y", "机器人基坐标系中的固定物体参考点 Y。", "place", unit="mm", scale=1000, step=1, ge=-2, le=2)
-    container_release_region_size_m: float = setting(.12, "容器释放区域边长", "以配置 XY 为中心的正方形区域，保留实测容器边界和碰撞检查。", "place", unit="mm", scale=1000, step=1, gt=0, le=1)
-    place_bottom_clearance_m: float = setting(.02, "桌面释放高度余量", "末端 Z = 实测桌面 Z + 物体高度 + 余量；默认20mm，含为保守附着包络增加的10mm。",
+    # Both offset field names are part of the robot-service wire format and persisted console settings.
+    container_release_bottom_clearance_m: float = setting(.02, "盒口释放高度冗余", "指端 TCP 释放高度 = 实测盒口最高点 Z + 实测目标物高 + 此冗余。", "place", unit="mm", scale=1000, step=1, ge=0, le=1)
+    container_release_pitch_deg: float = setting(45., "容器释放俯角", "夹爪 TCP +Z 从基座正前方朝下倾斜。0° 朝前，45° 朝前下方，90° 朝下。桌面放置保持闭爪实测姿态。",
+        "place", unit="°", step=.1, ge=0, le=90, strict=True)
+    table_position_a_x_m: float = setting(.5016, "桌面放置位置A · X", "机器人基座 Link_Base 中固定的 X。", "place", unit="mm", scale=1000, step=1, ge=-2, le=2)
+    table_position_a_y_m: float = setting(.11646, "桌面放置位置A · Y", "机器人基座 Link_Base 中固定的 Y。", "place", unit="mm", scale=1000, step=1, ge=-2, le=2)
+    table_position_a_size_m: float = setting(.30, "桌面放置位置A · 边长", "以固定 XY 为中心、平行基座轴的验收正方形。", "place", unit="mm", scale=1000, step=1, ge=.02, le=1)
+    place_bottom_clearance_m: float = setting(.02, "桌面释放高度冗余", "指端 TCP 释放高度 = 实测桌面 Z + 实测目标物高 + 此冗余。",
                                        "place", unit="mm", scale=1000, step=1, ge=0, le=1)
 
 
@@ -209,20 +211,31 @@ class PlanningSettings(BaseModel):
             migrated.pop(retired, None)
         for legacy_name in ("release_margin_m", "place_release_margin_m", "plan_timeout_s", "place_timeout_s"):
             migrated.pop(legacy_name, None)
-        migrated.update(CUROBO_DEFAULTS)
+        migrated.update(CUROBOV2FAST_DEFAULTS)
         migrated.update(TRANSFER_MOTION_POLICY)
+        migrated.pop('container_release_region_size_m', None)
         migrated.pop('container_release_gap_m', None)
+        for key in ('box_position_a_local_x_m', 'box_position_a_local_y_m', 'box_position_a_size_m'):
+            migrated.pop(key, None)
         migrated.pop('place_release_height_m', None)
         migrated.pop('place_tcp_z_m', None)
         migrated.pop('container_release_tcp_z_m', None)
-        # Old values described TCP height, not object-bottom clearance.
+        # Retired setting names stay retired when reading old settings files.
         migrated.pop('place_tcp_height_m', None)
         migrated.pop('container_release_tcp_height_m', None)
         # Device settling belongs to Base; discard retired local-simulator controls.
         for retired in ('holding_stable_window_s', 'gripper_stable_velocity_rad_s',
                         'motion_stable_velocity_rad_s', 'motion_stable_window_s'):
             migrated.pop(retired, None)
-        migrated.update(container_release_fixed_xy=True)
+        # Migrate the two former base-frame controls once. Keep processing independent thereafter.
+        for axis in ('x', 'y'):
+            # A saved robot-base coordinate cannot be interpreted as a box-local offset.
+            migrated.pop('box_position_a_' + axis + '_m', None)
+            previous = (migrated.get('vla_unpack') or {}).get('input_' + axis + '_m')
+            if previous is not None:
+                migrated.setdefault('table_position_a_' + axis + '_m', previous)
+        for key in ('container_release_fixed_xy', 'container_release_x_m', 'container_release_y_m'):
+            migrated.pop(key, None)
         return migrated
 
     @model_validator(mode="after")
@@ -240,12 +253,10 @@ class PlanningSettings(BaseModel):
     @classmethod
     def model_json_schema(cls, *args, **kwargs):
         schema = super().model_json_schema(*args, **kwargs)
-        for name in CUROBO_DEFAULTS:
+        for name in CUROBOV2FAST_DEFAULTS:
             schema['properties'][name]['readOnly'] = True
             schema['properties'][name]['official_default'] = True
-            schema['properties'][name]['description'] = 'cuRobo v0.9.0 official default'
-        for name in ('container_release_fixed_xy',):
-            schema['properties'][name]['readOnly'] = True
+            schema['properties'][name]['description'] = 'cuRoboV2-Fast v0.9.0 official default'
         for name in TRANSFER_MOTION_POLICY:
             schema['properties'][name]['readOnly'] = True
         return schema

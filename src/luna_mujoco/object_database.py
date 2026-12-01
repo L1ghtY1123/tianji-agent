@@ -2,9 +2,11 @@
 import json
 import sqlite3
 from contextlib import closing, contextmanager
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 from threading import local
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 
@@ -12,11 +14,27 @@ from .memory_contracts import ObjectRecord
 from .object_memory import ObjectMemory, restored_object_record
 
 
+def _encode_arrays(arrays):
+    """Write lossless NumPy archives using fast compression on the observation path."""
+    encoded = BytesIO()
+    with ZipFile(encoded, 'w', compression=ZIP_DEFLATED, compresslevel=1) as archive:
+        for name, array in arrays.items():
+            with archive.open(name + '.npy', 'w', force_zip64=True) as stream:
+                np.lib.format.write_array(stream, np.asarray(array), allow_pickle=False)
+    return encoded.getvalue()
+
+
+def _decode_rgbd(encoded):
+    with np.load(BytesIO(encoded), allow_pickle=False) as archive:
+        return {key: archive[key] for key in archive.files}
+
+
 class ObjectDatabase:
     def __init__(self, path):
         self.path = Path(path)
         self._subscribers = []
         self._transactions = local()
+        self._decode_rgbd = lru_cache(maxsize=2)(_decode_rgbd)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._transaction(write=True) as connection:
             connection.execute('''CREATE TABLE IF NOT EXISTS entities (
@@ -91,24 +109,42 @@ class ObjectDatabase:
                     for row in connection.execute('SELECT * FROM object_changes WHERE revision>? ORDER BY revision',
                                                   (revision,))]
 
-    def store_capture(self, capture):
-        """Store immutable RGBD and calibration, independently of task lifetime."""
-        metadata = {key: capture[key] for key in ('observation_id', 'generation', 'time') if key in capture}
-        views = capture.get('raw_views', capture['views'])
-        arrays = {camera: view['rgb'] for camera, view in views.items()}
-        metadata['cameras'] = {}
-        for camera, view in views.items():
-            if not all(key in view for key in ('depth_m', 'valid_depth', 'intrinsics', 'T_world_camera')):
-                continue
-            arrays['depth__' + camera] = view['depth_m']
-            arrays['valid__' + camera] = view['valid_depth']
-            metadata['cameras'][camera] = {'intrinsics': view['intrinsics'],
-                'T_world_camera': np.asarray(view['T_world_camera']).tolist()}
-        encoded = BytesIO()
-        np.savez_compressed(encoded, **arrays)
+    def store_capture(self, capture, camera_ids=None):
+        """Keep one reference exposure per selected camera, shared by all its IDs."""
+        source = capture.get('raw_views', capture['views'])
+        cameras = set(source if camera_ids is None else camera_ids)
+        if not cameras:
+            return
+        identifier = capture['observation_id']
         with self._transaction(write=True) as connection:
-            connection.execute('INSERT OR IGNORE INTO captures VALUES (?, ?, ?)',
-                (capture['observation_id'], json.dumps(metadata), encoded.getvalue()))
+            previous = connection.execute('SELECT * FROM captures WHERE observation_id=?', (identifier,)).fetchone()
+            metadata = {key: capture[key] for key in ('observation_id', 'generation', 'time') if key in capture}
+            saved = {}
+            if previous is not None:
+                prior = json.loads(previous['metadata_json'])
+                if any(prior.get(key) != value for key, value in metadata.items()):
+                    raise ValueError('immutable_capture_identity_changed')
+                stored = set(prior.get('stored_camera_ids', prior.get('cameras', {})))
+                if cameras <= stored:
+                    return
+                saved = dict(self._decode_rgbd(previous['rgb_npz']))
+                stored.update(k for k in saved if k in source)
+                cameras -= stored
+                metadata = prior
+            metadata.setdefault('cameras', {})
+            for camera in cameras:
+                view = source[camera]
+                saved[camera] = view['rgb']
+                if all(k in view for k in ('depth_m', 'valid_depth', 'intrinsics', 'T_world_camera')):
+                    saved['depth__' + camera] = view['depth_m']
+                    saved['valid__' + camera] = view['valid_depth']
+                    metadata['cameras'][camera] = {'intrinsics': view['intrinsics'],
+                        'T_world_camera': np.asarray(view['T_world_camera']).tolist()}
+            metadata['stored_camera_ids'] = sorted(k for k in saved if k in source)
+            encoded = _encode_arrays(saved)
+            connection.execute('INSERT INTO captures VALUES (?, ?, ?) ON CONFLICT(observation_id) DO UPDATE SET '
+                'metadata_json=excluded.metadata_json, rgb_npz=excluded.rgb_npz',
+                (identifier, json.dumps(metadata), encoded))
 
     def store_instance_masks(self, capture, observation):
         """Persist accepted per-camera masks against their exact frozen RGBD capture."""
@@ -135,15 +171,31 @@ class ObjectDatabase:
                     for camera, mask in views.items():
                         if camera in saved and not np.array_equal(saved[camera], mask):
                             raise ValueError('immutable_instance_mask_changed')
+                    if views.keys() <= saved.keys():
+                        continue
                     views = {**saved, **views}
-                encoded = BytesIO()
-                np.savez_compressed(encoded, **views)
+                encoded = _encode_arrays(views)
                 connection.execute('INSERT INTO instance_masks VALUES (?, ?, ?) '
                     'ON CONFLICT(observation_id, entity_id) DO UPDATE SET masks_npz=excluded.masks_npz',
-                    (capture['observation_id'], identifier, encoded.getvalue()))
+                    (capture['observation_id'], identifier, encoded))
+
+    def record_scene_fact(self, capture, key, fact):
+        """Bind a subject-independent spatial observation to its immutable RGBD exposure."""
+        with self._transaction(write=True) as connection:
+            self.store_capture(capture)
+            row = connection.execute('SELECT metadata_json FROM captures WHERE observation_id=?',
+                                     (capture['observation_id'],)).fetchone()
+            metadata = json.loads(row[0])
+            facts = metadata.setdefault('scene_facts', {})
+            if key in facts and facts[key] != fact:
+                raise ValueError('immutable_scene_fact_changed')
+            facts[key] = fact
+            connection.execute('UPDATE captures SET metadata_json=? WHERE observation_id=?',
+                (json.dumps(metadata, ensure_ascii=False, allow_nan=False), capture['observation_id']))
 
     def reference(self, entities):
         """Load dated RGB with confirmed visual boxes or measured silhouette masks."""
+        entities = {key: row for key, row in entities.items() if row.get('status') != 'lost'}
         captures, references, previous_observation_id = {}, {}, None
         with self._transaction() as connection:
             if entities:
@@ -167,9 +219,11 @@ class ObjectDatabase:
                                                 (capture_id,)).fetchone()
                     if stored is None:
                         raise ValueError('memory_reference_capture_missing:' + capture_id)
-                    with np.load(BytesIO(stored['rgb_npz']), allow_pickle=False) as archive:
-                        captures[capture_id] = (json.loads(stored['metadata_json']),
-                            {key: archive[key].copy() for key in archive.files})
+                    # The SQLite bytes identify the immutable exposure even across rollbacks.
+                    # Return detached arrays; instance masks and metadata are still read in this transaction.
+                    images = self._decode_rgbd(stored['rgb_npz'])
+                    captures[capture_id] = (json.loads(stored['metadata_json']),
+                        {key: image.copy() for key, image in images.items()})
                 metadata, images = captures[capture_id]
                 references[identifier] = {**metadata, 'camera_id': camera, 'rgb': images[camera],
                     'bbox': list(entity['bbox']), 'source': entity.get('identity_source'),
@@ -205,16 +259,8 @@ class ObjectDatabase:
                 for view in views.values():
                     view['scope_source'] = 'full_stored_camera_frame'
                 references[identifier]['views'] = views
-                # Preserve the original pixel coordinates of older wrist-primary records.
                 views[camera].setdefault('bbox', list(entity['bbox']))
-                if camera != '3':
-                    from .visual_identity import mask_box
-                    head = views.get('3', {})
-                    mask = head.get('mask')
-                    box = mask_box(mask) if mask is not None and np.any(mask) else head.get('bbox')
-                    references[identifier].update(camera_id='3' if head else None, rgb=head.get('rgb'), bbox=box)
-                else:
-                    references[identifier]['rgb'] = views[camera]['rgb']
+                references[identifier]['rgb'] = views[camera]['rgb']
         return {'entities': entities, 'identity_references': references,
                 'previous_observation_id': previous_observation_id}
 
@@ -251,7 +297,8 @@ class ObjectDatabase:
 
     def commit_observation(self, capture, observation, events):
         with self.transaction():
-            self.store_capture(capture)
+            self.store_capture(capture, {camera for camera, view in observation.get('views', {}).items()
+                if view.get('identity_masks') or view.get('instance_masks')})
             self.store_instance_masks(capture, observation)
             self.record_many(events)
 
@@ -375,6 +422,17 @@ class ObjectDatabase:
         with self._transaction(write=True) as connection:
             self._record_events(connection, events)
 
+    @staticmethod
+    def history_payload(connection, entity_id, text):
+        payload = json.loads(text)
+        if 'state_sequence' in payload:
+            anchor = connection.execute('SELECT payload_json FROM history WHERE sequence=? AND entity_id=?',
+                (payload.pop('state_sequence'), entity_id)).fetchone()
+            if anchor is None:
+                raise ValueError('object_history_state_missing')
+            payload['state'] = json.loads(anchor['payload_json'])['state']
+        return payload
+
     def _record_events(self, connection, events):
         for identifier, event_key, kind, state, evidence in events:
             if not isinstance(event_key, str) or not event_key.strip() or not isinstance(kind, str) or not kind.strip():
@@ -396,14 +454,23 @@ class ObjectDatabase:
                 (entity['id'], event_key),
             ).fetchone()
             if existing is not None:
-                if existing['kind'] != kind or existing['payload_json'] != payload:
+                if existing['kind'] != kind or self.history_payload(connection, entity['id'], existing['payload_json']) != json.loads(payload):
                     raise ValueError('objects_event_conflict')
                 continue
             previous = restored_object_record({**json.loads(entity['state_json']), 'id': str(entity['id'])})
+            if previous.status == 'lost' and (state.get('status', 'lost') != 'lost'
+                    or state.get('tracking_loss', previous.tracking_loss) != previous.tracking_loss):
+                raise ValueError('lost_instance_cannot_be_reactivated')
             merged = ObjectRecord.model_validate(previous.model_dump() | state).model_dump(
                 mode='json', exclude={'id'}, exclude_none=True)
             connection.execute('UPDATE entities SET state_json = ? WHERE id = ?',
                 (json.dumps(merged, ensure_ascii=False, sort_keys=True, allow_nan=False), entity['id']))
+            last = connection.execute('SELECT sequence, payload_json FROM history WHERE entity_id=? ORDER BY sequence DESC LIMIT 1',
+                                      (entity['id'],)).fetchone()
+            if last and self.history_payload(connection, entity['id'], last['payload_json'])['state'] == state:
+                anchor = json.loads(last['payload_json']).get('state_sequence', last['sequence'])
+                payload = json.dumps({'state_sequence': anchor, 'evidence': evidence},
+                                     ensure_ascii=False, sort_keys=True, allow_nan=False)
             connection.execute(
                 'INSERT INTO history (entity_id, event_key, kind, payload_json) VALUES (?, ?, ?, ?)',
                 (entity['id'], event_key, kind, payload),
@@ -417,7 +484,7 @@ class ObjectDatabase:
                                         (entity['id'],)).fetchall()
             return {**json.loads(entity['state_json']), 'id': str(entity['id']),
                 'history': [{'event_key': event['event_key'], 'kind': event['kind'],
-                             'recorded_at': event['recorded_at'], **json.loads(event['payload_json'])}
+                             'recorded_at': event['recorded_at'], **self.history_payload(connection, entity['id'], event['payload_json'])}
                             for event in events]}
 
     def entities(self, *, world_key=None):

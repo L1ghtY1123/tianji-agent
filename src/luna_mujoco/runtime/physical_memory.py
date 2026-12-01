@@ -1,10 +1,7 @@
 """Commit physical facts through the database, independently of graph control."""
 from copy import deepcopy
 
-import numpy as np
-
 from ..memory_contracts import ObjectOperation, ObjectRecord
-from ..visual_identity import mask_box
 from .memory import (
     geometry_update,
     measurement_reference,
@@ -49,6 +46,9 @@ class PhysicalMemoryWriter:
         observed = skill == 'observe_scene' and status == 'success'
         identifiers = {key for key, entity in entities.items() if entity['status'] == 'active'} if observed else {
             target_id, result.get('selected_id'), result.get('input_entity_id'), result.get('output_entity_id')}
+        surveyed = (observation.get('visual_identity') or {}).get('evidence', {}).get('searched_ids') if observed else None
+        if observed and surveyed is not None:
+            identifiers.intersection_update(surveyed)
         if skill == 'select_target':
             identifiers = {result.get('selected_id')}
         proposed = deepcopy(memory)
@@ -59,12 +59,6 @@ class PhysicalMemoryWriter:
                 measured = next((obj for obj in observation['objects'] if obj['id'] == identifier), None)
                 if measured is not None:
                     entity['geometry_reference'] = measurement_reference(measured, observation)
-                head = observation.get('views', {}).get('3', {})
-                mask = head.get('identity_masks', head.get('instance_masks', {})).get(identifier)
-                if mask is not None and np.any(mask):
-                    entity.update(reference_observation_id=observation['observation_id'],
-                        reference_camera_id='3', bbox=mask_box(mask), identity_source='openai_decisions',
-                        identity_request_hash=observation['visual_identity']['evidence']['request_hash'])
             proposed.update(ObjectRecord.model_validate(entity))
             event = run_id + ':' + step['invocation_id'] + (':observation' if observed else '')
             evidence = {'run_id': run_id, 'observation_id': operation_observation_id,
@@ -72,6 +66,10 @@ class PhysicalMemoryWriter:
             memory_result = {**result, 'container_entry': container_receipt} if container_receipt else result
             changes = (release_memory_changes(entity, release_execution or {}, release_attempt or {}, memory_result)
                        if skill == 'verify_place' else {})
+            for transfer in changes.get('transfers', ()):
+                motion = entity.get('last_motion_receipt') or {}
+                if motion.get('kind') in {'release_opened', 'release_commanded'}:
+                    transfer['release_motion_time_s'] = motion['feedback_time_s']
             operation = ObjectOperation(entity_id=identifier, event_key=event, kind=skill,
                 observation_id=operation_observation_id, evidence=evidence, **changes)
             proposed.record_operation(operation)

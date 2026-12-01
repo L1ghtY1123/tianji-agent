@@ -1,0 +1,17 @@
+{
+  "sam3": {
+    "file": "sam3_algorithm_client-0.2.3-py3-none-any.whl",
+    "sha256": "2591f91926867edec127857700e85f403597e2ee61bee63d773c594f503f19e9",
+    "protocol": "HTTP only; no SDK or inference code"
+  },
+  "graspgen": {
+    "file": "graspgen_algorithm_client-0.2.2-py3-none-any.whl",
+    "sha256": "0778ff69498475f1b7183a90d7ed8fe19bc1496e8cea50bf6b5da68efa7098f7",
+    "protocol": "HTTP only; no SDK or inference code"
+  },
+  "foundationpose": {
+    "file": "foundationpose_algorithm_client-0.2.2-py3-none-any.whl",
+    "sha256": "1f2c092df5acd15d148891d5b139237f6443496bd97689e84c5f0396f4def2b1",
+    "protocol": "HTTP only; no SDK or inference code"
+  }
+}

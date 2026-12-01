@@ -4,11 +4,11 @@ import { request } from './api.js';
 import { createTraceList } from './trace.js';
 import { buildExecutionGraph } from './execution-graph.js';
 import { taskProgressSummary } from './run-evidence.js';
-import { createObjectList } from './object-list.js';
+import { renderArchiveObjects } from './replay-objects.js';
 import { createReplayEvidence } from './replay-evidence.js';
 import { createReplayPolicy } from './replay-policy.js';
 import { SKILL_LABELS } from './replay-labels.js';
-import { modelCallInfo, objectsSnapshots, renderReplayStages, renderObjectMemorySnapshot } from './replay-story.js';
+import { baseTrajectoryTimings, modelCallInfo, objectsSnapshots, renderReplayStages } from './replay-story.js';
 
 export function clampReplayTime(value, duration = Infinity) {
   const time = Number(value);
@@ -59,14 +59,20 @@ export function decisionObservations(events = []) {
     .map(event => [event.data?.observation_id, event]));
   const observations = new Map();
   for (const event of events) {
-    if (event.kind !== 'visual_decisions_call' || event.data?.endpoint !== '/v1/decisions'
-        || !validFilePath(event.data.artifact)) continue;
+    const source = event.data?.object_labels?.overlay_source;
+    const overlay = event.kind === 'observation_annotated'
+      && ['responses_boxes', 'sam3_box_masks'].includes(source) && event.data?.annotated_rgb;
+    const modelCall = event.kind === 'visual_decisions_call'
+      && ['/v1/responses', '/v1/decisions'].includes(event.data?.endpoint);
+    if (!overlay && !modelCall) continue;
     const id = event.data.observation_id ?? `request-${event.id}`;
     if (!observations.has(id)) {
       const record = records.get(id);
-      observations.set(id, {id, time: record?.t_s ?? event.t_s, calls: []});
+      observations.set(id, {id, time: record?.t_s ?? event.t_s, calls: [], overlays: {}});
     }
-    observations.get(id).calls.push(event);
+    const observation = observations.get(id);
+    if (overlay) observation.overlays[source] = event.data.annotated_rgb;
+    else observation.calls.push(event);
   }
   return [...observations.values()];
 }
@@ -92,7 +98,9 @@ export function mountReplayPage(root, parameters) {
   const byId = id => root.querySelector(`[data-id="${id}"]`);
   let active = true;
   let routeVersion = 0;
-  const objectList = byId('replay-object-list') ? createObjectList(byId('replay-object-list'), {document}) : null;
+  const objectCache = new Map();
+  let refreshing = null;
+  let savedVideoSecond = -1;
   const element = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -107,8 +115,9 @@ export function mountReplayPage(root, parameters) {
     view: REPLAY_VIEWS.includes(initialUrl.searchParams.get('view')) ? initialUrl.searchParams.get('view') : 'graph',
     time: 0, duration: 0, playing: false, master: null, selectedNode: null,
     operation: 0, fileOperation: 0, listOperation: 0, poll: null, mutating: false,
-    observations: [], observationId: null, decisionCallId: null,
-    objects: [], objectsId: null,
+    observations: [], observationId: null, decisionCallId: null, evidenceProvider: null,
+    objects: [], objectsId: null, entityId: null, policyId: null, scopeId: null, stageId: null, eventId: null, file: null,
+    eventsBytes: 0, database: null,
   };
   const tracks = [
     { name: 'overview', path: 'videos/overview.mp4', label: '外部视角' },
@@ -124,7 +133,11 @@ export function mountReplayPage(root, parameters) {
   });
   const fileEvidence = createReplayEvidence(byId('file-evidence'), { document, request, fileUrl });
   const observationEvidence = createReplayEvidence(byId('observation-model-evidence'), { document, request, fileUrl });
-  const policy = createReplayPolicy(byId('policy-plan'), { request, fileUrl });
+  const policy = createReplayPolicy(byId('policy-plan'), { request, fileUrl,
+    selection: () => ({version:state.policyId, scope:state.scopeId}),
+    onVersion(id) { state.policyId = id; state.scopeId = null; updateUrl(); },
+  });
+  byId('policy-plan').addEventListener('replay-scope', event => { state.scopeId = event.detail; updateUrl(); });
   let collisionReplay = null, collisionOperation = 0;
   async function showCollision() {
     const operation = ++collisionOperation, runId = state.runId;
@@ -151,12 +164,30 @@ export function mountReplayPage(root, parameters) {
     byId('page-notice').hidden = true;
   }
 
+  function restoreSelection(params) {
+    state.objectsId = params.get('snapshot');
+    state.entityId = params.get('entity');
+    state.policyId = params.get('version');
+    state.scopeId = params.get('scope');
+    state.stageId = params.get('stage');
+    state.eventId = params.get('event');
+    state.observationId = params.get('observation');
+    state.decisionCallId = params.get('call');
+    state.evidenceProvider = params.get('provider');
+    state.file = params.get('file');
+  }
+
   function updateUrl() {
-    if (!active) return;
+    if (!active || location.hash.split('?')[0] !== '#replay') return;
     const params = new URLSearchParams({view: state.view, t: state.time.toFixed(3)});
     if (state.runId) params.set('run', state.runId);
+    for (const [key, value] of Object.entries({snapshot:state.objectsId, entity:state.entityId, version:state.policyId, scope:state.scopeId,
+      observation:state.observationId, call:state.decisionCallId, provider:state.evidenceProvider, stage:state.stageId, event:state.eventId, file:state.file})) {
+      if (value != null && value !== '') params.set(key, value);
+    }
     if (root.classList.contains('graph-only')) params.set('standalone', '1');
-    window.history.replaceState(null, '', `#replay?${params}`);
+    const hash = `#replay?${params}`;
+    if (location.hash !== hash) window.history.replaceState(null, '', hash);
     byId('standalone-graph').href = '#replay';
     byId('standalone-graph').textContent = root.classList.contains('graph-only') ? '退出全宽' : '全宽查看任务图';
   }
@@ -167,10 +198,11 @@ export function mountReplayPage(root, parameters) {
     if (!state.manifest || renderedViews.has(view)) return;
     renderedViews.add(view);
     if (view === 'graph') renderGraph();
-    if (view === 'visual') renderObjectMemory();
+    if (view === 'visual') renderObjectMemory().catch(showError);
     if (view === 'observations') renderObservations();
-    if (view === 'data') renderFiles();
+    if (view === 'data') { renderFiles(); if (state.file) previewFile(state.file).catch(showError); }
     if (view === 'video') loadVideos();
+    if (view === 'collision') showCollision().catch(error => { renderedViews.delete('collision'); showError(error); });
   }
 
   function setView(view) {
@@ -183,8 +215,7 @@ export function mountReplayPage(root, parameters) {
     }
     updateUrl();
     renderActiveView();
-    if (view === 'collision') showCollision().catch(showError);
-    else { collisionOperation++; collisionReplay?.dispose(); }
+    if (view !== 'collision') { collisionOperation++; collisionReplay?.dispose(); collisionReplay = null; renderedViews.delete('collision'); }
   }
 
   function filteredExperiments() {
@@ -243,7 +274,7 @@ export function mountReplayPage(root, parameters) {
       button.append(element('span', 'muted', formatDate(item.created_at)));
       const status = `${RESULT_NAMES[item.status] ?? item.status ?? '状态未提供'}${item.retention === 'pending' ? ' · 待保存' : ''}`;
       button.append(element('span', `result ${item.status ?? ''}`, status));
-      button.append(element('span', 'muted', `${Number.isFinite(item.duration_s) ? `${item.duration_s.toFixed(2)} s` : '用时未提供'} · ${formatSize(item.size_bytes)}`));
+      button.title = `${item.name || conciseName(item)} · ${formatSize(item.size_bytes)}`;
       button.addEventListener('click', () => { if (item.id !== state.runId) selectRun(item.id).catch(showError); });
       row.append(checkbox, button);
       list.append(row);
@@ -258,7 +289,17 @@ export function mountReplayPage(root, parameters) {
     byId('play-pause').textContent = '播放';
   }
 
+  let videoCaptureKey = '';
   function updateTime() {
+    if (state.view === 'video') {
+      const observation = state.observations.findLast(item => item.time <= state.time && item.overlays.responses_boxes);
+      const key = [state.runId, observation?.id, JSON.stringify(observation?.overlays.responses_boxes)].join('/');
+      if (key !== videoCaptureKey) {
+        videoCaptureKey = key;
+        showGroundingImages(observation, 'responses_boxes',
+          `Responses 原框 · 观测定格 ${formatReplayTime(observation?.time)}`, byId('video-boxes'));
+      }
+    }
     byId('playback-time').textContent = formatReplayTime(state.time);
     byId('playback-seek').value = String(state.time);
     byId('playback-seek').setAttribute('aria-valuetext', `任务时间 ${formatReplayTime(state.time)}`);
@@ -297,6 +338,16 @@ export function mountReplayPage(root, parameters) {
         : manifest.record_video !== false && ['scene', 'cameras'].includes(track.name);
       track.video.closest('figure').hidden = !enabled && !track.available;
       if (!enabled && !track.available) continue;
+      if (track.legacyTwin) {
+        message.hidden = false;
+        message.textContent = '该实验只保存了 Base 数字孪生录像，未采集 MuJoCo 主视角。';
+        const original = document.createElement('a');
+        original.href = fileUrl(state.runId, track.path);
+        original.download = 'base-twin.mp4';
+        original.textContent = '下载原始 Base 数字孪生录像';
+        detail.replaceChildren(original);
+        continue;
+      }
       if (!track.available) {
         message.hidden = false;
         message.textContent = manifest.record_video === false ? '未启用视频录制' : ['recording', 'encoding', 'pending'].includes(status) ? '视频正在生成，请稍候…' : '没有此视频文件';
@@ -318,8 +369,12 @@ export function mountReplayPage(root, parameters) {
 
   function loadVideos() {
     const paths = new Set((state.manifest.files ?? []).map(file => file.path));
+    const legacyTwin = [...paths].some(path => path.startsWith('videos/base-viewer/'));
+    byId('scene-video-title').textContent = state.manifest.scene_video_source === 'mujoco_overview'
+      ? 'MuJoCo 仿真主视角' : legacyTwin ? 'MuJoCo 仿真主视角（未录制）' : '历史主场景录像';
     for (const track of tracks) {
-      track.available = paths.has(track.path);
+      track.legacyTwin = track.name === 'scene' && legacyTwin && state.manifest.scene_video_source !== 'mujoco_overview' && paths.has(track.path);
+      track.available = paths.has(track.path) && !track.legacyTwin;
       const source = track.available ? fileUrl(state.runId, track.path) : '';
       if (track.video.getAttribute('src') !== (source || null)) {
         if (source) track.video.setAttribute('src', source);
@@ -355,7 +410,6 @@ export function mountReplayPage(root, parameters) {
     byId('experiment-instruction').textContent = manifest.instruction || '未提供任务指令';
     byId('experiment-meta').textContent = `${formatDate(manifest.created_at)} · ${RESULT_NAMES[manifest.status] ?? manifest.status}`;
     const progress = state.events.findLast(event => event.kind === 'run_end')?.data?.task_progress;
-    objectList?.render(progress);
     if (progress) byId('experiment-meta').textContent += ` · ${taskProgressSummary(progress)}`;
     const calls = state.events.filter(event => event.kind === 'visual_decisions_call').map(modelCallInfo);
     const metrics = byId('replay-metrics');
@@ -389,54 +443,108 @@ export function mountReplayPage(root, parameters) {
   }
 
   function conciseName(manifest) {
+    const task = manifest.instruction?.match(/(?:^|\n)\s*任务\s*[：:]\s*([^。；\n]+)/u)?.[1]?.trim();
+    if (task) return task;
     const name = manifest.name || '未命名实验';
-    return name.length > 42 && name === manifest.instruction ? '机器人任务实验' : name;
+    if (name !== manifest.instruction || name.length <= 42) return name;
+    return name.split(/[。；\n]/u).find(part => part.trim())?.trim() || '机器人任务实验';
   }
 
-  function renderObjectMemory() {
-    state.objects = objectsSnapshots(state.events);
-    const select = byId('objects-snapshot');
-    select.replaceChildren();
-    select.disabled = !state.objects.length;
-    for (const snapshot of state.objects) {
-      const option = element('option', '', `${snapshot.title} · 事件 #${snapshot.event.id}`);
-      option.value = String(snapshot.event.id);
-      select.append(option);
+  function readObjectData(path) {
+    if (!objectCache.has(path)) {
+      const pending = request(path).catch(error => {
+        if (objectCache.get(path) === pending) objectCache.delete(path);
+        throw error;
+      });
+      objectCache.set(path, pending);
     }
-    if (!state.objects.some(snapshot => String(snapshot.event.id) === state.objectsId)) state.objectsId = String(state.objects.at(-1)?.event.id ?? '');
-    select.value = state.objectsId;
-    showObjects();
-    const origin = byId('objects-origin');
-    origin.replaceChildren();
-    for (const event of state.events.filter(item => item.kind === 'visual_decisions_call' && item.data?.purpose === 'initialize_objects')) {
-      const info = modelCallInfo(event);
-      const button = element('button', 'button', `${info.type} · ${info.purpose}`);
-      button.addEventListener('click', () => openModelEvent(event));
-      origin.append(button);
+    return objectCache.get(path);
+  }
+
+  async function renderObjectMemory() {
+    const operation = state.operation;
+    const runId = state.runId;
+    const board = byId('objects-board');
+    const select = byId('objects-snapshot');
+    if (!board.querySelector('.memory-layout')) board.textContent = '正在读取实例目录…';
+    select.disabled = true;
+    try {
+      const database = await readObjectData(`/api/experiments/${encodeURIComponent(runId)}/objects`);
+      if (operation !== state.operation) return;
+      state.database = database;
+      state.objects = objectsSnapshots(state.events);
+      select.replaceChildren();
+      if (database.available) {
+        const option = element('option', '', `实例数据库 · ${database.objects.length} 个实例`);
+        option.value = 'database';
+        select.append(option);
+      }
+      for (const snapshot of state.objects) {
+        const option = element('option', '', `${formatReplayTime(snapshot.event.t_s)} · ${snapshot.title} · #${snapshot.event.id}`);
+        option.value = String(snapshot.event.id);
+        select.append(option);
+      }
+      if (![...select.options].some(option => option.value === state.objectsId)) {
+        state.objectsId = database.available ? 'database' : String(state.objects.at(-1)?.event.id ?? '');
+      }
+      select.value = state.objectsId;
+      select.disabled = !select.options.length;
+      const origin = byId('objects-origin');
+      origin.replaceChildren();
+      if (!database.available) origin.append(element('span', 'muted', '此实验仅保留归档快照。'));
+      const initial = state.events.find(item => item.kind === 'visual_decisions_call' && item.data?.purpose === 'initialize_objects');
+      if (initial) {
+        const button = element('button', 'button', '初始识别依据');
+        button.addEventListener('click', () => openModelEvent(initial));
+        origin.append(button);
+      }
+      if (state.objectsId === 'database' || board.dataset.snapshot !== `${runId}/${state.objectsId}`
+          || board.dataset.entity !== state.entityId || !board.querySelector('.memory-layout')) await showObjects();
+    } catch (error) {
+      if (operation === state.operation) {
+        renderedViews.delete('visual');
+        board.textContent = '物体数据库读取失败：' + error.message;
+        const retry = element('button', 'button', '重试');
+        retry.onclick = () => { renderedViews.delete('visual'); renderActiveView(); };
+        board.append(retry);
+      }
     }
   }
 
   async function showObjects() {
-    const runId = state.runId;
-    const selectedId = state.objectsId;
+    const runId = state.runId, selected = state.objectsId;
+    const current = () => state.runId === runId && state.objectsId === selected;
+    let snapshot = state.objects.find(item => String(item.event.id) === selected);
     const board = byId('objects-board');
-    let snapshot = state.objects.find(item => String(item.event.id) === selectedId);
-    try {
-      if (snapshot && validFilePath(snapshot.event.artifact)) {
-        board.textContent = '正在读取时间记忆数据库快照…';
-        const data = await request(fileUrl(runId, snapshot.event.artifact));
-        snapshot = objectsSnapshots([{ ...snapshot.event, data }])[0];
-      }
-      if (runId !== state.runId || selectedId !== state.objectsId) return;
-      renderObjectMemorySnapshot(board, snapshot, event => {
-        if (validFilePath(event.artifact)) { setView('data'); previewFile(event.artifact).catch(showError); }
-        else { setView('graph'); showNode({ title: '时间记忆记录', events: [event], startTime: event.t_s }, event); }
-      });
-    } catch (error) {
-      if (runId === state.runId && selectedId === state.objectsId) {
-        board.textContent = `时间记忆快照读取失败，${error.message}`;
-      }
+    if (snapshot && validFilePath(snapshot.event.artifact)) {
+      const data = await readObjectData(fileUrl(runId, snapshot.event.artifact));
+      if (!current()) return;
+      snapshot = objectsSnapshots([{...snapshot.event, data}])[0] ?? snapshot;
     }
+    if (!current()) return;
+    if (selected !== 'database' && !snapshot) { board.textContent = '此实验没有可用的物体记录。'; return; }
+    const objects = snapshot ? Object.entries(snapshot.progress.entities).map(([key, entity]) =>
+      ({...entity, id:String(entity.id ?? key)})) : state.database?.objects ?? [];
+    if (!objects.some(row => row.id === state.entityId)) state.entityId = objects[0]?.id ?? null;
+    updateUrl();
+    board.dataset.snapshot = `${runId}/${selected}`;
+    board.dataset.entity = state.entityId ?? '';
+    renderArchiveObjects(board, {objects, selected:state.entityId, snapshot, isCurrent:current,
+      onSelect(id) { state.entityId = id; updateUrl(); showObjects().catch(showError); },
+      readCapture(id, observation) {
+        return readObjectData(`/api/experiments/${encodeURIComponent(runId)}/objects/${encodeURIComponent(id)}/captures/${encodeURIComponent(observation)}`);
+      },
+      read(id) {
+        if (!snapshot) return readObjectData(`/api/experiments/${encodeURIComponent(runId)}/objects/${encodeURIComponent(id)}`);
+        const entity = objects.find(row => row.id === id);
+        return {current:entity, initial:entity.initial_reference, snapshotHistory:snapshot.progress.object_history?.[id]};
+      },
+      onSource() {
+        const event = snapshot.event;
+        if (validFilePath(event.artifact)) { setView('data'); previewFile(event.artifact).catch(showError); }
+        else { setView('graph'); showNode({title:'时间记忆记录', events:[event], startTime:event.t_s}, event); }
+      },
+    });
   }
 
   function openModelEvent(event) {
@@ -459,7 +567,10 @@ export function mountReplayPage(root, parameters) {
     byId('observation-count').textContent = `${state.observations.length} 次观测 · ${count} 次请求`;
     select.disabled = !state.observations.length;
     for (const [index, observation] of state.observations.entries()) {
-      const option = element('option', '', `第 ${index + 1} 次观测 · ${formatReplayTime(observation.time)} · ${observation.calls.length} 次 Decisions`);
+      const responses = observation.calls.filter(event => event.data.endpoint === '/v1/responses').length;
+      const decisions = observation.calls.length - responses;
+      const counts = [responses && `Responses ${responses} 次`, decisions && `Decisions ${decisions} 次`].filter(Boolean);
+      const option = element('option', '', `第 ${index + 1} 次观测 · ${formatReplayTime(observation.time)} · ${counts.join('，') || '仅有标注图'}`);
       option.value = observation.id;
       select.append(option);
     }
@@ -469,32 +580,99 @@ export function mountReplayPage(root, parameters) {
     showObservation(state.observationId);
   }
 
+  function showGroundingImages(observation, source, title, panel = byId('grounding-images')) {
+    panel.replaceChildren();
+    const paths = observation?.overlays[source];
+    if (!paths) return;
+    const section = element('details', 'evidence-section');
+    section.open = true;
+    section.append(element('summary', '', title));
+    const grid = element('div', 'evidence-images');
+    for (const [camera, name] of [['3', '头部相机'], ['2', '左腕相机'], ['1', '右腕相机']]) {
+      if (!validFilePath(paths[camera])) continue;
+      const figure = element('figure');
+      const link = element('a');
+      link.href = fileUrl(state.runId, paths[camera]);
+      link.target = '_blank';
+      link.rel = 'noopener';
+      const img = element('img');
+      img.alt = name + ' · ' + title;
+      img.loading = 'lazy';
+      img.src = link.href;
+      link.append(img);
+      figure.append(element('figcaption', '', name), link);
+      grid.append(figure);
+    }
+    section.append(grid);
+    panel.append(section);
+  }
+
   function showObservation(id) {
     observationEvidence.clear();
     const select = byId('observation-model-call');
     select.replaceChildren();
     const observation = state.observations.find(item => item.id === id);
-    select.disabled = !observation;
+    const tabs = byId('evidence-providers');
+    tabs.replaceChildren();
+    byId('grounding-images').replaceChildren();
+    const selected = observation?.calls.find(event => String(event.id) === state.decisionCallId);
+    const providerOf = event => event.data.endpoint.endsWith('/responses') ? 'Responses' : 'Decisions';
+    const providers = ['Responses', 'SAM3', 'Decisions'];
+    const provider = selected ? providerOf(selected) : providers.includes(state.evidenceProvider)
+      ? state.evidenceProvider : observation?.calls.length ? providerOf(observation.calls[0]) : 'SAM3';
+    state.evidenceProvider = provider;
+    const calls = observation?.calls.filter(event => providerOf(event) === provider) ?? [];
+    select.hidden = !calls.length;
+    if (!selected) state.decisionCallId = null;
+    root.querySelector('label[for="replay-observation-model-call"]').hidden = !calls.length;
+    for (const name of providers) {
+      const button = element('button', 'button', name);
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(name === provider));
+      button.onclick = () => {
+        state.decisionCallId = null;
+        state.evidenceProvider = name;
+        showObservation(id);
+        updateUrl();
+      };
+      tabs.append(button);
+    }
+    if (provider === 'SAM3') showGroundingImages(observation, 'sam3_box_masks', 'SAM3 掩码与提示框');
+    if (provider === 'Responses' && !calls.length)
+      showGroundingImages(observation, 'responses_boxes', '归档观测上的 Responses 框');
+    select.disabled = !observation?.calls.length;
     byId('observation-seek').disabled = !Number.isFinite(observation?.time);
     if (!observation) {
-      byId('observation-meta').textContent = '本次实验没有归档 Decisions 请求。';
+      byId('observation-meta').textContent = '本次实验没有归档框图或模型请求。';
       select.onchange = null;
       return;
     }
     state.observationId = id;
     byId('observation-select').value = id;
-    byId('observation-meta').textContent = `${id} · ${observation.calls.length} 次 Decisions 请求`;
-    for (const event of observation.calls) {
+    byId('observation-meta').textContent = `${id} · ${observation.calls.length} 次模型调用`;
+    if (!calls.length) {
+      updateUrl();
+      if (!byId('grounding-images').childElementCount) byId('observation-model-evidence').textContent = `本次观测没有归档 ${provider} 证据。`;
+      select.onchange = null;
+      return;
+    }
+    for (const event of calls) {
       const info = modelCallInfo(event);
-      const option = element('option', '', `#${event.id} · Decisions · ${info.purpose}`);
+      const option = element('option', '', `#${event.id} · ${info.type} · ${info.purpose}`);
       option.value = String(event.id);
       select.append(option);
     }
-    const preferred = observation.calls.find(event => String(event.id) === state.decisionCallId) ?? observation.calls[0];
+    const preferred = selected ?? calls[0];
     select.value = String(preferred.id);
     const show = () => {
       const event = observation.calls.find(item => String(item.id) === select.value);
       state.decisionCallId = select.value;
+      updateUrl();
+      if (!validFilePath(event.data.artifact) && !validFilePath(event.artifact)) {
+        observationEvidence.clear();
+        byId('observation-model-evidence').textContent = '调用事件已记录，原始请求与响应文件未归档。';
+        return;
+      }
       void observationEvidence.show(state.runId, [event]);
     };
     select.onchange = show;
@@ -503,6 +681,9 @@ export function mountReplayPage(root, parameters) {
 
   function showNode(node, event = null) {
     state.selectedNode = { node, event };
+    state.stageId = node.id ?? null;
+    state.eventId = event?.id != null ? String(event.id) : null;
+    updateUrl();
     const events = event ? [event] : node.events;
     const model = event?.kind === 'visual_decisions_call' ? modelCallInfo(event) : null;
     byId('node-title').textContent = model ? `${model.type} · ${model.purpose}` : event?.title ?? node.title;
@@ -517,6 +698,19 @@ export function mountReplayPage(root, parameters) {
     if (model) {
       byId('node-meta').textContent = `事件 #${event.id} · ${Number.isFinite(model.elapsed) ? `${model.elapsed.toFixed(2)} 秒 · ` : ''}${model.failed ? '请求失败' : '实际归档的模型请求与回答'}`;
       void evidence.show(state.runId, [event]).catch(showError);
+    }
+    const timings = baseTrajectoryTimings(events);
+    if (timings.length) {
+      const details = element('details', 'trajectory-timings');
+      details.append(element('summary', '', 'Base 轨迹分段计时'));
+      for (const row of timings) {
+        const values = [[row.overlap ? '预检（提前开始）' : '预检', row.validation],
+          ['控制器调用至返回', row.command], ['开始处理至接受', row.before], ['接受至到位', row.arrival]];
+        const durations = values.filter(([, value]) => value !== null)
+          .map(([label, value]) => `${label} ${value.toFixed(2)} 秒`);
+        details.append(element('p', 'muted', [`事件 #${row.eventId} · 第 ${row.segment} 段`, ...durations].join(' · ')));
+      }
+      byId('node-artifacts').append(details);
     }
     const calls = node.nodes ?? [];
     for (const call of node.calls ?? []) {
@@ -573,7 +767,7 @@ export function mountReplayPage(root, parameters) {
       }
       const observation = state.observations.find(record => record.calls.some(call => call.id === item.id));
       if (observation) {
-        const button = element('button', 'button', '查看 Decisions 输入');
+        const button = element('button', 'button', `查看 ${modelCallInfo(item).type} 证据`);
         button.addEventListener('click', () => {
           state.decisionCallId = String(item.id);
           state.observationId = observation.id;
@@ -610,6 +804,9 @@ export function mountReplayPage(root, parameters) {
   }
 
   async function previewFile(path) {
+    if (!validFilePath(path) || !state.manifest?.files?.some(item => item.path === path)) return;
+    state.file = path;
+    updateUrl();
     const operation = ++state.fileOperation;
     fileEvidence.clear();
     const runId = state.runId;
@@ -651,28 +848,62 @@ export function mountReplayPage(root, parameters) {
   function scheduleRefresh() {
     window.clearTimeout(state.poll);
     const manifest = state.manifest;
-    if (!active || !manifest || (!manifest.busy && manifest.status !== 'running' && !['encoding', 'recording', 'pending'].includes(manifest.video_status))) return;
-    state.poll = window.setTimeout(() => refreshSelected().catch(showError), 3000);
+    if (!active || document.hidden || !manifest || (!manifest.busy && manifest.status !== 'running'
+        && !['encoding', 'recording', 'pending'].includes(manifest.video_status))) return;
+    state.poll = window.setTimeout(() => refreshSelected().catch(showError), manifest.status === 'running' ? 3000 : 12000);
   }
 
-  async function refreshSelected() {
-    if (!state.runId || state.mutating) return;
+  async function refreshSelected(manual = false) {
+    if (!state.runId || !state.manifest || state.mutating) return;
+    if (refreshing) return refreshing;
     const operation = state.operation;
     const base = `/api/experiments/${encodeURIComponent(state.runId)}`;
-    const [manifest, payload] = await Promise.all([request(base), request(`${base}/events`)]);
-    const events = await loadArchivedFailureReport(payload.events ?? [], path => request(fileUrl(manifest.id, path)));
-    if (operation !== state.operation) return;
-    state.manifest = manifest;
-    state.events = events;
-    state.graph = buildExecutionGraph(state.events);
-    state.observations = decisionObservations(events);
-    state.experiments = state.experiments.map(item => item.id === manifest.id ? manifest : item);
-    renderSummary();
-    renderList();
-    renderedViews.clear();
-    renderActiveView();
-    scheduleRefresh();
+    const work = async () => {
+      const activity = await request(`${base}/activity`);
+      if (operation !== state.operation) return;
+      const eventsChanged = activity.events_bytes !== state.eventsBytes;
+      const metadataChanged = ['status','finalized','video_status','name','retention','busy'].some(key =>
+        activity[key] !== (state.manifest[key] ?? null));
+      if (!eventsChanged && !metadataChanged && !manual) return;
+      const [manifest, payload] = await Promise.all([request(base), eventsChanged ? request(`${base}/events`) : null]);
+      const events = payload && await loadArchivedFailureReport(payload.events ?? [], path => request(fileUrl(manifest.id, path)));
+      if (operation !== state.operation) return;
+      const oldFiles = state.manifest.files ?? [], files = manifest.files ?? [];
+      const filesChanged = files.length !== oldFiles.length || files.some((file,i) =>
+        file.path !== oldFiles[i].path || file.size_bytes !== oldFiles[i].size_bytes);
+      state.manifest = manifest;
+      if (events) {
+        state.eventsBytes = payload.events_bytes;
+        state.events = events;
+        state.graph = buildExecutionGraph(events);
+        state.observations = decisionObservations(events);
+        objectCache.clear();
+        renderedViews.clear();
+      } else {
+        if (filesChanged) renderedViews.delete('data');
+        if (metadataChanged) renderedViews.delete('video');
+      }
+      state.experiments = state.experiments.map(item => item.id === manifest.id ? manifest : item);
+      renderSummary();
+      renderList();
+      updateDuration();
+      renderActiveView();
+    };
+    const pending = work().finally(() => { if (refreshing === pending) { refreshing = null; scheduleRefresh(); } });
+    refreshing = pending;
+    return pending;
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (state.playing) updateUrl();
+      stopPlayback();
+      window.clearTimeout(state.poll);
+      if (state.view === 'collision') {
+        collisionOperation++; collisionReplay?.dispose(); collisionReplay = null; renderedViews.delete('collision');
+      }
+    } else if (active) { scheduleRefresh(); renderActiveView(); }
+  });
 
   function renderGraph() {
     policy.show(state.runId, state.events).catch(showError);
@@ -680,10 +911,17 @@ export function mountReplayPage(root, parameters) {
       showNode(node, event);
       if (window.matchMedia?.('(max-width: 1250px)').matches) byId('node-title').scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     });
-    if (!state.selectedNode && stages.length) showNode(stages[0]);
+    const stage = stages.find(s => s.id === state.stageId || (state.eventId && s.events.some(e => String(e.id) === state.eventId))) ?? stages[0];
+    if (stage) {
+      const event = stage.events.find(e => String(e.id) === state.eventId);
+      const button = [...byId('object-timeline').querySelectorAll('button')].find(b =>
+        event ? b.dataset.event === String(event.id) : b.dataset.stage === stage.id);
+      button?.setAttribute('aria-pressed', 'true');
+      showNode(stage, event);
+    }
   }
 
-  async function selectRun(runId, time = 0, { preserveMessages = false } = {}) {
+  async function selectRun(runId, time = 0, { preserveMessages = false, params = new URLSearchParams() } = {}) {
     if (state.mutating) return;
     if (!preserveMessages) clearMessages();
     stopPlayback();
@@ -704,10 +942,13 @@ export function mountReplayPage(root, parameters) {
     state.runId = runId;
     state.manifest = null;
     state.selectedNode = null;
-    state.observationId = null;
-    state.decisionCallId = null;
-    state.objectsId = null;
+    refreshing = null;
+    objectCache.clear();
+    state.database = null;
+    state.eventsBytes = 0;
+    restoreSelection(params);
     state.time = time;
+    savedVideoSecond = -1;
     state.master = null;
     byId('experiment-content').hidden = true;
     byId('empty-selection').hidden = false;
@@ -719,6 +960,7 @@ export function mountReplayPage(root, parameters) {
       const events = await loadArchivedFailureReport(payload.events ?? [], path => request(fileUrl(runId, path)));
       if (operation !== state.operation) return;
       state.manifest = manifest;
+      state.eventsBytes = payload.events_bytes ?? 0;
       state.events = events;
       state.graph = buildExecutionGraph(state.events);
       state.observations = decisionObservations(events);
@@ -750,10 +992,9 @@ export function mountReplayPage(root, parameters) {
   }
 
   async function loadList() {
-    const operation = state.operation;
     const listOperation = ++state.listOperation;
     const payload = await request('/api/experiments?indexed_sizes_only=true');
-    if (operation !== state.operation || listOperation !== state.listOperation) return;
+    if (listOperation !== state.listOperation) return;
     state.experiments = [...(payload.experiments ?? [])].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
     byId('experiment-root').textContent = payload.root ?? '未提供';
     renderList();
@@ -913,6 +1154,8 @@ export function mountReplayPage(root, parameters) {
     video.addEventListener('timeupdate', () => {
       if (video === state.master && state.playing) {
         state.time = clampReplayTime(video.currentTime, state.duration);
+        const second = Math.floor(state.time);
+        if (second !== savedVideoSecond) { savedVideoSecond = second; updateUrl(); }
         synchronizeVideoTimes(tracks.filter(item => item.video !== video && item.available).map(item => item.video), state.time, 0.18);
       }
       updateTime();
@@ -962,7 +1205,7 @@ export function mountReplayPage(root, parameters) {
     if (state.mutating) return;
     clearMessages();
     byId('refresh-list').disabled = true;
-    try { await loadList(); if (state.runId) await refreshSelected(); }
+    try { await loadList(); if (state.runId) await refreshSelected(true); }
     catch (error) { showError(error); }
     finally { byId('refresh-list').disabled = state.mutating; }
   });
@@ -985,7 +1228,7 @@ export function mountReplayPage(root, parameters) {
   byId('graph-zoom-out').addEventListener('click', () => policy.zoom(0.8));
   byId('graph-fit').addEventListener('click', () => policy.fit());
   byId('graph-reset').addEventListener('click', () => policy.reset());
-  byId('objects-snapshot').addEventListener('change', () => { state.objectsId = byId('objects-snapshot').value; showObjects(); });
+  byId('objects-snapshot').addEventListener('change', () => { state.objectsId = byId('objects-snapshot').value; updateUrl(); showObjects().catch(showError); });
   byId('observation-select').addEventListener('change', () => showObservation(byId('observation-select').value));
   byId('observation-seek').addEventListener('click', () => {
     const observation = state.observations.find(item => item.id === state.observationId);
@@ -995,28 +1238,38 @@ export function mountReplayPage(root, parameters) {
     event.preventDefault(); root.classList.toggle('graph-only'); setView('graph'); policy.fit();
   });
   const ready = (initialRun
-    ? Promise.all([selectRun(initialRun, initialTime), loadList()])
+    ? Promise.all([selectRun(initialRun, initialTime, {params: parameters}), loadList()])
     : loadList().then(() => {
       const first = state.experiments[0];
-      if (first) return selectRun(first.id, initialTime);
+      if (first) return selectRun(first.id, initialTime, {params: parameters});
     })).catch(showError);
   return {
     setActive(value) {
+      if (active === value) return;
       active = value;
       if (!active) {
         routeVersion++;
         stopPlayback(); window.clearTimeout(state.poll);
-        collisionOperation++; collisionReplay?.dispose(); collisionReplay = null;
+        collisionOperation++; collisionReplay?.dispose(); collisionReplay = null; renderedViews.delete('collision');
       } else {
         scheduleRefresh();
-        if (state.view === 'collision' && state.runId) showCollision().catch(showError);
+        renderActiveView();
       }
     },
     async navigate(params) {
       const version = ++routeVersion;
       await ready;
       if (!active || version !== routeVersion) return;
-      if (params.has('run') && params.get('run') !== state.runId) await selectRun(params.get('run'), clampReplayTime(params.get('t')));
+      if (params.has('run') && params.get('run') !== state.runId) {
+        await selectRun(params.get('run'), clampReplayTime(params.get('t')), {params});
+      } else if (params.has('run')) {
+        const choices = {snapshot:state.objectsId, entity:state.entityId, version:state.policyId, scope:state.scopeId,
+          stage:state.stageId, event:state.eventId, observation:state.observationId, call:state.decisionCallId, provider:state.evidenceProvider, file:state.file};
+        if (Object.entries(choices).some(([key,value]) => params.has(key) && params.get(key) !== value)) {
+          restoreSelection(params);
+          renderedViews.clear();
+        }
+      }
       if (!active || version !== routeVersion) return;
       root.classList.toggle('graph-only', params.get('standalone') === '1');
       if (REPLAY_VIEWS.includes(params.get('view'))) setView(params.get('view'));

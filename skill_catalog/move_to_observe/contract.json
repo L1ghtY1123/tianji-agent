@@ -1,6 +1,6 @@
 {
   "id": "move_to_observe",
-  "description": "Explicitly plan and execute a configured observation pose or declared wrist alternative. For recovery the program must find missing current identity/geometry/image evidence, confirmed empty hands and a genuinely different pose. Failure/low probability alone is insufficient. All world/self collision, map freshness and execution feedback checks remain required. The graph owns subsequent observation.",
+  "description": "Plan and execute the collision-checked return to the configured observation pose with empty hands and a current map.",
   "inputs": [
     "current_robot_feedback",
     "latest_collision_scene",
@@ -16,7 +16,7 @@
     "observation_pose_ready",
     "grasp_view_ready"
   ],
-  "capability": "Explicitly plan and execute a configured observation pose or declared wrist alternative",
+  "capability": "Return to the configured observation pose",
   "outputs": [
     "observation_pose_ready",
     "grasp_view_ready",
@@ -28,7 +28,6 @@
     "precondition_not_satisfied",
     "missing_measurement_or_evidence",
     "service_or_execution_failure",
-    "viewpoint_requires_visual_limitation",
     "observation_release_evidence_insufficient"
   ],
   "invalidates_observation": true,
@@ -37,35 +36,6 @@
     "observed": false,
     "at_initial_pose": false
   },
-  "argument_rules": [
-    {
-      "when_arguments": {
-        "viewpoint": "configured"
-      },
-      "requires": {},
-      "effects": {
-        "observation_pose_ready": true
-      }
-    },
-    {
-      "when_arguments": {
-        "viewpoint": "wrist_tilt_positive"
-      },
-      "requires": {},
-      "effects": {
-        "observation_pose_ready": false
-      }
-    },
-    {
-      "when_arguments": {
-        "viewpoint": "wrist_tilt_negative"
-      },
-      "requires": {},
-      "effects": {
-        "observation_pose_ready": false
-      }
-    }
-  ],
-  "retry_safe": true,
+  "repeatable": true,
   "captures_observation": false
 }

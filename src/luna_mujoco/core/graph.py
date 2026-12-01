@@ -1,7 +1,18 @@
 """Immutable task requirements and executable graph types; no model or robot calls."""
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+
+SKILL_ENTITY_FIELDS = ('target_id', 'destination_id', 'entity_ids')
+TASK_REFERENCE_FIELDS = ('target_refs', 'source_ref', 'destination_ref', 'work_area_ref', 'allowed_intermediate_refs')
+
+
+def direct_single_transfer(task):
+    """An individual pick and place, without a processing or intermediate placement step."""
+    if not task or task.get('processing') or task.get('work_area_ref') or task.get('allowed_intermediate_refs'):
+        return False
+    return (task.get('scope') == 'ids' and len(task.get('target_refs', ())) == 1
+            or task.get('scope') == 'count' and task.get('quantity') == 1)
 
 
 class StrictModel(BaseModel):
@@ -35,7 +46,7 @@ class TaskSpec(StrictModel):
         'selected INPUT objects. This is not the input object or its processing lineage. '
         'For an object taken from a box, reference the box; for an object taken from a table, '
         'reference the table. Never use a target itself as its own source. Null when the task '
-        'does not specify or imply a shared source; current support is then established separately.'))
+        'does not specify or imply a shared source. Motion planning still checks lift clearance.'))
     destination_ref: str | None = Field(description=(
         'Final destination entity or configured region. Use the configured region ref when it is '
         'the requested final placement area; its supporting table remains a separate entity. '
@@ -43,6 +54,14 @@ class TaskSpec(StrictModel):
         'lineage, including the confirmed output product. It is not the first drop-off point. '
         'A processing input area belongs in work_area_ref; destination_ref must agree with the '
         'required final product delivery in completion_conditions.'))
+    placement_position: Literal['桌面放置位置A', '盒内', '物体上'] | None = Field(default=None,
+        description='Final placement requirement: the requested named square, containment 盒内, or physical support 物体上. Null when no final placement applies.')
+    @field_validator('placement_position', mode='before')
+    @classmethod
+    def migrate_box_position(cls, value):
+        return '盒内' if value == '盒子放置位置A' else value
+
+    placement_quote: str = Field(default='', description='Exact affirmative final placement action clause from the user task, including the placement verb and destination. Empty if no final placement.')
     work_area_ref: str | None = Field(default=None, description=(
         'Intermediate processing or staging area only. Null for direct pick-and-place with no '
         'intermediate operation; do not put the final placement area here.'))
@@ -50,7 +69,7 @@ class TaskSpec(StrictModel):
         'Additional staging references explicitly authorized by the user and compiled now. '
         'Do not invent permission at runtime. Final destination and work_area are already authorized.'))
     unsupported_placement_constraints: tuple[str, ...] = Field(default=(), description=(
-        'Exact user placement clauses that the fixed operator TCP and preserved rotation cannot satisfy. '
+        'Exact user placement clauses that the fixed operator TCP and bound release-mode orientation cannot satisfy. '
         'Nonempty requires supported=false. No runtime language judgment or coordinate search.'))
     visual_completion_conditions: tuple[str, ...] = Field(default=(), description=(
         'Only EXTRA current visual conditions not already proved by verify_grasp/verify_place/verify_unpack receipts. '
@@ -77,6 +96,14 @@ class TaskSpec(StrictModel):
         'completion_requirements; otherwise null. '
         'The runtime verifies actual joint feedback, never RGB judgment alone.'))
     constraints: tuple[str, ...]
+
+    @model_validator(mode='before')
+    @classmethod
+    def read_archived_orientation_option(cls, data):
+        # Older stored task specs carry a retired discretionary yaw option.
+        if isinstance(data, dict) and 'allow_release_yaw_adjustment' in data:
+            return {k: v for k, v in data.items() if k != 'allow_release_yaw_adjustment'}
+        return data
 
     @model_validator(mode='after')
     def consistent_selection(self):
@@ -116,15 +143,8 @@ class SubgraphNode(StrictModel):
 class RouterNode(StrictModel):
     type: Literal['router']
     id: Identifier
-    rule: Literal['visual', 'observation_recovery', 'failure_return'] = Field(default='visual', description=(
-        'visual only for an unresolved CURRENT image fact. observation_recovery '
-        'are deterministic program rules and never call Decisions. Use direct edges for known statuses.'))
-    condition: str = Field(min_length=1, description=(
-        'One atomic evidence question, or one choice among declared recovery branches. '
-        'The no edge must be valid for the full negation of the question. '
-        'Never combine recovery eligibility and selected arm in one condition: '
-        'not (eligible AND arm A) does not mean arm B. Split independent questions '
-        'into separate routers when both are necessary. Does not establish completion facts.'))
+    rule: Literal['visual'] = 'visual'
+    condition: str = Field(min_length=1, description='One atomic question about current visual evidence.')
     choices: tuple[str, ...] = Field(default=(), max_length=64, description=(
         'For branch selection, list the exact outgoing edge.on values, including unknown. '
         'Explain each alternative in condition. Decisions selects one declared alternative. '
@@ -132,6 +152,8 @@ class RouterNode(StrictModel):
 
     @model_validator(mode='after')
     def declared_choices(self):
+        if self.rule == 'visual' and len(set(self.choices) - {'unknown'}) > 3:
+            raise ValueError('visual_router_requires_at_most_three_concrete_branches')
         if self.choices and (len(self.choices) < 2 or len(set(self.choices)) != len(self.choices)
                              or 'unknown' not in self.choices or any(not choice.strip() for choice in self.choices)):
             raise ValueError('router_choices_require_distinct_values_and_unknown')
@@ -145,7 +167,7 @@ class EndNode(StrictModel):
         'Explicit return from this scope. Every subgraph requires an end reached by its final edge; '
         'the last skill never implicitly returns. Parent subgraph-call edges match this status. '
         'An owned subgraph success checks its verified delivery receipts; missing evidence '
-        'returns unknown through an authored edge without replaying the subgraph.'))
+        'ends the run with an unknown result.'))
     reason: str
 
 
@@ -168,7 +190,7 @@ class Edge(StrictModel):
         'Failure and unknown ends return immediately and have no outgoing edges, including self-loops.'))
     max_traversals: int = Field(default=1, ge=1, strict=True, description=(
         'Finite traversal budget for this edge within one scope invocation. '
-        'Set the required retry bound explicitly on every edge participating in a loop. '
+        'Set the traversal bound explicitly on every edge participating in a loop. '
         'Exhaustion returns failure from this scope and the parent follows its declared failure edge.'))
 
 

@@ -1,4 +1,4 @@
-# Tianji Luna MuJoCo web workbench
+# Tianji Agent MuJoCo web workbench
 
 2026-10-30：点云诊断增加 OBB 叠层开关、永久 ID 标签与尺寸/来源列表。原始模式读取 `object_obbs.observed`，碰撞模式读取 `object_obbs.mapped`；绿实线为当前，紫虚线为历史保留，红虚线为动作后失效的旧位置。OBB 与 ESDF 网格范围分别绘制，直接采用后端 `T_frame_obb` 和半尺寸，不用抽样预览点重新拟合。`obb-layer.js` 验证 ID、采集代次、来源与刚体变换；旧快照缺少字段时提示下一次观察建图。只读显示不触发模型、采集或建图。当前没有跨观测 OBB 融合，历史保留框也不是累计 TSDF 的外包框。
 
@@ -10,7 +10,7 @@
 
 `replay-policy.js` displays complete archived Responses policies above the actual workflow, including unexecuted branches and loops. It loads full plan artifacts, preserves revision boundaries for node outcomes, and labels raw model output without an acceptance event as a proposal. This read-only display never invokes a model or robot.
 
-The current Luna demo replay is documented in [the replay guide](../docs/demo-replay.md), including object timelines, archived model images, SAM3 masks and interactive candidate clouds. Local Vite development proxies to `LUNA_DEV_BACKEND_URL`, defaulting to `http://127.0.0.1:8351`. Use the project root README and current deployment scripts for Luna service configuration.
+The current Agent demo replay is documented in [the replay guide](../docs/demo-replay.md), including object timelines, archived model images, SAM3 masks and interactive candidate clouds. Local Vite development proxies to `LUNA_DEV_BACKEND_URL`, defaulting to `http://127.0.0.1:8351`. Use the project root README and current deployment scripts for Agent service configuration.
 
 Standalone Chinese workbench. The main Three.js viewport renders MuJoCo geometry and live poses; it does not compute or simulate robot motion in the browser. UI state, editable scene data, networking, trace rendering, and WebGL rendering are separate modules in `src/`.
 
@@ -26,7 +26,7 @@ The default scene includes an open blue bin as well as the three small objects. 
 
 ## Run and build
 
-Current deployment uses `deploy/demo.compose.yaml` and `deploy/run-demo.sh`; follow the root README for service configuration and source synchronization between `C:/project/tianji-luna-mujoco` and `/home/guangyu/projects/tianji-luna-mujoco`. The frontend uses `LUNA_DEV_BACKEND_URL`.
+Current deployment uses `deploy/demo.compose.yaml` and `deploy/run-demo.sh`; follow the root README for service configuration and source synchronization between `C:/project/tianji-agent` and `/home/guangyu/projects/tianji-agent`. The frontend uses `LUNA_DEV_BACKEND_URL`.
 
 For local frontend bundle verification (the test directory was removed at the user's request):
 
@@ -83,7 +83,7 @@ Three.js integrations follow the pinned package's public `WebGLRenderer`, geomet
 
 `collision-sphere-page.js` 在每次读取完成后等待 500ms 再请求，可暂停跟随或手动刷新；仅使用 GET，不连接任务/场景修改接口。`simulation.manifest_revision` 变化时重新读取 `/api/manifest`，版本不一致则重试，避免新场景网格配旧快照。可单独隐藏球或场景网格、调整球的不透明度。此页核对开夹爪规划几何覆盖，不进行碰撞判定。
 
-## cuRobo 参数与 batch 进度
+## cuRoboV2-Fast 参数与 batch 进度
 
 `planning-settings.js` 读取后端 Pydantic schema，按共享 IK、批量规划、抓取、放置、点云过滤、观察位姿、持物球、执行时间分组生成大字号输入。网页长度 mm、角度 °，API 使用 m/rad。除执行时间外各组默认锁定；点击「解锁高级参数」后才能编辑。执行时间的倍率与停留仍可直接修改。重新锁定只关闭编辑权限，保留未应用草稿；要保存用「应用算法参数」，要丢弃用「重新读取」。三类 seeds 分别是 IK 优化、LM 初始解生成和 TrajOpt 的预算；random seed 是随机序列编号。碰撞间距、抓取几何和执行时间属于项目配置，不能把整个表单称为 SDK 默认值。
 

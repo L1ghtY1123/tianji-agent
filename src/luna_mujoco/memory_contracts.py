@@ -13,7 +13,9 @@ class MemoryData(BaseModel):
 
 class PositionMeasurement(MemoryData):
     observation_id: str = Field(min_length=1)
+    capture_time_s: float | None = None
     position_world_m: Vector3
+    visible_extent_world_m: Vector3 | None = None
     source: str = Field(min_length=1)
 
 
@@ -28,7 +30,7 @@ class ObjectRetirement(MemoryData):
 class ObjectMotionReceipt(MemoryData):
     entity_id: ObjectId
     # holding_confirmed remains readable in historical receipts, not emitted by current execution.
-    kind: Literal['lift_started', 'gripper_load_feedback', 'release_opened', 'release_commanded', 'holding_confirmed']
+    kind: Literal['lift_started', 'grasp_execution_unconfirmed', 'gripper_load_feedback', 'release_opened', 'release_commanded', 'holding_confirmed']
     arm: Literal['A', 'B']
     generation: int
     feedback_time_s: float
@@ -42,7 +44,8 @@ class ObjectRecord(MemoryData):
     kind: Literal['table', 'bin', 'marker', 'cube', 'sphere', 'cylinder', 'object']
     color: str = 'unknown'
     description: str = ''
-    status: Literal['active', 'consumed', 'removed'] = 'active'
+    status: Literal['active', 'consumed', 'removed', 'lost'] = 'active'
+    tracking_loss: dict[str, JsonValue] | None = None
     retirement: ObjectRetirement | None = None
     world_key: str | None = None
     roles: tuple[str, ...] = ()
@@ -64,15 +67,19 @@ class ObjectRecord(MemoryData):
     visibility: Literal['visible', 'unseen', 'unknown', 'occluded'] = 'unknown'
     visual_visibility: str | None = None
     observation_id: str | None = None
+    first_head_relations: dict[str, JsonValue] | None = None
+    last_head_relations: dict[str, JsonValue] | None = None
     last_position_measurement: PositionMeasurement | None = None
     geometry_reference: dict[str, JsonValue] | None = None
     observed_support: dict[str, JsonValue] | None = None
+    observed_landing: dict[str, JsonValue] | None = None
     current_region: str | None = None
     confirmed_observation_id: str | None = None
     transport_status: str | None = None
     last_motion_receipt: ObjectMotionReceipt | None = None
     visual_release: dict[str, JsonValue] | None = None
     container_entry: dict[str, JsonValue] | None = None
+    box_release_feedback: dict[str, JsonValue] | None = None
     transfers: tuple[dict[str, JsonValue], ...] = ()
     processing_history: tuple[str, ...] = ()
     input_entity_id: ObjectId | None = None
@@ -98,6 +105,7 @@ class ObjectObservation(MemoryData):
     observation_id: str = Field(min_length=1)
     entities: tuple[ObjectRecord, ...]
     visible_ids: tuple[ObjectId, ...]
+    searched_ids: tuple[ObjectId, ...] | None = None
     positions: dict[ObjectId, PositionMeasurement] = Field(default_factory=dict)
 
     @model_validator(mode='after')
@@ -105,6 +113,8 @@ class ObjectObservation(MemoryData):
         identifiers = [entity.id for entity in self.entities]
         if len(identifiers) != len(set(identifiers)):
             raise ValueError('duplicate_observed_instance')
+        if self.searched_ids is not None and not set(self.visible_ids) <= set(self.searched_ids) <= set(identifiers):
+            raise ValueError('observation_scope_identity_mismatch')
         if not set(self.visible_ids) <= set(identifiers) or not set(self.positions) <= set(self.visible_ids):
             raise ValueError('measurement_without_observed_identity')
         if any(position.observation_id != self.observation_id for position in self.positions.values()):
@@ -124,8 +134,10 @@ class ObjectOperation(MemoryData):
     last_motion_receipt: ObjectMotionReceipt | None = None
     visual_release: dict[str, JsonValue] | None = None
     container_entry: dict[str, JsonValue] | None = None
+    box_release_feedback: dict[str, JsonValue] | None = None
     transfers: tuple[dict[str, JsonValue], ...] = ()
     observed_support: dict[str, JsonValue] | None = None
+    observed_landing: dict[str, JsonValue] | None = None
     evidence: dict[str, JsonValue] = Field(default_factory=dict)
 
 
@@ -145,6 +157,7 @@ class CollisionLifecycle(MemoryData):
     invalidated_entity_ids: tuple[ObjectId, ...] = ()
     changed_by_operation_ids: tuple[ObjectId, ...] = ()
     retired_entity_ids: tuple[ObjectId, ...] = ()
+    lost_entity_ids: tuple[ObjectId, ...] = ()
     requested_scope: Literal['global', 'local'] | None = None
     strategy_source: str | None = None
     scope_reason: str | None = None

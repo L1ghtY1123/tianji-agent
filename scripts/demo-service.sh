@@ -6,8 +6,8 @@ case "$1" in start|stop|status|logs) ;; *) usage; exit 2 ;; esac
 [[ "${2:-web}" == web || "${2:-web}" == all ]] || { usage; exit 2; }
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
-export LUNA_UID="$(id -u)" LUNA_GID="$(id -g)"
 export TIANJI_AGENT_INSTANCE="${TIANJI_AGENT_INSTANCE:-$(id -un)}"
+export LUNA_UID="$(id -u)" LUNA_GID="$(id -g)"
 if [[ "$1" == start ]]; then
   [[ -f .env ]] || cp .env.example .env
   mkdir -p data/experiments web/node_modules
@@ -30,6 +30,11 @@ if [[ -n "$owner" ]]; then
 fi
 case "$1" in
   start)
+    # The idle web process can reconnect while independent replay encoders retain their container.
+    target_file="$root/data/web-target/active.json"
+    publish_web_target() {
+      "${compose[@]}" config --format json | python3 "$root/src/luna_mujoco/console_target.py" "$target_file"
+    }
     if [[ -n "$owner" && "$(docker inspect -f '{{.State.Running}}' "$container")" == true ]]; then
       current_hash=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$container")
       target_hash=$("${compose[@]}" config --hash web | awk '{print $NF}')
@@ -47,6 +52,19 @@ for key in ("LUNA_BASE_PUBLIC_URL","LUNA_BASE_URL"): print(f"{key}={env[key]}")'
             echo '等待已安排的后台版本发布完成，再切换 Base。'
             flock -s data/.pending-agent-release.lock true
           }
+        fi
+        publish_web_target
+        # A change limited to endpoints needs an idle backend reload. All other
+        # Compose changes still use the normal replacement and archive guard below.
+        old_setting() {
+          docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container" | sed -n "s/^$1=//p"
+        }
+        existing_env_hash=$(LUNA_BASE_URL="$(old_setting LUNA_BASE_URL)" \
+          LUNA_BASE_PUBLIC_URL="$(old_setting LUNA_BASE_PUBLIC_URL)" \
+          "${compose[@]}" config --hash web | awk '{print $NF}')
+        if [[ "$current_hash" == "$existing_env_hash" ]]; then
+          echo '已选择 Agent 的 Base 连接。工作台会在当前任务和本进程的归档结束后重载。'
+          exit 0
         fi
         exec 9>>data/experiments/.foreground.lock
         waited=false
@@ -75,8 +93,9 @@ print(any(unfinished(path) for path in Path("data/experiments").glob("*/manifest
         done
       fi
     fi
+    publish_web_target
     "${compose[@]}" up -d --no-build --wait --wait-timeout 300 web
-    echo 'Tianji Agent  http://192.168.3.4:8350/'
+    echo 'Tianji Agent（Windows 经 SSH 转发）  http://127.0.0.1:8350/'
     ;;
   stop) "${compose[@]}" stop web ;;
   status) "${compose[@]}" ps web ;;

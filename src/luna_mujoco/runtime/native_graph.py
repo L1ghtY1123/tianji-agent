@@ -3,6 +3,7 @@ from copy import deepcopy
 
 from ..core.decisions import GraphDecisionRequest, GraphDecisionResult
 from ..core.graph import Graph
+from ..planning_timing import measured, timed_stage
 from ..core.outcomes import GraphSkillResult
 from .diagnostics import result_details
 from .execution_state import ExecutionState, PolicyStopped, UnhandledSkillResult, result_status
@@ -15,9 +16,9 @@ class NativeGraphExecutor(ExecutionState):
         self.graph = None
         self.nonrepeatable_invocations = set()
         self.call_path = []
-        self.last_failure = None
-        self.unresolved_failures = {}
+        self.active_task_template = None
 
+    @measured('graph_trace_publish')
     def event(self, kind, title, data):
         if self.emit is not None:
             self.emit(kind, title, {'graph_id': self.graph['id'], **deepcopy(data)})
@@ -26,14 +27,12 @@ class NativeGraphExecutor(ExecutionState):
         self.graph = Graph.model_validate(graph.model_dump() if hasattr(graph, 'model_dump') else graph).model_dump()
         result = await self._scope(self.graph)
         if result_status(result) != 'success':
-            raise PolicyStopped(result.get('reason', 'graph_end_failure'), self.last_failure or result)
+            raise PolicyStopped(result.get('reason', 'graph_end_failure'), result)
         return deepcopy(self.results)
 
     async def _scope(self, scope):
         identifier = scope['entry']
         traversals = {}
-        # All failures inside a successfully recovered subgraph are resolved together.
-        scope_key = (*self.call_path, scope['id'], scope.get('input_id'))
         while True:
             if self.check_cancelled is not None:
                 self.check_cancelled()
@@ -43,7 +42,7 @@ class NativeGraphExecutor(ExecutionState):
             node = next(node for node in scope['nodes'] if node['id'] == identifier)
             self.event('policy_node_started', 'node 开始', {'subgraph_id': scope['id'], 'node_id': identifier,
                 'input_id': scope.get('input_id'),
-                'author': 'program' if scope['id'] == 'terminal_failure_return' else 'responses'})
+                'author': 'responses'})
             kind = node['type']
             if kind == 'skill':
                 # Distinct authored calls may reuse a physical operation. A loop
@@ -64,16 +63,7 @@ class NativeGraphExecutor(ExecutionState):
                     raise TypeError('typed_graph_skill_result_required')
                 result = outcome.payload()
                 status = outcome.status
-                if status in {'failure', 'unknown'}:
-                    self.last_failure = {**deepcopy(result), 'node_id': identifier,
-                                         'skill': node['skill'], 'arguments': deepcopy(arguments)}
-                    key = (scope_key, node['skill'], repr(sorted(arguments.items())))
-                    self.unresolved_failures.setdefault(key, deepcopy(self.last_failure))
                 if status == 'success':
-                    self.unresolved_failures.pop((scope_key, node['skill'], repr(sorted(arguments.items()))), None)
-                    if (self.last_failure and self.last_failure.get('skill') == node['skill']
-                            and self.last_failure.get('arguments') == arguments):
-                        self.last_failure = None
                     for name, field in outputs.items():
                         if result.get(field) is None:
                             raise ValueError('declared_result_binding_missing:' + identifier + ':' + field)
@@ -97,8 +87,7 @@ class NativeGraphExecutor(ExecutionState):
                                 edge['max_traversals'] - traversals.get(edge['id'], 0))}
                                 for edge in scope['edges'] if edge['source'] == identifier]
                 request = GraphDecisionRequest(condition=node['condition'], rule=node.get('rule', 'visual'), bindings=deepcopy(self.bindings),
-                    choices=choices, branches=deepcopy(branches), last_result=deepcopy(self.last_result),
-                    last_failure=deepcopy(self.last_failure))
+                    choices=choices, branches=deepcopy(branches), last_result=deepcopy(self.last_result))
                 judgment = await self.judge(request)
                 if not isinstance(judgment, GraphDecisionResult):
                     raise TypeError('typed_graph_decision_result_required')
@@ -108,14 +97,12 @@ class NativeGraphExecutor(ExecutionState):
                         raise ValueError('invalid_policy_judgment:' + identifier)
                     status = verdict.get('value') if verdict['status'] == 'proposed' else 'unknown'
                     if status not in choices:
-                        raise ValueError('undeclared_recovery_choice:' + identifier)
+                        raise ValueError('undeclared_router_choice:' + identifier)
                 else:
                     if verdict.get('status') not in {'yes', 'no', 'unknown'}:
                         raise ValueError('invalid_policy_judgment:' + identifier)
                     status = verdict['status']
                 result = {**deepcopy(verdict), 'success': status != 'unknown'}
-                if status == 'unknown' and self.last_failure is None:
-                    self.last_failure = {'node_id': identifier, **deepcopy(result)}
             else:
                 result = {'status': node['status'], 'success': node['status'] == 'success', 'reason': node['reason']}
                 status = node['status']
@@ -131,20 +118,23 @@ class NativeGraphExecutor(ExecutionState):
                 outcome = {'producer': 'skill:' + node['skill'] if kind == 'skill' else
                     'decisions_router' if kind == 'router' else 'subgraph_return' if kind == 'subgraph' else
                     'owned_completion_receipt_check' if status != node['status'] else 'responses_declared_end',
-                    'reason': result.get('reason'), 'details': result_details(result)}
+                    'reason': result.get('reason'), 'failure_source': result.get('failure_source') or 'task',
+                    'details': result_details(result)}
                 if result.get('required_evidence'):
                     outcome['required_evidence'] = result['required_evidence']
             self.event('policy_node', 'node 完成', {'subgraph_id': scope['id'], 'node_id': identifier,
                 'input_id': scope.get('input_id'), 'status': status, 'reason': result.get('reason'),
                 **({'outcome_evidence': outcome} if outcome else {}),
                 **({'judgment': deepcopy(result)} if kind == 'router' else {})})
-            if kind == 'end' and status == node['status']:
-                if status == 'success':
-                    for key in tuple(self.unresolved_failures):
-                        if key[0] == scope_key:
-                            self.unresolved_failures.pop(key)
+            if status in {'failure', 'unknown'}:
+                failed = {**result, 'node_id': identifier}
+                if kind == 'skill':
+                    failed.update(skill=node['skill'], arguments=arguments)
+                raise PolicyStopped(result.get('reason') or status, failed)
+            if kind == 'end':
                 return result
-            selected = next((edge for edge in scope['edges']
+            with timed_stage('graph_edge_selection'):
+                selected = next((edge for edge in scope['edges']
                              if edge['source'] == identifier and edge['on'] == status), None)
             if selected is None:
                 raise UnhandledSkillResult(identifier, result)
@@ -155,9 +145,8 @@ class NativeGraphExecutor(ExecutionState):
                     'target_id': self.bindings.get('$target'),
                     'details': {'scope_id': scope['id'], 'edge_id': selected['id'],
                                 'traversals': count, 'max_traversals': selected['max_traversals']}}
-                self.last_failure = failure
-                self.event('policy_scope_exhausted', '恢复分支次数已耗尽', failure)
-                return failure
+                self.event('policy_scope_exhausted', '任务图边的执行次数已耗尽', failure)
+                raise PolicyStopped(failure['reason'], failure)
             traversals[selected['id']] = count + 1
             self.event('policy_edge', 'edge 执行', {'subgraph_id': scope['id'], 'edge_id': selected['id'],
                 'source': identifier, 'target': selected['target'], 'on': selected['on'],
@@ -165,15 +154,18 @@ class NativeGraphExecutor(ExecutionState):
             identifier = selected['target']
 
     async def _subgraph(self, scope):
-        task = self.bind(scope['task'])
-        if task is None:
+        if scope['task'] is None:
             return await self._scope(scope)
+        task = self.bind_task(scope['task'])
         identifier = self.bind(scope['input_id'])
         targets = list(self.resolve_target_ids()) if self.resolve_target_ids else self.target_ids
         pending = self.is_target_pending is None or self.is_target_pending(identifier)
         if identifier not in targets or not pending:
             return {'status': 'success', 'success': True, 'skipped': True, 'input_id': identifier}
         outer_bindings = deepcopy(self.bindings)
+        grounded_at_entry = bool(self.entity_refs)
+        previous_template = self.active_task_template
+        self.active_task_template = scope['task']
         self.bindings = {key: value for key, value in self.bindings.items() if key not in self.output_names}
         self.bindings.update({'$target': identifier, '$source': task['source_ref'],
             '$destination': task['destination_ref'], '$work_area': task.get('work_area_ref')})
@@ -188,6 +180,12 @@ class NativeGraphExecutor(ExecutionState):
                 self.event('object_task_completed', 'subgraph 完成', {'subgraph_id': scope['id'], 'input_id': identifier})
             return result
         finally:
-            self.bindings = {key: self.bind(value) for key, value in outer_bindings.items()}
+            self.active_task_template = previous_template
+            self.bindings = outer_bindings
+            if self.entity_refs and not grounded_at_entry:
+                for key in self.scope_variables:
+                    value = self.bindings.get(key)
+                    if isinstance(value, str) and value in self.entity_refs:
+                        self.bindings[key] = self.bind(value)
             if self.object_task_context:
                 await self.object_task_context(None)

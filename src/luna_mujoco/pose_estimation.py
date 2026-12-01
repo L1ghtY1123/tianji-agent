@@ -4,7 +4,7 @@ CAD poses are hypotheses only. This module never changes collision geometry,
 placement regions, objects identity, or robot execution.
 """
 import numpy as np
-from tianji_foundationpose.contracts import PoseError, validate_pose
+from foundationpose_service.contracts import PoseError, validate_pose
 
 # FoundationPose accepts metric depth only in [0, 65.535], with zero invalid.
 POSE_TRANSPORT_MAX_DEPTH_M = 65.535
@@ -39,12 +39,11 @@ def snapshot_view(view):
 
 
 class CadPoseEstimator:
-    def __init__(self, pose_client=None, segmentation_client=None):
+    def __init__(self, pose_client=None):
         if pose_client is None:
             from .foundationpose_tracking import FoundationPoseTrackingClient
             pose_client = FoundationPoseTrackingClient()
         self.pose_client = pose_client
-        self.segmentation_client = segmentation_client
 
     def estimate_instance(self, view, mask, score, *, model_id, mask_capture_id, mask_camera_id, tracking_seed=None):
         view = snapshot_view(view)
@@ -72,20 +71,3 @@ class CadPoseEstimator:
                 "robot_generation":view["robot_generation"],
                 "depth_transport":view["depth_transport"],
                 "capture_time":view["capture_time"],"usage":"pose_hypothesis_only"}
-
-    def segment_and_estimate(self, view, text, *, model_id):
-        """Caller explicitly binds model_id; every SAM3 instance remains separate."""
-        # Validate for segmentation, but retain original depths for the per-pose
-        # snapshot so transport filtering evidence is not lost on a second pass.
-        segmentation_view = snapshot_view(view)
-        segmenter = self.segmentation_client
-        if segmenter is None:
-            import os
-
-            from sam3_service.image_client import Sam3ImageClient
-            segmenter = Sam3ImageClient(os.getenv('LUNA_SAM3_URL', 'http://127.0.0.1:8322'))
-        detections = segmenter.segment(segmentation_view["rgb"],text,
-                                       round(segmentation_view["capture_time"]*1_000_000))
-        return [self.estimate_instance(view,detection["mask"],detection["score"],model_id=model_id,
-                    mask_capture_id=view["frame_id"],mask_camera_id=view["camera_id"])
-                for detection in detections]

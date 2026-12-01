@@ -1,6 +1,6 @@
 """Replay shared sphere templates in their actual link frames, without fitting.
 
-Templates come from frozen cuRobo fitting results. Orthogonal transformations may
+Templates come from frozen cuRoboV2-Fast fitting results. Orthogonal transformations may
 reflect or rotate the centers, but never scale or modify their radii.
 """
 

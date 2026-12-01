@@ -1,7 +1,7 @@
 const GROUPS = {
   grasp: ['抓取 Approach / Lift', '设置抓取候选和接近、抓取、提升的几何条件。'],
-  place: ['放置区域与三段轨迹', 'XY 为配置正方形中心。Z 按物体最低点高于桌面 10 mm 或容器顶面 100 mm 计算。'],
-  vla: ['VLA 输入区域', '设置桌面不可见正方形的中心世界坐标 X/Y 和边长，单位米。放置后用三相机 RGBD 实测物体位置核验区域；VLA 保留既有姿态，并要求双臂到达配置的起始位姿。Responses 会收到这些前提。'],
+  place: ['放置点与三段轨迹', 'XY 取指定点。释放高度为实测桌面或盒口高度加目标物高与冗余。容器使用配置俯角，桌面保持抓取姿态。'],
+  vla: ['VLA 加工工位', '设置拆包设备的固定输入中心和加工范围。'],
   filter: ['可见点云过滤（默认关闭）', '只处理 RGBD 实测点；统计或半径过滤不能保证去除密集浮岛。DBSCAN 仅诊断点簇，不按点簇大小或桌面连通性删除障碍。'],
   attachment: ['持物碰撞球', '允许1–31个球，默认24。覆盖实测及明确标注的尺寸先验补全，保留不确定度和余量；允许与同手夹爪组件接触，继续检查相机支架、上游、异臂和世界。'],
   verification: ['夹爪执行诊断', '位置与速度窗口用于执行稳定性诊断。抓取和放置结果由视觉核验。'],
@@ -9,13 +9,13 @@ const GROUPS = {
 };
 
 const CATEGORIES = {
-  common: ['常用', '执行倍率、夹爪开合时长、容器释放区域与 VLA 输入位置。修改后需应用，下一次任务使用。'],
+  common: ['常用', '执行倍率、夹爪开合时长、盒口释放参数与桌面放置位置A。修改后需应用，下一次任务使用。'],
   experimental: ['模型与观测配置', '按工作台调整几何、持物碰撞球与点云过滤设置。'],
 };
 
 export function planningFieldCategory(name, field) {
   if (name === 'self_collision_check' || field.group === 'observation' || name.startsWith('observation.')) return 'system';
-  return ['execution', 'vla'].includes(field.group) || name.startsWith('container_release_') ? 'common' : 'experimental';
+  return ['execution', 'vla'].includes(field.group) || name.startsWith('table_position_') || name.startsWith('container_release_') || name === 'place_bottom_clearance_m' ? 'common' : 'experimental';
 }
 
 function choiceLabel(value, field) {
@@ -37,18 +37,18 @@ export function planningFieldMetadata(name, field) {
     trajopt_num_seeds: '每目标轨迹优化起点数；项目要求不大于 IK seeds。',
     self_collision_check: '当前机器人自身碰撞检查状态；此处只读。',
   };
-  // Verified against the installed, pinned cuRobo SDK. These are interface-specific.
+  // Verified against the installed, pinned cuRoboV2-Fast SDK. These are interface-specific.
   const officialDefaults = {
-    ik_num_seeds: 'cuRobo 单问题官方默认 32',
-    ik_seed_solver_num_seeds: 'cuRobo LM 官方默认 32',
-    trajopt_num_seeds: 'cuRobo 单问题官方默认 4',
-    ik_position_threshold_m: 'cuRobo IK 官方默认 5 mm',
-    ik_rotation_threshold_rad: 'cuRobo IK 官方默认 0.05 rad（约 2.865°）',
+    ik_num_seeds: 'cuRoboV2-Fast 单问题官方默认 32',
+    ik_seed_solver_num_seeds: 'cuRoboV2-Fast LM 官方默认 32',
+    trajopt_num_seeds: 'cuRoboV2-Fast 单问题官方默认 4',
+    ik_position_threshold_m: 'cuRoboV2-Fast IK 官方默认 5 mm',
+    ik_rotation_threshold_rad: 'cuRoboV2-Fast IK 官方默认 0.05 rad（约 2.865°）',
   };
   return {
     defaultValue: field.default === undefined ? '未由 schema 提供' : `${displayPlanningValue(field.default, field)}${unit}`,
     range: choices ? choices.map(value => choiceLabel(value, field)).join(' / ') : bounds.length ? `${bounds.join('，')}${unit}` : '由后端校验',
-    source: field.official_default ? 'cuRobo v0.9.0 官方默认值' : planningFieldCategory(name, field) === 'system' && name !== 'self_collision_check'
+    source: field.official_default ? 'cuRoboV2-Fast v0.9.0 官方默认值' : planningFieldCategory(name, field) === 'system' && name !== 'self_collision_check'
       ? '项目标定 resources/observation_poses.json；范围来自机器人 URDF'
       : `项目 schema · src/luna_mujoco/planning_settings.py${officialDefaults[name] ? `；${officialDefaults[name]}（锁定 SDK）` : '；项目采用值，不代表所有官方接口默认'}`,
     impact: descriptions[name] ?? field.description ?? '应用后供下一次任务使用；Reset 保留已应用值。',

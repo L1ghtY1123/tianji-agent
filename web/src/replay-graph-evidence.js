@@ -2,12 +2,19 @@
 // is never an execution; each visit to a repeated node remains a separate row.
 export function graphEvidence(events, graph = null) {
   const evidence = { nodes: new Map(), edges: new Map(), visits: [], calls: new Map(), runEnd: null };
+  const scopes = graph ? [graph, ...graph.subgraphs] : [];
+  const definitions = new Map(scopes.flatMap(scope =>
+    scope.nodes.map(node => [`${scope.id}:${node.id}`, node])));
+  const edgeDefinitions = new Map(scopes.flatMap(scope =>
+    scope.edges.map(edge => [`${scope.id}:${edge.id}`, edge])));
   const active = new Map();
   for (const event of events ?? []) {
     const data = event.data ?? {};
     if (event.kind === 'run_end') evidence.runEnd = data;
+    if (graph && data.graph_id && data.graph_id !== graph.id) continue;
     const key = `${data.subgraph_id}:${data.node_id}`;
     if (event.kind === 'policy_node_started') {
+      if (graph && !definitions.has(key)) continue;
       const visit = { order: evidence.visits.length + 1, nodeId: data.node_id, scopeId: data.subgraph_id,
         start: event.t_s, eventId: event.id, targetId: event.target_id, inputId: data.input_id, status: 'running' };
       evidence.visits.push(visit);
@@ -21,6 +28,8 @@ export function graphEvidence(events, graph = null) {
     }
     if (event.kind === 'policy_edge') {
       const edgeKey = `${data.subgraph_id}:${data.edge_id}`;
+      const edge = edgeDefinitions.get(edgeKey);
+      if (graph && (!edge || edge.source !== data.source || edge.target !== data.target)) continue;
       const history = evidence.edges.get(edgeKey) ?? [];
       history.push(event); evidence.edges.set(edgeKey, history);
       const visit = active.get(`${data.subgraph_id}:${data.source}`);
@@ -40,8 +49,6 @@ export function graphEvidence(events, graph = null) {
     for (const visit of evidence.visits) if (visit.status === 'running') visit.status = 'interrupted';
   }
   if (graph) {
-    const scopes = [graph, ...graph.subgraphs];
-    const definitions = new Map(scopes.flatMap(scope => scope.nodes.map(node => [`${scope.id}:${node.id}`, node])));
     for (const scope of graph.subgraphs) {
       const calls = evidence.visits.filter(visit => definitions.get(`${visit.scopeId}:${visit.nodeId}`)?.subgraph_id === scope.id)
         .map((visit, index) => ({id: String(visit.eventId), number: index + 1,

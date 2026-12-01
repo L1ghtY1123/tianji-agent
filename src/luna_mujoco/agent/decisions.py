@@ -1,4 +1,5 @@
-"""Typed judgments: measured gripper states first, unresolved visual facts via Decisions."""
+"""Typed judgments: semantic visual facts via Decisions."""
+import hashlib
 import json
 import math
 from copy import deepcopy
@@ -28,26 +29,50 @@ class DecisionsJudgments(VisualAPI):
                 records.append(result['evidence'])
             return {'judgments': judgments,
                     'evidence': merge_decision_evidence(records, capture, 'semantic_judgments')}
+        request = requests[0]
+        if isinstance(request, ChoiceRequest) and len(request.choices) > 3:
+            # Candidate IDs are compared with the full scene. Only two are offered at a time.
+            end = request.choices[-1]
+            if end != 'no_matching_target':
+                raise VisualDecisionError('large_choice_requires_explicit_none')
+            records, winners = [], []
+            candidates = request.choices[:-1]
+            for start in range(0, len(candidates), 2):
+                options = (*candidates[start:start+2], end)
+                part = request.model_copy(update={'choices': options,
+                    'instructions': request.instructions + ' Consider the full comparison set. Select the final option if the globally qualifying subject is outside this pair.',
+                    'descriptions': {v: request.descriptions[v] for v in options if v in request.descriptions}})
+                result = self.judge(capture, requests=[part], context=context, reference=reference)
+                records.append(result['evidence'])
+                verdict = result['judgments'][request.name]
+                if verdict.get('status') != 'known':
+                    break
+                if verdict.get('value') != end:
+                    winners.append(result)
+            else:
+                if len(winners) == 1:
+                    result = winners[0]
+                elif winners:
+                    finalists = tuple(row['judgments'][request.name]['value'] for row in winners)
+                    options = (*finalists, end)
+                    final = request.model_copy(update={'choices': options,
+                        'descriptions': {v: request.descriptions[v] for v in options if v in request.descriptions}})
+                    result = self.judge(capture, requests=[final], context=context, reference=reference)
+                    records.append(result['evidence'])
+            combined = merge_decision_evidence(records, capture, 'semantic_judgments')
+            calls = [ref for record in records for ref in record.get('comparison_requests', [record['request_hash']])]
+            decisive = result['evidence']
+            combined['question_requests'][request.name] = decisive.get('question_requests', {}).get(request.name, {
+                'request_hash': decisive['request_hash'], 'observation_id': capture['observation_id']})
+            combined.update(comparison_requests=calls, request_hash=hashlib.sha256(json.dumps(calls).encode()).hexdigest())
+            return {**result, 'evidence': combined}
         from ..raw_visual_input import capture_content, gripper_detail_content, reference_content
 
         context = deepcopy(context)
-        position_checks = {}
-        if requests[0].name in {'object_held', 'failure_gripper_holds'}:
-            from ..robot_skills.grasp_verification import holding_from_feedback
-
-            arms = ('A', 'B') if requests[0].name == 'failure_gripper_holds' else (context['selected_arm'],)
-            position_checks = {arm: holding_from_feedback(capture, arm) for arm in arms}
-            context['gripper_feedback'] = [check['feedback'] for check in position_checks.values()]
-            arms = tuple(arm for arm, check in position_checks.items() if check['requires_visual'])
-            held = any(check['status'] == 'yes' for check in position_checks.values())
-            empty = all(check['status'] == 'no' for check in position_checks.values())
-            if held or empty or not arms:
-                status = 'yes' if held else 'no' if empty else 'unknown'
-                return {'judgments': {requests[0].name: {'status': status,
-                    'source': 'measured_gripper_position', 'per_arm': position_checks}},
-                    'evidence': {'source': 'measured_gripper_position',
-                        'observation_id': capture['observation_id'], 'generation': capture.get('generation'),
-                        'gripper_feedback': context['gripper_feedback'], 'questions': [], 'answers': []}}
+        if request.name == 'object_held':
+            from ..robot_skills.grasp_verification import gripper_feedback_state
+            arms = (context['selected_arm'],)
+            context['gripper_feedback'] = [gripper_feedback_state(capture, arm) for arm in arms]
         query = DecisionQuery.model_validate_json(json.dumps({
             'observation_id': capture['observation_id'], 'generation': capture.get('generation'),
             'question': requests[0].model_dump(mode='json'),
@@ -65,6 +90,8 @@ class DecisionsJudgments(VisualAPI):
             'rules': 'Answer only this question from the supplied evidence. Each image has adjacent camera, capture and modality metadata. '
                 'Full views use the effective workspace scope. Crops, when supplied, identify their source pixel rectangle. '
                 'Masks and depth, when supplied, are separate images with their camera/time and encoding. '
+                'The scene paragraph is dated initial context. Use current evidence for current facts. '
+                'Directional language uses camera 3: image left/right/up/down; front means nearer the head lens. '
                 'Task instructions describe a request, not an observed outcome. Reference images are dated. '
                 'Yellow labelled boxes identify the queried subjects. Workspace-masked regions are unobserved. '
                 'Dark or black object surfaces remain valid visual evidence. '},
@@ -75,17 +102,26 @@ class DecisionsJudgments(VisualAPI):
             if not camera_ids or any(camera not in capture['views'] for camera in camera_ids):
                 raise VisualDecisionError('decisions_required_camera_missing')
             visual_capture = {**capture, 'views': {camera: capture['views'][camera] for camera in camera_ids}}
-        if requests[0].name in {'object_held', 'failure_gripper_holds'}:
+        if requests[0].name == 'object_held':
             for arm in arms:
                 camera = {'A': '2', 'B': '1'}[arm]
                 detail = gripper_detail_content(capture, arm)
-                content.extend(detail or capture_content(
-                    {**capture, 'views': {camera: capture['views'][camera]}}, modalities=('rgb',)))
+                if detail:
+                    content.extend(detail)
+                else:
+                    content.extend(capture_content({**capture, 'views': {camera: capture['views'][camera]}}, modalities=('rgb',)))
         else:
             content.extend(capture_content(visual_capture, modalities=modalities,
                 masks=context.get('visual_masks'), boxes=context.get('visual_boxes'), camera_order=(primary,) if primary else (),
-                subject_crops=context.get('subject_crops', False)))
-        content.extend(reference_content(reference if requests[0].name not in {'object_held', 'failure_gripper_holds'} else None,
+                subject_crops=context.get('subject_crops', False), regions=context.get('visual_regions')))
+            if context.get('visual_regions'):
+                from ..raw_visual_input import placement_detail_content
+                detail = (placement_detail_content(visual_capture, context['visual_regions'],
+                          context.get('visual_masks', {}), context['target_id'], context['support_entity_id'])
+                          if context.get('verification_scope') == 'placement_relation' else [])
+                content.extend(detail or capture_content({**capture, 'views': {'3': capture['views']['3']}},
+                                                         modalities=('rgb',)))
+        content.extend(reference_content(reference if requests[0].name != 'object_held' else None,
             modalities=tuple(context.get('reference_modalities', ('rgb',))), current_capture=capture,
             subject_crops=context.get('verification_scope') == 'grasp_result'))
         image_capture = visual_capture
@@ -108,13 +144,7 @@ class DecisionsJudgments(VisualAPI):
                 expected_type = 'choice' if isinstance(request, ChoiceRequest) else 'predicate'
                 if (isinstance(answer, dict) and answer.get('name') == request.name
                         and answer.get('type') == 'refusal'):
-                    judgments[request.name] = {'status': 'unknown', 'reason': 'model_refusal'}
-                    if isinstance(request, ChoiceRequest):
-                        judgments[request.name]['value'] = 'unknown'
-                    for check in evidence.get('diagnostic_checks', []):
-                        if check.get('name') == request.name:
-                            check.update(status='unknown', reason='model_refusal')
-                    continue
+                    raise VisualDecisionError('decision_service_refusal')
                 if (not isinstance(answer, dict) or answer.get('name') != request.name
                         or answer.get('type') != expected_type):
                     raise VisualDecisionError('decisions_invalid_answer')
@@ -145,9 +175,8 @@ class DecisionsJudgments(VisualAPI):
                                               'value': value if known else 'unknown', 'confidence': probability}
                     continue
                 status = predicate_status(probability)
-                if status == 'no' and any(check['status'] == 'unknown' and not check['requires_visual']
-                                          for check in position_checks.values()):
-                    status = 'unknown'
+                if status == 'unknown':
+                    raise VisualDecisionError('decision_predicate_exact_tie_without_selection')
                 judgments[request.name] = {'status': status, 'probability': probability}
             for check in evidence.get('diagnostic_checks', []):
                 if check['name'] in judgments:

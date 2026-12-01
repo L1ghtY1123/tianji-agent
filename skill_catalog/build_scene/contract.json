@@ -1,6 +1,6 @@
 {
   "id": "build_scene",
-  "description": "Initialize a full map when needed or explicitly requested by observe_scene(full_collision_survey=true). A full map requires both arms at the configured pose for all three exposures and publication. With an existing complete map, patch by permanent ID even at the observation pose. Rebuild new or moved obstacles using FoundationPose for registered CAD and masked-depth TSDF for unknown shapes. Retain stationary layers with their original capture, including visible partial surfaces. Keep a moved but unseen layer stale and update only measured anonymous workspace cells.",
+  "description": "Build a global map for the initial triplet and for a verified next input at the configured dual-arm observation pose. The first hardware map uses measured task-start joints. Check both arms at capture, all three exposures and publication within 1 degree. Before returning, patch changed layers by permanent ID using the release triplet. Rebuild new or moved obstacles using FoundationPose for registered CAD and a measured object OBB for unknown shapes. Retain stationary layers with their original capture, including visible partial surfaces. For a local update, send masks for changed or explicitly invalidated instance layers. A selected target can also supply a mask while retaining its published geometry. Reuse other published layers by ID and integrate current head-camera depth for anonymous obstacles. Reuse each stationary table cuboid. Fit a visible stationary table again only for a required visual landing check. Visual fitting does not invalidate a collision layer. For an unseen object with a verified container release, reserve the measured container bounds with clearance for protrusion. Other unmeasured changed layers remain stale. A local update requires a complete global parent. Only registered objects from the current task declarations can contribute instance OBB. Fuse anonymous fixed-head depth after masking the robot and registered geometry. Use head depth alone to filter mixed edge samples between nearby measured model surfaces; retain locally supported surfaces and unobserved history. Align each measured tabletop cuboid with its fitted plane. 匿名层只融合头部深度。全局和局部图在合并当前及历史 TSDF 后按实测模型剔除体素，再重算 ESDF。实心 OBB、cuboid 的每面沿自身轴向外扩 0.02 m；实心 CAD 剔除网格实体和真实三角面外 0.02 m 的距离带，敞口盒沿实际盒壁和盒底剔除。敞口盒保留离开盒底和盒壁的独立障碍。",
   "inputs": [
     "current_objects_observation",
     "selected_target_if_requested",
@@ -10,13 +10,12 @@
   ],
   "requires": {
     "observed": true,
-    "grasp_held": false,
-    "recovery_needed": false
+    "grasp_held": false
   },
   "provides": [
     "scene_available"
   ],
-  "capability": "Publish database-version-bound collision geometry: measured table cuboids, registered CAD and unknown object ESDF from current masked-depth TSDF",
+  "capability": "Publish database-version-bound collision geometry: measured table cuboids, registered CAD and masked-depth object OBB and anonymous fixed-head TSDF/ESDF",
   "outputs": [
     "scene_available",
     "mode_dependent_scene_ready_and_views_ready",
@@ -69,6 +68,6 @@
       }
     }
   ],
-  "retry_safe": true,
+  "repeatable": true,
   "captures_observation": false
 }

@@ -25,7 +25,7 @@ TCP_FRAMES = {'A': 'gripper_front_A', 'B': 'gripper_front_B'}
 
 
 def front_tool_robot_config(robot, arms):
-    """Public cuRobo fixed-tool configuration; physical URDF links stay unchanged."""
+    """Public cuRoboV2-Fast fixed-tool configuration; physical URDF links stay unchanged."""
     result = deepcopy(robot)
     kin = result['robot_cfg']['kinematics']
     for arm in arms:

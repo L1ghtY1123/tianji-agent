@@ -1,5 +1,5 @@
 # identify_target
 
-Bind the selected permanent instance with current associated geometry. Reuse verified current support or a uniquely measured numerical support. If support remains unresolved, ask one original-RGB/separate-mask choice among the current supports; do not run a predicate followed by another choice. Return unknown or rejected explicitly. New observation invalidates current support proof until re-established. No motion or capture.
+Bind the selected permanent ID to the current observation. Check any required original source against current registered geometry. Use measured table or object contact for on, and the registered CAD floor polygon and rim height in box coordinates for in. Source containment and grasp floor height use the measured box tilt. The destination floor center is transformed with the registered CAD pose. Evidence missing or ambiguous yields unknown for bounded graph observation. An unspecified source adds no unique-parent prerequisite. Motion planning checks lift clearance independently.
 
-The executable parameter schema, facts, result bindings and outcomes come from the registered contract. See [current visual decision policy](../../docs/raw-decisions-20261111.md).
+The executable parameters and effects are defined in the registered contract.

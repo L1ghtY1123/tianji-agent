@@ -1,6 +1,6 @@
 """Reproduce the measured Link4 correction with project-side CPU sphere fitting.
 
-This is an offline geometry tool, not a cuRobo fitting implementation. Its fixed
+This is an offline geometry tool, not a cuRoboV2-Fast fitting implementation. Its fixed
 reference attachment came from recorded visible RGBD points. Runtime attachment
 fitting, collision buffers and collision exclusions are not changed here.
 """

@@ -36,7 +36,7 @@ def release_memory_changes(entity, execution, attempt, result):
             return {}
         return {'container_entry': deepcopy(entry), 'current_region': destination_ref,
             'confirmed_observation_id': None, 'observed_support': None,
-            'transport_status': entry['placement_outcome'], 'transfers': ({
+            'transport_status': 'confirmed', 'transfers': ({
                 'destination_id': execution['destination_id'], 'destination_ref': destination_ref,
                 'transfer_index': len(entity.get('transfers', [])), 'arm': execution['arm'],
                 'observation_id': entry['observation_id'], 'release_feedback_id': feedback,
@@ -60,17 +60,6 @@ def release_memory_changes(entity, execution, attempt, result):
         release['assessment'] = {key: deepcopy(visual[key]) for key in (
             'observation_id', 'generation', 'request_hash', 'measurement_hash', 'execution_evidence_id', 'source', 'judgments', 'diagnostic_checks',
             'support_entity_id', 'placement_outcome') if key in visual}
-        judgments = visual.get('judgments', {})
-        support = visual.get('support_entity_id')
-        if (support and visual.get('placement_outcome') == 'direct_success'
-                and judgments.get('place_result') == 'yes' and judgments.get('target_released') == 'yes'):
-            changes['observed_support'] = {
-                'support_entity_id': support, 'observation_id': visual['observation_id'],
-                'generation': visual.get('generation'),
-                **{k: visual[k] for k in ('request_hash', 'measurement_hash') if visual.get(k)},
-                'source': visual['source'], 'judgments': {
-                    'place_result': 'yes', 'target_released': 'yes'},
-                'scope': 'support_only_not_requested_subregion_completion'}
     confirmed = result.get('success') is True and visual.get('status') == 'at_destination' and bound_visual
     if confirmed and not release.get('confirmed_observation_id'):
         observation_id = visual['observation_id']
@@ -110,7 +99,18 @@ def observation_update(observation, existing):
         if identifier not in entities:
             entities[identifier] = deepcopy(entity)
     positions = {}
-    visible = []
+    visible = set()
+    evidence = observation.get('visual_identity', {}).get('evidence', {})
+    if (evidence.get('source') == 'rgbd_instance_association'
+            and evidence.get('registration_basis') == 'scene_association_v3'
+            and evidence.get('observation_id') == observation['observation_id']
+            and evidence.get('generation') == observation.get('generation')):
+        for group_id, identifier in evidence.get('committed_group_ids', {}).items():
+            proposal = (entities.get(identifier) or {}).get('current_identity_proposal') or {}
+            if (proposal.get('source') == 'confirmed_rgbd_group' and proposal.get('group_id') == group_id
+                    and proposal.get('observation_id') == observation['observation_id']
+                    and proposal.get('generation') == observation['generation'] and proposal.get('boxes')):
+                visible.add(identifier)
     for obj in observation['objects']:
         identifier = obj['id']
         if not identifier.isascii() or not identifier.isdecimal():
@@ -125,15 +125,19 @@ def observation_update(observation, existing):
             entity['segmentation_query'] = {
                 'kind': obj['kind'], 'color': obj.get('color', 'unknown'), 'prompt': obj['segmentation_prompt']}
         entities[identifier] = entity
-        visible.append(identifier)
+        visible.add(identifier)
         position = measured_position(obj)
         if position is not None:
+            measurement = entity.get('last_position_measurement') or {}
+            extent = (measurement.get('visible_extent_world_m')
+                      if measurement.get('observation_id') == observation['observation_id'] else None)
             positions[identifier] = PositionMeasurement(observation_id=observation['observation_id'],
-                position_world_m=tuple(position.tolist()), source=obj.get('position_source', 'rgbd_visible_surface'))
+                capture_time_s=observation.get('time'),
+                position_world_m=tuple(position.tolist()), visible_extent_world_m=extent, source=obj.get('position_source', 'rgbd_visible_surface'))
     return ObjectObservation(observation_id=observation['observation_id'],
         entities=tuple(restored_object_record(entity) for key, entity in entities.items()
                        if key.isascii() and key.isdecimal()),
-        visible_ids=tuple(visible), positions=positions)
+        visible_ids=tuple(sorted(visible)), positions=positions, searched_ids=evidence.get('searched_ids'))
 
 
 def geometry_update(observation):
@@ -185,9 +189,10 @@ def perception_motion_context(object_memory, spatial_memory):
             for identifier, record in object_memory.entities().items() if record['status'] == 'active'}
 
 
-def execution_snapshot(task_progress, object_memory, geometry_measurements, planning_regions):
+def execution_snapshot(task_progress, object_memory, geometry_measurements, planning_regions, *, memory=None):
     """Compose the workbench response without giving either memory a task dependency."""
-    memory = object_memory.snapshot()
+    if memory is None:
+        memory = object_memory.snapshot()
     entities = memory['entities']
     measurements = {key: row.model_dump(mode='json', exclude_none=True)
                     for key, row in geometry_measurements.items()}

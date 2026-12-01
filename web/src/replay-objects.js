@@ -1,0 +1,222 @@
+import { SKILL_LABELS } from './replay-labels.js';
+
+const words = {pink:'粉色', black:'黑色', blue:'蓝色', white:'白色', gray:'灰色', object:'物体', bin:'盒子', table:'桌面',
+  active:'已登记，可继续跟踪', lost:'已记录跟踪中断', removed:'已从场景移除', retired:'已退出跟踪', consumed:'加工已消耗', visible:'已在这次观测中确认此 ID', observed:'已观测',
+  unseen:'这次观测未能确认此 ID', occluded:'已记录遮挡', unknown:'尚无判断', held:'夹爪已确认持有', placed:'已放置',
+  confirmed:'交付回执已确认', position_unconfirmed:'物体当前位置待观测', awaiting_visual_confirmation:'已释放，交付待核验', execution_assumed:'根据到位释放及空爪反馈确认交付', left_of:'左侧', right_of:'右侧',
+  above:'上方', below:'下方', in_front_of:'前方（近镜头）', behind:'后方（远离镜头）',
+  first_head_camera_relations:'首次头部相机方位', head_camera_relations:'头部相机方位',
+  scene_visibility:'更新本次身份识别结果', post_release_position_unconfirmed:'释放后未确认当前位置',
+  geometry_policy_bound:'登记几何建模方式', instance_registered:'分配永久实例编号', processing_result:'登记加工结果',
+  instance_rgbd_grounded:'登记本帧 RGBD 实例掩码', observed_support:'观测到支撑面', observed_landing:'放置后实测落点', grasp_verified:'抓取核验',
+  lift_started:'开始抬升', grasp_execution_unconfirmed:'抓取执行未确认', release_commanded:'已下发释放', released:'已释放'};
+function word(value) { return words[value] ?? SKILL_LABELS[value] ?? value; }
+const cameras = {'1':'右腕相机（1）', '2':'左腕相机（2）', '3':'头部相机（3）'};
+const positionSources = {current_single_view_extent_center:'参考视角可见点范围的中心',
+  registered_cad_pose:'配准后的 CAD 模型原点', multiview_depth_obb_center:'实测点云的 OBB 中心',
+  single_view_depth_obb_center:'单视角实测点云的 OBB 中心', rgbd_visible_surface:'RGBD 可见表面测量'};
+const identitySources = {empty_registry_and_confirmed_current_group:'首帧掩码登记',
+  new_measured_subject_without_compatible_history:'按旧版规则登记新实例', same_committed_capture:'读取同次采集已登记的掩码',
+  confirmed_same_capture_masks:'同次采集的相同掩码', unchanged_camera_rgbd:'旧版程序核对前后帧 RGBD',
+  openai_decisions_rgbd_grounding:'Decisions 对照当前与历史观测', openai_decisions:'Decisions'};
+function visibilityText(record) {
+  const current = record.current ?? {};
+  const latest = record.history?.findLast(e => ['observe_scene','instance_rgbd_grounded','scene_visibility',
+    'post_release_position_unconfirmed'].includes(e.kind));
+  const frame = latest?.evidence?.observation_id;
+  const proposal = current.current_identity_proposal;
+  // Some historical table checkpoints omitted the separate table layer from their visible-ID list.
+  if (current.kind === 'table' && current.status === 'active' && current.visibility === 'unseen'
+      && latest?.kind === 'observe_scene' && latest.evidence.status === 'success' && frame
+      && frame === current.reference_observation_id && frame === proposal?.observation_id && proposal.boxes?.['3']
+      && record.history.some(e => e.kind === 'instance_rgbd_grounded' && e.evidence?.observation_id === frame
+        && e.evidence.group_id === proposal.group_id && e.evidence.generation === proposal.generation)) {
+    return '头部掩码已确认此 ID（旧版观测记录误记为未确认）';
+  }
+  return word(current.visibility ?? 'unknown');
+}
+export function archiveEntityName(row = {}) {
+  return row.name || [word(row.color), word(row.kind)].filter(Boolean).join('') || row.description || '物体';
+}
+function position(state) {
+  const point = state?.last_position_measurement?.position_world_m ?? state?.position_world_m;
+  return Array.isArray(point) && point.length === 3 ? point.map(v => Number(v).toFixed(3)).join('，') + ' m' : null;
+}
+
+export function renderArchiveObjects(board, {objects, selected, onSelect, read, readCapture, isCurrent, snapshot, onSource}) {
+  const node = (tag, text, cls) => {
+    const el = board.ownerDocument.createElement(tag);
+    if (text != null) el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+  };
+  const details = (title, data) => {
+    const group = node('details', null, 'memory-disclosure');
+    group.append(node('summary', title));
+    group.addEventListener('toggle', () => {
+      if (group.open && group.childElementCount === 1) group.append(node('pre', JSON.stringify(data, null, 2)));
+    });
+    return group;
+  };
+  board.replaceChildren();
+  if (snapshot) {
+    const source = node('button', '查看快照来源', 'button');
+    source.addEventListener('click', onSource);
+    board.append(source);
+  }
+  if (!objects.length) {
+    board.append(node('p', snapshot ? '这个时刻没有登记实例。' : '此实验尚无登记实例。', 'muted'));
+    return;
+  }
+  const layout = node('div', null, 'memory-layout');
+  const list = node('nav', null, 'memory-instances');
+  list.setAttribute('aria-label', '登记实例');
+  const article = node('article', null, 'memory-record');
+  for (const item of objects) {
+    const button = node('button', `#${item.id}　${archiveEntityName(item)}`, 'memory-instance');
+    button.type = 'button';
+    button.dataset.entity = item.id;
+    button.setAttribute('aria-pressed', String(item.id === selected));
+    button.addEventListener('click', () => { if (item.id !== selected) onSelect(item.id); });
+    list.append(button);
+  }
+  layout.append(list, article);
+  board.append(layout);
+  const row = objects.find(item => item.id === selected);
+  article.append(node('h3', `#${row.id}　${archiveEntityName(row)}`), node('p', '正在读取实例…', 'muted'));
+  const load = async () => {
+    const record = await read(selected);
+    if (!isCurrent() || !board.contains(article)) return;
+    const current = record.current ?? {}, initial = record.initial ?? {};
+    article.replaceChildren(node('h3', `#${row.id}　${archiveEntityName(row)}`));
+    const info = node('dl', null, 'memory-fields');
+    const field = (label, value) => { if (value != null && value !== '') info.append(node('dt', label), node('dd', value)); };
+    field('实例外观描述', current.description);
+    field('实例编号状态', word(current.status ?? 'unknown'));
+    field('最近一次观测的身份识别', visibilityText(record));
+    const recordedOutcome = current.container_entry?.placement_outcome ?? current.visual_release?.assessment?.placement_outcome;
+    const delivered = ['confirmed', 'execution_assumed', 'direct_success', 'inferred_success'].includes(current.transport_status);
+    field('搬运进度', delivered ? word('confirmed') : word(current.transport_status) ?? '没有搬运记录');
+    if (delivered && recordedOutcome === 'execution_assumed') {
+      field('交付依据', word('execution_assumed'));
+    } else if (delivered && recordedOutcome === 'inferred_success') {
+      field('交付依据', '根据搬运记录和观测推定');
+    } else if (delivered && recordedOutcome === 'direct_success') {
+      field('交付依据', '释放后观测确认物体到达目的地');
+    }
+    field('首次测得的 XYZ（基座系）', position(initial) ?? position(current.initial_reference));
+    field('上次测得的 XYZ（基座系）', position(current));
+    const measurement = current.last_position_measurement;
+    field('位置取点', positionSources[measurement?.source] ?? measurement?.source);
+    field('位置测量的观测编号', measurement?.observation_id);
+    const release = current.transfers?.at(-1);
+    if (release?.release_feedback_id) {
+      field('最近一次开爪回执编号', release.release_feedback_id);
+      const landing = current.observed_landing;
+      if (landing?.release_feedback_id === release.release_feedback_id) {
+        const labels = {inside:'位于目的区域', outside:'明确在目的区域外', unconfirmed:'落点待确认'};
+        field('释放后的独立落点测量', labels[landing.status]);
+        if (Number.isFinite(landing.xy_error_m)) {
+          const distance = (landing.xy_error_m * 1000).toFixed(1) + ' mm';
+          const offset = landing.xy_offset_m;
+          if (Array.isArray(offset) && offset.length === 2 && offset.every(Number.isFinite)) {
+            const [dx, dy] = offset.map(v => (v * 1000).toFixed(1));
+            field('可见点 XY 中位数与指定点的偏差', `ΔX ${dx} mm，ΔY ${dy} mm，平面距离 ${distance}`);
+          } else {
+            field('可见点 XY 中位数与指定点的偏差', distance);
+          }
+        }
+      } else {
+        field('释放后的独立落点测量', '尚无独立落点记录');
+      }
+    }
+    const reference = current.current_identity_proposal;
+    field('身份参考主视角', cameras[current.reference_camera_id] ?? current.reference_camera_id);
+    if (reference?.observation_id === current.reference_observation_id && reference?.boxes) {
+      field('该次登记有掩码的视角', Object.keys(reference.boxes).map(c => cameras[c] ?? c).join('、'));
+    }
+    const match = record.history?.findLast(e => e.kind === 'instance_rgbd_grounded'
+      && e.evidence?.observation_id === current.reference_observation_id)?.evidence?.history_match;
+    const source = match?.source ?? current.identity_source;
+    field('最近一次身份登记依据', identitySources[source] ?? source);
+    field('身份参考的观测编号', current.reference_observation_id);
+    const geometry = current.geometry_reference;
+    if (geometry) {
+      const model = geometry.cad ? '已配准 CAD 模型' : measurement?.source?.endsWith('_obb_center')
+        ? '实测点云的有向包围盒（OBB）' : geometry.source ?? geometry.geometry_source;
+      field('最近测得的几何模型', model);
+    }
+    article.append(info);
+    function relations(label, measurement) {
+      if (!measurement) return;
+      const entries = Object.entries(measurement.relative_to ?? {});
+      const group = node('details', null, 'memory-disclosure');
+      group.open = label === '最近头部相机方位';
+      group.append(node('summary', label));
+      for (const [id, values] of entries) {
+        const target = objects.find(obj => obj.id === id) ?? measurement.references?.[id] ?? {};
+        group.append(node('p', `相对 #${id} ${archiveEntityName(target)}：${values.map(word).join('、')}`));
+      }
+      if (!entries.length) group.append(node('p', '这次观测没有明确方位。', 'muted'));
+      if (measurement.observation_id) group.append(node('small', '观测 ' + measurement.observation_id));
+      article.append(group);
+    }
+    relations('最近头部相机方位', current.last_head_relations);
+    relations('初始头部相机方位', current.first_head_relations);
+    if (record.history) {
+      const history = node('details', null, 'memory-disclosure');
+      history.append(node('summary', `观测与操作历史（${record.history.length}）`));
+      for (const event of record.history) {
+        const observation = event.evidence?.observation_id;
+        const kind = event.kind === 'lift_started' && event.evidence?.evidence?.source === 'grasp_dispatch_unconfirmed'
+          ? 'grasp_execution_unconfirmed' : event.kind;
+        const title = [`#${event.sequence}`, word(kind), event.recorded_at && event.recorded_at + ' UTC'].filter(Boolean).join(' · ');
+        const item = details(title, {event_key:event.event_key, evidence:event.evidence, state:event.state});
+        if (observation) item.title = observation;
+        history.append(item);
+      }
+      article.append(history);
+    }
+    if (record.captures?.length) {
+      const captures = node('details', null, 'memory-disclosure');
+      captures.append(node('summary', `RGBD 观测与实例掩码（${record.captures.length}）`));
+      for (const capture of [...record.captures].sort((a,b) => (a.time ?? 0) - (b.time ?? 0))) {
+        const view = node('details', null, 'memory-disclosure');
+        view.append(node('summary', '观测 ' + capture.observation_id));
+        view.addEventListener('toggle', async () => {
+          if (!view.open || view.childElementCount > 1) return;
+          const content = node('div', '正在读取…', 'memory-views');
+          view.append(content);
+          try {
+            const result = await readCapture(selected, capture.observation_id);
+            content.replaceChildren();
+            for (const {camera_id, image} of result.views) {
+              const figure = node('figure'), img = node('img');
+              img.src = image;
+              img.alt = `相机 ${camera_id} 实测物体 #${selected} 掩码轮廓`;
+              figure.append(img, node('figcaption', cameras[camera_id] ?? '相机 ' + camera_id));
+              content.append(figure);
+            }
+            view.append(details('相机标定与采集时间', capture));
+          } catch (error) {
+            content.textContent = '观测读取失败：' + error.message;
+            view.addEventListener('toggle', () => { if (!view.open) content.remove(); }, {once:true});
+          }
+        });
+        captures.append(view);
+      }
+      article.append(captures);
+    }
+    for (const [label, value] of [['转移记录', current.transfers], ['加工记录', current.processing_history],
+      ['初始登记字段', record.initial], ['当前实例全部字段', current], ['本时刻的物体历史', record.snapshotHistory]]) {
+      if (value && Object.keys(value).length) article.append(details(label, value));
+    }
+  };
+  load().catch(error => { if (isCurrent() && board.contains(article)) article.replaceChildren(node('p', '实例读取失败：' + error.message)); });
+  if (snapshot) {
+    const memory = snapshot.progress;
+    const more = {memory_revision:memory.memory_revision, lost_entity_ids:memory.lost_entity_ids,
+      retired_entity_ids:memory.retired_entity_ids, transformations:memory.transformations};
+    if (Object.values(more).some(value => value != null)) board.append(details('快照版本、失联、退役和加工关系', more));
+  }
+}

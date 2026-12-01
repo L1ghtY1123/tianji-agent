@@ -41,7 +41,7 @@ export function preferredPolicyVersion(versions) {
     ?? versions.at(-1);
 }
 
-export function createReplayPolicy(container, { request, fileUrl }) {
+export function createReplayPolicy(container, { request, fileUrl, selection = () => ({}), onVersion = () => {} }) {
   let revision = 0;
   let currentRun = null;
   let selectedId = null;
@@ -60,6 +60,8 @@ export function createReplayPolicy(container, { request, fileUrl }) {
   async function show(runId, events) {
     if (currentRun !== runId) clear();
     currentRun = runId;
+    const restored = selection();
+    if (restored.version) { selectedId = restored.version; explicitVersionSelection = true; }
     const previousGraphId = displayedGraph?.id;
     const visibleScopes = [...container.querySelectorAll('.graph-scope:not([hidden])')];
     const previousScope = visibleScopes.length > 1 ? 'all' : visibleScopes[0]?.dataset.scopeId;
@@ -80,8 +82,10 @@ export function createReplayPolicy(container, { request, fileUrl }) {
     }
     const rejected = events.filter(event => ['skill_error', 'algorithm_error'].includes(event.kind)
       && event.data?.details?.rejected_proposal);
-    const proposals = events.filter(event => event.kind === 'visual_decisions_call'
+    const responses = events.filter(event => event.kind === 'visual_decisions_call'
       && event.data?.endpoint?.endsWith('/responses'));
+    const boxCalls = responses.filter(event => event.data.purpose === 'current_camera_boxes');
+    const proposals = responses.filter(event => event.data.purpose !== 'current_camera_boxes');
     const sources = [...(proposals.length ? proposals : rejected.slice(0, 1)), ...accepted];
     container.replaceChildren(element(container, 'p', sources.length ? '正在读取归档编排…' : '此实验尚未归档 Responses 编排。', 'muted'));
     const versions = await Promise.all(sources.map(async (event, index) => {
@@ -144,7 +148,14 @@ export function createReplayPolicy(container, { request, fileUrl }) {
     const duringExecution = proposals.filter(event => executionStart >= 0 && events.indexOf(event) > executionStart).length;
     container.append(element(container, 'p', executionStart < 0
       ? `Responses ${proposals.length} 次；尚无工作流节点执行记录。初稿与修订版本分别保留。`
-      : `Responses：开局编译 ${proposals.length - duringExecution} 次（含图校验修订），工作流开始后 ${duringExecution} 次。第一个 graph 节点从事件 #${events[executionStart].id} 开始。`, 'graph-view-note'));
+      : `Responses：开局编译 ${proposals.length - duringExecution} 次（含图校验修订），执行中编排 ${duringExecution} 次，三相机框选 ${boxCalls.length} 次。第一个 graph 节点从事件 #${events[executionStart].id} 开始。`, 'graph-view-note'));
+    for (const call of boxCalls) {
+      const params = new URLSearchParams({view: 'observations', run: runId,
+        observation: call.data.observation_id ?? `request-${call.id}`, call: String(call.id)});
+      const link = element(container, 'a', `查看 Responses 三相机框选 · 事件 #${call.id}`);
+      link.href = '#replay?' + params;
+      container.append(link);
+    }
     const select = element(container, 'select');
     select.setAttribute('aria-label', 'graph 版本');
     for (const version of versions) {
@@ -179,7 +190,7 @@ export function createReplayPolicy(container, { request, fileUrl }) {
       if (version.proposed && versions.some(item => item.event.kind === 'terminal_recovery_started'))
         content.prepend(element(container, 'p', '任务未进入这份编排的执行；以下保留归档的完整任务图。系统失败回位图可在版本列表单独查看。', 'graph-view-note'));
       renderPolicyGraph(tree, version.graph, version.execution, skills, {
-        templates:version.templates, scopeId:version.graph?.id === previousGraphId ? previousScope : undefined});
+        templates:version.templates, scopeId:selection().scope ?? (version.graph?.id === previousGraphId ? previousScope : undefined)});
       if (version.original) {
         const raw = element(container, 'details');
         raw.append(element(container, 'summary', '原始编排 JSON'),
@@ -187,7 +198,7 @@ export function createReplayPolicy(container, { request, fileUrl }) {
         content.append(raw);
       }
     }
-    select.addEventListener('change', () => { explicitVersionSelection = true; render(); });
+    select.addEventListener('change', () => { explicitVersionSelection = true; onVersion(select.value); render(); });
     container.append(select, content);
     render();
   }

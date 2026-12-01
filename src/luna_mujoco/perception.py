@@ -4,7 +4,6 @@ No simulator object identifiers, editor metadata, or generated primitive clouds
 cross this boundary. Incomplete views remain measured partial surfaces.
 """
 
-import colorsys
 import hashlib
 import os
 import time
@@ -18,6 +17,8 @@ from scipy.ndimage import binary_erosion, label
 from scipy.spatial import cKDTree
 
 from .cameras import deproject_view
+from .object_surface import first_voxel_indices as _first_voxel_indices
+from .core.grounding import with_declared_color
 from .placement import measured_source_relationships, public_relationships
 from .robot_surface import own_robot_surface_pixels
 from .table_markers import detect_table_markers
@@ -72,33 +73,51 @@ def _validate_capture(capture):
         raise PerceptionError("invalid registered RGBD capture") from error
 
 
-def _color(rgb_pixels):
-    median = np.median(rgb_pixels, axis=0) / 255
-    hue, saturation, value = colorsys.rgb_to_hsv(*median)
-    # Dim saturated RGB still carries color; reserve black for near-black
-    # pixels before applying neutral saturation and hue classification.
-    if value < .08:
-        name = "black"
-    elif saturation < .18:
-        name = "white" if value > .75 else "gray"
-    elif hue < .04 or hue >= .94:
-        name = "red"
-    elif hue < .11:
-        name = "orange"
-    elif hue < .19:
-        name = "yellow"
-    elif hue < .46:
-        name = "green"
-    elif hue < .75:
-        name = "blue"
-    else:
-        name = "unknown"
-    return name, median.tolist()
-
-
 def _voxel_points(points, resolution=.001):
-    _, indices = np.unique(np.floor(points / resolution).astype(np.int64), axis=0, return_index=True)
-    return np.asarray(points)[np.sort(indices)].astype(np.float32)
+    return np.asarray(points)[_first_voxel_indices(points, resolution)].astype(np.float32)
+
+
+def _horizontal_bin_points(tree, points, indices):
+    if not len(indices):
+        return indices
+    distances, neighbours = tree.query(points[indices], k=16)
+    dense = distances[:, -1] <= .03
+    if not dense.any():
+        return indices[:0]
+    local = points[neighbours[dense]]
+    centred = local - local.mean(axis=1, keepdims=True)
+    covariance = np.einsum("nki,nkj->nij", centred, centred) / 16
+    values, vectors = np.linalg.eigh(covariance)
+    horizontal = ((np.abs(vectors[:, 2, 0]) >= np.cos(np.deg2rad(15.)))
+                  & (values[:, 1] > 1e-8) & (values[:, 0] <= .15 * values[:, 1]))
+    return indices[dense][horizontal]
+
+
+def _lowest_supported_floor(points, table):
+    from .demo_geometry import table_height_at
+    normal_z = table.get('normal', [0., 0., 1.])[2]
+    outside = np.abs(points[:, 2] - table_height_at(table, points[:, :2])) * normal_z > max(.002, table.get("uncertainty_m", .003))
+    indices = np.flatnonzero(outside)
+    levels = np.round(points[indices, 2] / .002)
+    heights, counts = np.unique(levels, return_counts=True)
+    possible = heights[counts >= 30]
+    if not len(possible):
+        return indices[:0]
+    tree = cKDTree(points)
+    # A level needs 30 horizontal samples. Inspect ascending batches and stop
+    # once the lowest qualifying level is proved. Neighbours always come from the full cloud.
+    for start in range(0, len(possible), 8):
+        batch = possible[start:start + 8]
+        in_batch = np.isin(levels, batch)
+        supported = _horizontal_bin_points(tree, points, indices[in_batch])
+        heights, counts = np.unique(np.round(points[supported, 2] / .002), return_counts=True)
+        qualifying = heights[counts >= 30]
+        if len(qualifying):
+            z = qualifying[0] * .002
+            near = np.abs(points[indices, 2] - z) <= .003
+            extra = _horizontal_bin_points(tree, points, indices[near & ~in_batch])
+            return np.sort(np.concatenate((supported[np.abs(points[supported, 2] - z) <= .003], extra)))
+    return indices[:0]
 
 
 def measured_bin_reference(points_world_m, table, point_sources=None):
@@ -110,26 +129,9 @@ def measured_bin_reference(points_world_m, table, point_sources=None):
     points = np.asarray(points_world_m, dtype=float)
     if len(points) < 30:
         return None
-    distances, indices = cKDTree(points).query(points, k=min(16, len(points)))
-    neighbours = points[indices]
-    centred = neighbours - neighbours.mean(axis=1, keepdims=True)
-    covariance = np.einsum("nki,nkj->nij", centred, centred) / neighbours.shape[1]
-    eigenvalues, eigenvectors = np.linalg.eigh(covariance)
-    horizontal = ((np.abs(eigenvectors[:, 2, 0]) >= np.cos(np.deg2rad(15.)))
-                  & (eigenvalues[:, 1] > 1e-8)
-                  & (eigenvalues[:, 0] <= .15 * eigenvalues[:, 1])
-                  & (distances[:, -1] <= .03))
-    outside_support_band = np.abs(points[:, 2] - table["surface_height_m"]) > max(.002, table.get("uncertainty_m", .003))
-    candidates = np.flatnonzero(horizontal & outside_support_band)
-    if len(candidates) < 30:
+    selected = _lowest_supported_floor(points, table)
+    if not len(selected):
         return None
-    # Use the lowest supported measured level, excluding thin top-rim samples.
-    levels, counts = np.unique(np.round(points[candidates, 2] / .002), return_counts=True)
-    supported_levels = levels[counts >= 30]
-    if not len(supported_levels):
-        return None
-    level = supported_levels.min()
-    selected = candidates[np.abs(points[candidates, 2] - level * .002) <= .003]
     floor = points[selected]
     interior_distances = np.linalg.norm(floor[:, :2] - floor[:, :2].mean(axis=0), axis=1)
     # Complementary views can leave an observation gap at the visible centre.
@@ -202,91 +204,70 @@ def _estimate_table(points):
             "points_world_m": _readonly(_voxel_points(surface))}
 
 
-def _estimate_object(group, table, *, observation_provenance=None, views=None):
-    all_views = group
-    masks = {}
+def _estimate_object(group, table, *, color='unknown', observation_provenance=None, views=None, fuse_views=True):
+    from .object_obb import fit_object_obb
+    from .object_surface import measured_mask_surface
+
+    provenance = deepcopy(observation_provenance or {})
+    try:
+        points, camera_ids, pixels_rc, selection, assumptions = measured_mask_surface(
+            group, table, provenance, fuse_views=fuse_views)
+    except ValueError as error:
+        raise PerceptionError(str(error)) from error
+    identifier = group[0]['entity_id']
+    selected_camera = selection['selected_camera_id']
+    contributing = selection['contributing_camera_ids']
+    selected = next(row for row in group if row['camera_id'] == selected_camera)
+    kind = selected['kind']
+    centroid = points.mean(axis=0, dtype=np.float64).tolist()
+    point_sources = {'source': 'associated_mask_rgbd', 'frame': 'world', 'instance_id': identifier,
+                     'camera_ids': _readonly(camera_ids), 'pixels_rc': _readonly(pixels_rc),
+                     'generation': provenance['generation'], 'observation_id': provenance['observation_id']}
     depth_counts = {}
     for entry in group:
         camera = entry['camera_id']
         if views is None:
-            depth_counts[camera] = depth_counts.get(camera, 0) + len(entry['points'])
-            continue
-        mask = np.asarray(entry.get('silhouette_mask', entry['mask']), dtype=bool)
-        masks[camera] = masks.get(camera, np.zeros_like(mask)) | mask
-    for camera, mask in masks.items():
-        view = views[camera]
-        depth_counts[camera] = int(np.count_nonzero(
-            mask & view['valid_depth'] & np.isfinite(view['depth_m']) & (view['depth_m'] > 0)))
-    selected_camera = '3'
-    if depth_counts.get(selected_camera, 0) < 30:
-        raise PerceptionError('instance_head_depth_insufficient')
-    head = [entry for entry in group if entry['camera_id'] == selected_camera]
-    group = head + [entry for entry in group if entry['camera_id'] in ('2', '1')]
-    raw_points = np.vstack([entry["points"] for entry in group])
-    _, indices = np.unique(np.floor(raw_points / .001).astype(np.int64), axis=0, return_index=True)
-    indices = np.sort(indices)
-    points = raw_points[indices].astype(np.float32)
-    camera_ids = np.concatenate([np.full(len(entry["points"]), entry["camera_id"]) for entry in group])[indices]
-    pixels_rc = np.vstack([entry.get("pixels_rc", np.full((len(entry["points"]), 2), -1)) for entry in group])[indices]
-    if len(points) < 30:
-        raise PerceptionError("instance_visible_depth_insufficient")
-    kind = group[0]["kind"]
-    assumptions = ["visible_surface_only"]
-    if kind != "bin":
-        table_band_m = max(.002, table.get("uncertainty_m", .003))
-        object_samples = np.abs(points[:, 2] - table["surface_height_m"]) > table_band_m
-        if not np.all(object_samples):
-            points, camera_ids, pixels_rc = points[object_samples], camera_ids[object_samples], pixels_rc[object_samples]
-            assumptions.append("table_plane_pixels_removed")
-        if len(points) < 30:
-            raise PerceptionError("instance_visible_depth_insufficient_above_support")
-    pixels = np.vstack([entry["pixels"] for entry in head])
-    color, median_rgb = _color(pixels)
-    head_points = points[camera_ids == selected_camera]
-    if len(head_points) < 30:
-        raise PerceptionError('instance_head_depth_insufficient')
-    centroid = head_points.mean(axis=0, dtype=np.float64).tolist()
-    provenance = deepcopy(observation_provenance or {})
-    point_sources = {"camera_ids": _readonly(camera_ids), "pixels_rc": _readonly(pixels_rc),
-                     "observation_id": provenance.get("observation_id")}
-    identifier = group[0].get('entity_id')
-    if not isinstance(identifier, str) or not identifier or any(
-            entry.get('entity_id') != identifier for entry in group):
-        raise PerceptionError('visual_identity_entity_required')
+            depth_counts[camera] = len(entry['points'])
+        else:
+            view = views[camera]
+            mask = entry['silhouette_mask']
+            depth_counts[camera] = int(np.count_nonzero(
+                mask & view['valid_depth'] & np.isfinite(view['depth_m']) & (view['depth_m'] > 0)))
+    entries = [entry for entry in group if entry['camera_id'] in contributing]
     result = {"id": identifier, "kind": kind, "color": color,
               "visible_centroid_world": centroid, "position": list(centroid),
-              "estimated": True, "confidence": float(min(entry["score"] for entry in group)),
-              "uncertainty_m": .005, "source": "sam3_rgb_mask_and_registered_depth", "identity_source": "openai_decisions",
-              "color_evidence": {"median_rgb": median_rgb, "source": "masked_rgb"},
+              "estimated": True, "confidence": float(min(entry["score"] for entry in entries)),
+              "uncertainty_m": .005, "source": "sam3_rgb_mask_and_registered_depth", "identity_source": "rgbd_instance_association",
+              "color_evidence": {"source": "registered_instance"},
               "points_world_m": _readonly(points), "point_sources": point_sources,
               "observation_provenance": provenance,
-              "coverage": {"observed_surface_only": True, "camera_ids": list(dict.fromkeys(entry["camera_id"] for entry in group)),
-                           "sam3_camera_ids": list(dict.fromkeys(entry["camera_id"] for entry in group
-                                                                  if entry.get("sam3_detected", True))),
+              "coverage": {"observed_surface_only": True, "camera_ids": contributing,
+                           "sam3_camera_ids": [entry["camera_id"] for entry in entries if entry.get("sam3_detected", True)],
                            "point_count": len(points), "limitations": assumptions}}
+    result['obb'] = fit_object_obb(points, identifier, contributing, provenance, result['uncertainty_m'])
+    result['position'] = np.asarray(result['obb']['T_world_obb'])[:3, 3].tolist()
+    result['position_source'] = result['obb']['source'] + '_center'
     result['measurement_camera_selection'] = {
-        'policy': 'head_primary_with_registered_wrist_surfaces',
-        'selected_camera_id': selected_camera,
-        'valid_depth_pixels_by_camera': depth_counts,
+        **selection, 'valid_depth_pixels_by_camera': depth_counts,
         'acquired_camera_ids': list(provenance.get('acquired_camera_ids', ())),
         'analyzed_camera_ids': list(provenance.get('analyzed_camera_ids', ())),
         'observation_id': provenance.get('observation_id'),
         'generation': provenance.get('generation'),
         'frame': 'world'}
-    identity_evidence = [item for entry in all_views for item in entry.get('identity_evidence', [])]
+    identity_evidence = [item for entry in group for item in entry.get('identity_evidence', [])]
     if identity_evidence:
         sources = {item['source'] for item in identity_evidence}
         result['identity_source'] = (next(iter(sources)) if len(sources) == 1 else
-                                     'mixed_decisions_measured_container')
+                                     'combined_instance_evidence')
         result['identity_evidence'] = deepcopy(identity_evidence)
-    geometry_filters = [entry['geometry_filter_evidence'] for entry in group
+    geometry_filters = [entry['geometry_filter_evidence'] for entry in entries
                         if 'geometry_filter_evidence' in entry]
     if geometry_filters:
         result['geometry_filter_evidence'] = deepcopy(geometry_filters)
-    if group[0].get('prompt'):
-        result['segmentation_prompt'] = group[0]['prompt']
-    if group[0].get('visual_membership') is not None:
-        result['visual_membership'] = group[0]['visual_membership']
+    if selected.get('prompt'):
+        result['segmentation_prompt'] = selected['prompt']
+    if selected.get('visual_membership') is not None:
+        result['visual_membership'] = selected['visual_membership']
     if kind == "bin":
         reference = measured_bin_reference(points, table, point_sources)
         if reference is not None:
@@ -295,126 +276,43 @@ def _estimate_object(group, table, *, observation_provenance=None, views=None):
     return result
 
 
-def _measured_surface_support(points, view, mask, tolerance_m=.003):
-    """Check current contact points against four nearby measured RGBD samples."""
-    transform = np.asarray(view["T_world_camera"], dtype=float)
-    camera_points = (points - transform[:3, 3]) @ transform[:3, :3]
-    intrinsics = view["intrinsics"]
-    front = camera_points[:, 2] > 0
-    columns = np.full(len(points), -100.)
-    rows = columns.copy()
-    columns[front] = intrinsics["fx"] * camera_points[front, 0] / camera_points[front, 2] + intrinsics["cx"]
-    rows[front] = intrinsics["fy"] * camera_points[front, 1] / camera_points[front, 2] + intrinsics["cy"]
-    height, width = view['depth_m'].shape
-    inside = (front & (columns >= -.5) & (columns < width - .5)
-              & (rows >= -.5) & (rows < height - .5))
-    matched = np.zeros(len(points), bool)
-    for pixel_rows in (np.floor(rows).astype(int), np.ceil(rows).astype(int)):
-        for pixel_columns in (np.floor(columns).astype(int), np.ceil(columns).astype(int)):
-            in_image = (inside & (pixel_rows >= 0) & (pixel_rows < height)
-                        & (pixel_columns >= 0) & (pixel_columns < width))
-            indices = np.flatnonzero(in_image)
-            r, c = pixel_rows[indices], pixel_columns[indices]
-            depth = view["depth_m"][r, c]
-            valid = view["valid_depth"][r, c] & np.isfinite(depth) & (depth > 0)
-            measured = np.column_stack(((c - intrinsics["cx"]) * depth / intrinsics["fx"],
-                                        (r - intrinsics["cy"]) * depth / intrinsics["fy"], depth))
-            distance = np.linalg.norm(measured - camera_points[indices], axis=1)
-            matched[indices] |= valid & mask[r, c] & (distance <= tolerance_m)
-    return matched
-
-
-def _other_view_support(points, observation, identifier, source_camera):
-    supported = np.zeros(len(points), bool)
-    for camera, view in observation["views"].items():
-        mask = view["instance_masks"].get(identifier)
-        if camera != source_camera and mask is not None:
-            supported |= _measured_surface_support(points, view, mask)
-    return supported
-
-
-def _remove_own_robot_surface(groups, views, capture, classifier):
-    """Assign supported self returns to robot ownership without changing sensor data."""
-    if classifier is None:
-        return groups, {'status': 'not_applied', 'source': 'identity_bound_cad_tsdf_scene',
-                        'removed_semantic_pixel_count': 0,
-                        'raw_depth_policy': 'unchanged_actual_returns_no_free_space_claim'}
-    images = {camera: dict(view, instance_masks={}) for camera, view in views.items()}
-    union = {camera: np.zeros(view["depth_m"].shape, bool) for camera, view in views.items()}
-    for index, group in enumerate(groups):
-        for entry in group:
-            camera = entry["camera_id"]
-            images[camera]["instance_masks"][index] = entry["mask"]
-            union[camera] |= entry["mask"]
-    evidence = classifier(capture, union)
-    masks = evidence.pop("masks")
-    observation = {"views": images}
-    rebuilt, removed_count, ambiguous_count, contact_count = [], 0, 0, 0
-    for index, group in enumerate(groups):
-        entries = []
-        for entry in group:
-            camera, view = entry["camera_id"], views[entry["camera_id"]]
-            candidates = entry["mask"] & masks.get(camera, np.zeros(entry["mask"].shape, bool))
-            pixels = np.column_stack(np.nonzero(candidates))
-            points = deproject_view(view, candidates)
-            supported = (_other_view_support(points, observation, index, camera)
-                         if len(points) else np.zeros(0, bool))
-            ambiguous_count += int(supported.sum())
-            contact_pixels = {tuple(match["pixel_rc"]) for match in evidence.get("matches", {}).get(camera, [])
-                              if match.get("contact_surface_ambiguous")}
-            contact = np.array([tuple(pixel) in contact_pixels for pixel in pixels], dtype=bool)
-            contact_count += int(contact.sum())
-            # Finger pads intentionally contact the source. A model hit here
-            # cannot distinguish object contact from the robot's own return.
-            removed = pixels[~supported & ~contact]
-            mask = entry["mask"].copy()
-            mask[tuple(removed.T)] = False
-            removed_count += len(removed)
-            robot_mask = np.array(views[camera].get("robot_surface_mask", np.zeros(mask.shape, bool)), copy=True)
-            robot_mask[tuple(removed.T)] = True
-            views[camera]['robot_surface_mask'] = robot_mask
-            valid = mask & view["valid_depth"] & np.isfinite(view["depth_m"]) & (view["depth_m"] > 0)
-            entries.append(entry | {"mask": mask, "points": deproject_view(view, mask),
-                "pixels": view["rgb"][valid], "pixels_rc": np.column_stack(np.nonzero(valid))})
-        rebuilt.append([entry for entry in entries if len(entry["points"])] or entries)
-    for view in views.values():
-        if "robot_surface_mask" in view:
-            view["robot_surface_mask"] = _readonly(view["robot_surface_mask"])
-    evidence.update(removed_semantic_pixel_count=removed_count, retained_cross_view_contact_count=ambiguous_count,
-                    retained_finger_pad_contact_count=contact_count,
-                    raw_depth_policy="unchanged_actual_returns_no_free_space_claim")
-    return rebuilt, evidence
-
-
 def _source_geometry_interiors(groups, views):
     """Exclude silhouette boundaries and undersized islands; preserve raw depth."""
     rebuilt, removed_count = [], 0
+    kernel = np.ones((3, 3), dtype=bool)
     for group in groups:
-        if group[0]["kind"] == "bin":
-            rebuilt.append(group)
-            continue
         entries = []
         for entry in group:
-            view = views[entry["camera_id"]]
-            # Erode only the RGB silhouette. Invalid depth or robot ownership
-            # holes must not remove additional neighboring object samples.
-            interior = binary_erosion(entry["silhouette_mask"], structure=np.ones((3, 3), dtype=bool))
-            mask = entry["mask"] & interior
-            # Apply the existing 30-pixel candidate minimum to each disconnected
-            # component, so a large object cannot admit a separate tiny island.
-            components, _ = label(mask, structure=np.ones((3, 3), dtype=bool))
-            sizes = np.bincount(components.ravel())
-            mask &= sizes[components] >= 30
-            removed_count += int(np.count_nonzero(entry["mask"] & ~mask))
-            valid = mask & view["valid_depth"] & np.isfinite(view["depth_m"]) & (view["depth_m"] > 0)
-            entries.append(entry | {"mask": mask, "points": deproject_view(view, mask),
-                "pixels": view["rgb"][valid], "pixels_rc": np.column_stack(np.nonzero(valid))})
-        rebuilt.append([entry for entry in entries if len(entry["points"])] or entries)
+            view = views[entry['camera_id']]
+            silhouette = entry['silhouette_mask']
+            mask = silhouette & view['valid_depth']
+            if 'robot_mask' in view:
+                mask &= ~view['robot_mask']
+            if group[0]['kind'] != 'bin' and mask.any():
+                # The silhouette is zero outside these bounds, including at the image edge.
+                # Erode the silhouette first. Depth holes and robot pixels only filter the result.
+                rows = np.flatnonzero(silhouette.any(axis=1))
+                cols = np.flatnonzero(silhouette.any(axis=0))
+                roi = np.s_[rows[0]:rows[-1]+1, cols[0]:cols[-1]+1]
+                inside = mask[roi] & binary_erosion(silhouette[roi], structure=kernel)
+                components, _ = label(inside, structure=kernel)
+                sizes = np.bincount(components.ravel())
+                count = np.count_nonzero(mask[roi])
+                mask[roi] = inside & (sizes[components] >= 30)
+                removed_count += int(count - np.count_nonzero(mask[roi]))
+            if entry.get('sparse_depth'):
+                mask &= entry['mask']
+            valid = mask & np.isfinite(view['depth_m']) & (view['depth_m'] > 0)
+            entries.append({**entry, 'mask': mask, 'points': deproject_view(view, mask),
+                'pixels': view['rgb'][valid], 'pixels_rc': np.column_stack(np.nonzero(valid))})
+        if group[0]['kind'] != 'bin':
+            entries = [entry for entry in entries if len(entry['points'])] or entries
+        rebuilt.append(entries)
     return rebuilt, removed_count
 
 
 class Perception:
-    """Detector injection bounds network I/O; all fusion uses actual captured data."""
+    """Segment registered RGBD and measure current, identity-bound object surfaces."""
     def __init__(self, detector=None, *, robot_surface_classifier=None, visual_identity=None, cad_resolver=None):
         self.detector = detector if detector is not None else Sam3ImageClient(os.getenv("LUNA_SAM3_URL", "http://127.0.0.1:8322"))
         self.visual_identity = visual_identity if visual_identity is not None else VisualIdentity.from_environment()
@@ -465,6 +363,8 @@ class Perception:
         queries = {}
         for entity in entities.values():
             query = entity.get('segmentation_query') or {}
+            if entity.get('kind') == 'table':
+                continue
             if query.get('scene_quote') and query.get('prompt'):
                 key = normalized_query(query['prompt'])
                 queries[key] = query
@@ -497,8 +397,11 @@ class Perception:
 
     def _segment_query(self, capture, camera, query):
         """Try one phrase at a time and stop at the first SAM3 masks."""
-        primary = query['prompt']
-        prompts = [primary, *query.get('aliases', [])]
+        if camera != '3' and query.get('kind') in {None, 'table'}:
+            return [], query['prompt']
+        color = query.get('color')
+        primary = with_declared_color(query['prompt'], color)
+        prompts = [primary, *(with_declared_color(alias, color) for alias in query.get('aliases', []))]
         for prompt in dict.fromkeys(prompts):
             proposals = self._segment_cached(capture, camera, prompt,
                 fallback_for=primary if prompt != primary else None, bbox=query.get('bbox'))
@@ -506,36 +409,38 @@ class Perception:
                 return proposals, prompt
         return [], primary
 
-    def ground(self, capture, *, proposals, entities, reference, initial=True,
-               proposal_observation_id=None, inventory=(), declared_objects, reobserved_hints=()):
+    def measure_grounding_candidates(self, capture, *, reference, inventory=(), current_inventory=None,
+                                     proposal_observation_id=None, declared_objects, initial_probe_quotes=()):
         from .candidate_observation import collect_candidates
-        from .core.grounding import GroundingResult
-        from .scene_association import associate_scene
 
         _validate_capture(capture)
         self.segmentation_evidence = []
-        observation = collect_candidates(capture, declared_objects, self._segment_query, inventory=inventory,
-            proposal_observation_id=proposal_observation_id, reference=reference, reobserved_hints=reobserved_hints)
-        initial_supports = set()
-        if capture['observation_id'] == proposal_observation_id or (initial and reobserved_hints):
-            tables = [d.scene_quote for d in declared_objects if d.kind == 'table']
-            if len(tables) == 1:
-                initial_supports = {(d.scene_quote, tables[0]) for d in declared_objects
-                                    if d.kind != 'table' and d.initially_on_table}
-            by_ref = {s.ref: s for s in proposals}
-            for spec in proposals:
-                # Only unconditional positive "on" relations (direct or conjunction).
-                relations = [spec.selection.predicate]
-                while relations:
-                    term = relations.pop()
-                    if term.op == 'and':
-                        relations.extend(term.terms)
-                    elif term.op == 'on' and term.ref in by_ref and by_ref[term.ref].kind == 'table':
-                        initial_supports.add((spec.scene_quote, by_ref[term.ref].scene_quote))
-        groups, matches, scene = associate_scene(self.visual_identity, capture, observation,
-            entities=entities, reference=reference, archive_loader=self.visual_identity.load_identity_archive,
-            initial_supports=initial_supports,
-            pose_resolver=self.cad_resolver.candidate_pose if self.cad_resolver else None)
+        return collect_candidates(capture, declared_objects, self._segment_query, inventory=inventory,
+            proposal_observation_id=proposal_observation_id, reference=reference, current_inventory=current_inventory,
+            initial_probe_quotes=initial_probe_quotes)
+
+    def ground(self, capture, *, entities, reference, proposal_observation_id=None, inventory=(),
+               current_inventory=None, declared_objects, initial_probe_quotes=(), measured_observation=None):
+        from .core.grounding import GroundingResult
+        from .scene_association import associate_scene
+
+        if (measured_observation is not None and capture['observation_id'] != proposal_observation_id
+                and reference.get('temporal_box_frame') != (capture['generation'], capture['observation_id'])):
+            raise ValueError('temporal_responses_boxes_required_for_this_frame')
+        observation = measured_observation
+        if observation is None:
+            observation = self.measure_grounding_candidates(capture, reference=reference, inventory=inventory,
+                current_inventory=current_inventory, proposal_observation_id=proposal_observation_id,
+                declared_objects=declared_objects, initial_probe_quotes=initial_probe_quotes)
+        elif (observation.observation_id, observation.generation) != (capture['observation_id'], capture['generation']):
+            raise ValueError('grounding_observation_frame_mismatch')
+        if observation.candidates:
+            groups, matches, scene = associate_scene(self.visual_identity, capture, observation,
+                entities=entities, reference=reference, initial_exposure=capture['observation_id'] == proposal_observation_id)
+        else:
+            groups, matches = (), ()
+            scene = {'current_correspondence': [], 'decision_records': [], 'physical_metadata': {},
+                'coverage': observation.coverage, 'missing_tracks': sorted(entities), 'unresolved_groups': []}
         return GroundingResult('success', observation, groups, history_matches=matches,
             evidence={'scene': scene, 'current_correspondence': scene['current_correspondence'],
                       'scene_coverage': observation.coverage, 'mask_pairs': observation.mask_pair_evidence,
@@ -583,28 +488,26 @@ class Perception:
                       'analyzed_camera_ids': sorted(capture['views'])}
         detections = list(grounded['confirmed_candidates'])
         queries = grounded['sam3_queries']
-        views, table_points = {}, []
+        views = {}
         for camera_id, view in capture['views'].items():
             views[camera_id] = {key: deepcopy(value) for key, value in view.items()
                                if key not in {'rgb', 'depth_m', 'valid_depth'}}
             for key in ('rgb', 'depth_m', 'valid_depth'):
                 views[camera_id][key] = _readonly(view[key])
             views[camera_id].update(instance_masks={}, identity_masks={})
-            if camera_id == '3':
-                table_points.append(deproject_view(view, view['valid_depth']))
         timings["segmentation_and_depth"] = time.monotonic() - stage_started
         if progress:
             progress('observation_stage', '桌面与候选几何处理', {'completed_timings_s': dict(timings)})
         stage_started = time.monotonic()
-        table = self._table_for_entities(capture, hint, entities, reference, detections,
-                                        background_points=table_points)
-        marker_capture = {**capture, "views": {camera: view for camera, view in capture["views"].items()
-                          if camera in hint.get("camera_ids", ("3", "2", "1"))}}
-        try:
-            markers = detect_table_markers(marker_capture, table)
-        except ValueError as error:
-            raise PerceptionError(str(error)) from error
-        markers = [marker for marker in markers if marker['id'] in entities]
+        table = self._table_for_entities(capture, hint, entities, reference, detections)
+        markers = []
+        if any(identifier.startswith('marker-') for identifier in entities):
+            marker_capture = {**capture, "views": {camera: view for camera, view in capture["views"].items()
+                              if camera in hint.get("camera_ids", ("3", "2", "1"))}}
+            try:
+                markers = [marker for marker in detect_table_markers(marker_capture, table) if marker['id'] in entities]
+            except ValueError as error:
+                raise PerceptionError(str(error)) from error
         marker_masks = {camera: np.zeros(view["depth_m"].shape, bool) for camera, view in views.items()}
         for marker in markers:
             marker["observation_provenance"] = deepcopy(provenance)
@@ -630,14 +533,6 @@ class Perception:
         geometry_cpu_started = time.thread_time()
         filter_started = time.monotonic()
         groups = visual_result['groups']
-        for group in groups:
-            for entry in group:
-                view = views[entry['camera_id']]
-                valid = entry['silhouette_mask'] & view['valid_depth']
-                if 'robot_mask' in view:
-                    valid &= ~view['robot_mask']
-                entry.update(mask=valid, points=deproject_view(view, valid),
-                    pixels=view['rgb'][valid], pixels_rc=np.column_stack(np.nonzero(valid)))
         groups, boundary_count = _source_geometry_interiors(groups, views)
         groups = self._filter_geometry_groups(groups, views, entities=entities)
         robot_ownership.update(source_silhouette_band_px=1, source_component_minimum_pixels=30,
@@ -648,35 +543,43 @@ class Perception:
         for group in groups:
             try:
                 object_started, object_cpu_started = time.monotonic(), time.thread_time()
-                instance = _estimate_object(group, table, observation_provenance=provenance, views=views)
-                entity = entities.get(instance['id'], {})
-                reference_color = entity.get('color')
-                if (instance['color'] == 'unknown' and isinstance(reference_color, str)
-                        and reference_color.strip().lower() not in {'', 'unknown', 'any', 'none'}):
-                    # Identity is already bound by Decisions. Preserve its
-                    # reference appearance when the HSV vocabulary has no bin.
-                    # Keep available pixel labels; neither label rebinds identity.
-                    instance['color_evidence'].update(heuristic_label=instance['color'],
-                        semantic_source='identity_bound_reference')
-                    instance['color'] = reference_color
+                entity = entities[group[0]['entity_id']]
+                unknown_geometry = (self.cad_resolver is None
+                    or (entity.get('geometry_policy') or {}).get('mode') in {'unknown_obb', 'unknown_tsdf'}
+                    or not self.cad_resolver.matching_models(entity))
+                instance = _estimate_object(group, table, color=entity.get('color', 'unknown'),
+                    observation_provenance=provenance, views=views, fuse_views=unknown_geometry)
                 object_timing = {'instance_id': instance['id'],
                     'measured_geometry_wall_s': time.monotonic() - object_started,
                     'measured_geometry_thread_cpu_s': time.thread_time() - object_cpu_started}
-                from .spatial_memory import local_geometry_change
+                from .spatial_memory import head_surface, local_geometry_change, same_head_surface
                 anchor = hint.get('published_geometry', {}).get(instance['id'])
-                change = local_geometry_change(anchor, instance['points_world_m'], views) if anchor else None
+                change = local_geometry_change(anchor, instance['points_world_m'], obb=instance.get('obb')) if anchor else None
                 if change:
                     instance['local_geometry_change'] = change
                 prior_cad = (anchor or {}).get('cad')
-                if hint.get('local_geometry_only') and prior_cad and change is None:
-                    # Preserve the FoundationPose capture and its actual surface evidence unchanged.
+                head_entry = next((e for e in group if e['camera_id'] == '3'), {})
+                stationary = bool(hint.get('local_geometry_only') and anchor and not change and same_head_surface(
+                    anchor.get('head_surface'), head_surface(views.get('3'), head_entry.get('mask'))))
+                local = hint.get('local_geometry_only') and anchor and not change
+                passive_partial = (local and prior_cad and 'current_geometry_ids' in hint
+                                   and instance['id'] not in hint['current_geometry_ids']
+                                   and not head_entry)
+                if stationary:
+                    instance['retained_geometry_observation_id'] = anchor['observation_id']
+                    if anchor.get('obb') and not prior_cad and instance.get('obb'):
+                        from .object_obb import measured_box
+                        instance['obb'] = {**measured_box(deepcopy(anchor['obb'])), 'generation': capture['generation'],
+                            'observation_id': capture['observation_id'], 'geometry_observation_id': anchor['observation_id']}
+                        instance['position'] = np.asarray(instance['obb']['T_world_obb'])[:3, 3].tolist()
+                        instance['position_source'] = instance['obb']['source'] + '_center'
+                if passive_partial:
+                    # Map-only historical CAD. No current release reference or grasp pose is certified here.
                     instance['cad'] = deepcopy(prior_cad)
                     instance.pop('obb', None)
-                    if anchor.get('placement_reference'):
-                        instance['placement_reference'] = deepcopy(anchor['placement_reference'])
                     instance['retained_geometry_observation_id'] = anchor['observation_id']
                 elif self.cad_resolver is not None:
-                    for field in ('description', 'appearance_keywords', 'geometry_policy'):
+                    for field in ('description', 'appearance_keywords', 'geometry_policy', 'segmentation_query'):
                         if field in entity:
                             instance[field] = deepcopy(entity[field])
                     instance['description_provenance'] = {
@@ -687,9 +590,13 @@ class Perception:
                         'generation': capture['generation']}
                     try:
                         cad_started, cad_cpu_started = time.monotonic(), time.thread_time()
-                        instance = self.cad_resolver.resolve(
-                            {**capture, 'cad_motion_context': hint.get('cad_motion_context')},
-                            group, instance, instruction=instruction)
+                        cad_capture = {**capture, 'cad_motion_context': hint.get('cad_motion_context')}
+                        if stationary and prior_cad:
+                            cad_capture['depth_confirmed_published_pose'] = prior_cad
+                        if (prior_cad and change is None
+                                and entity.get('reference_observation_id') == capture['observation_id']):
+                            cad_capture['measured_static_cad'] = prior_cad
+                        instance = self.cad_resolver.resolve(cad_capture, group, instance, instruction=instruction)
                         object_timing.update(cad_resolution_wall_s=time.monotonic() - cad_started,
                             cad_resolution_thread_cpu_s=time.thread_time() - cad_cpu_started)
                     except (ValueError, RuntimeError, OSError) as error:
@@ -704,12 +611,11 @@ class Perception:
                 views[entry["camera_id"]]["instance_masks"][instance["id"]] = _readonly(entry["mask"])
                 views[entry["camera_id"]]["identity_masks"][instance["id"]] = _readonly(entry.get("raw_identity_mask", entry["silhouette_mask"]))
         measured_ids = {obj['id'] for obj in objects}
-        deferred = set(hint.get('association_scope', {}).get('deferred_entity_ids', []))
-        visual_result['deferred_identity_ids'] = sorted(deferred)
         missing = [identifier for identifier, entity in entities.items()
                    if 'collision' in entity.get('roles', ()) and entity.get('kind') != 'table'
-                   and identifier not in measured_ids and identifier not in deferred]
+                   and entity.get('status', 'active') == 'active' and identifier not in measured_ids]
         visual_result['missing_geometry_ids'] = missing
+
         for instance in objects:
             if instance["kind"] not in {"bin", "marker"}:
                 instance["measured_relationships"] = measured_source_relationships(instance, objects)
@@ -718,7 +624,10 @@ class Perception:
         identify_placement_regions({'objects': objects, 'observation_id': capture['observation_id']})
         geometry_timing['total_thread_cpu_s'] = time.thread_time() - geometry_cpu_started
         timings["geometry_filter_and_estimation"] = time.monotonic() - stage_started
+        from .robot_contracts import stationary_mapping_capture
+        timestamp_group = stationary_mapping_capture(capture)
         return {"observation_id": capture["observation_id"], "generation": capture["generation"],
+                **({"stationary_capture": timestamp_group} if timestamp_group is not None else {}),
                 "time": capture["time"], "source": "rgbd", "objects": objects, "table": table,
                 "observation_provenance": provenance, "arms": _robot_feedback(capture["arms"]),
                 "perception_timings_s": timings, "perception_geometry_timing": geometry_timing, "views": views, "sam3_queries": queries, "sam3_request_count": sum(not query['cache_hit'] for query in queries),
@@ -730,8 +639,10 @@ class Perception:
                     'reason': 'fixed_collision_entity_not_observed'} for identifier in missing],
                 "robot_surface_ownership": robot_ownership, "detector_model": deepcopy(SAM3_MODEL_IDENTITY)}
 
-    def _table_for_entities(self, capture, hint, entities, reference, detections, *, background_points=()):
-        return deepcopy(hint["table"]) if hint.get("table") else _estimate_table(np.vstack(background_points))
+    def _table_for_entities(self, capture, hint, entities, reference, detections):
+        if hint.get('table'):
+            return deepcopy(hint['table'])
+        return _estimate_table(deproject_view(capture['views']['3']))
 
     def _record_segmentation_attempt(self, evidence, view, proposals):
         evidence.update(candidate_count=len(proposals), candidate_scores=[], diagnostic_checks=[],

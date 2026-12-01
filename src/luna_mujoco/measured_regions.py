@@ -46,9 +46,10 @@ def supported_floor_rectangle(points_xy):
     for angle in angles:
         c, s = np.cos(angle), np.sin(angle)
         rotation = np.array([[c, -s], [s, c]])
-        local = points @ rotation
-        choices.append((float(np.prod(np.ptp(local, axis=0))), angle, rotation, local))
-    _, _, rotation, local = min(choices, key=lambda item: (round(item[0], 10), item[1]))
+        extent = np.ptp(vertices @ rotation, axis=0)
+        choices.append((float(np.prod(extent)), angle, rotation))
+    _, _, rotation = min(choices, key=lambda item: (round(item[0], 10), item[1]))
+    local = points @ rotation
     lower, upper = local.min(axis=0), local.max(axis=0)
     spacing = float(np.median(cKDTree(local).query(local, k=2)[0][:, 1]))
     if not np.isfinite(spacing) or spacing <= 0 or spacing > .015:

@@ -56,7 +56,7 @@ def fact_dependencies(facts, path, nodes, catalog):
 
 
 def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=None,
-                          require_completion=False, required_final_facts=None):
+                          require_completion=False, required_final_facts=None, single_transfer=False):
     data = graph.model_dump()
     scopes = {scope['id']: scope for scope in [data, *data['subgraphs']]}
     all_nodes = {node['id']: node for scope in scopes.values() for node in scope['nodes']}
@@ -85,7 +85,11 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                 for edge in scope['edges']:
                     if edge['source'] == node['id'] and edge['on'] not in allowed:
                         issues.append('skill_outcome_not_declared:' + node['id'] + ':' + edge['on'])
-                for error in Draft202012Validator(catalog[node['skill']]['arguments']).iter_errors(node['arguments']):
+                arguments = node['arguments']
+                # Saved graphs may include the retired boolean from a previous skill contract.
+                if node['skill'] == 'observe_scene' and isinstance(arguments.get('full_collision_survey'), bool):
+                    arguments = {key: value for key, value in arguments.items() if key != 'full_collision_survey'}
+                for error in Draft202012Validator(catalog[node['skill']]['arguments']).iter_errors(arguments):
                     issues.append('invalid_skill_arguments:' + node['id'] + ':' + error.json_path + ':' + error.message)
                 unknown = refs(node['arguments']) - derived - {'$target', '$source', '$destination', '$work_area'}
                 if unknown:
@@ -192,8 +196,12 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
         for fact, expected in (required_final_facts or {}).items():
             if state.get(fact) is not expected:
                 issues.append('completion_fact_not_established:' + fact)
-    if require_completion:
-        from ..core.recovery_coverage import missing_observation_recovery
-        issues.extend(missing_observation_recovery(data, catalog))
+    if single_transfer:
+        for scope in (data, *data['subgraphs']):
+            for node in scope['nodes']:
+                skill = node.get('skill')
+                if (skill == 'capture_scene' or skill == 'observe_scene'
+                        and node['arguments'].get('capture_mode', 'reuse_current') != 'reuse_current'):
+                    issues.append('single_transfer_forbids_recapture:' + node['id'])
     if issues:
         raise GraphValidationError(issues, counterexamples.values())

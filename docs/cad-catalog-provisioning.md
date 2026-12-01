@@ -1,3 +1,5 @@
+> 历史记录：2026-11-17 已改为按算法组织；当前服务、适配和路径以项目根 README.md 为准。
+
 2026-11-02：当前资产、直接位姿、分层XY与观测复用规则以[本轮策略](cad-runtime-policy-20261102.md)为准，覆盖下文历史检查链路。
 
 # CAD catalog references and FoundationPose registry
@@ -51,7 +53,7 @@ does not import the inference backend, PyTorch or CUDA, and requires no GPU flag
 Blue STEP conversion is unnecessary because its verified cache is copied; gmsh or
 CADQuery is not needed by this command. No image build is needed.
 
-On Ubuntu, from `/home/guangyu/projects/tianji-luna-mujoco`, after making room within
+On Ubuntu, from `/home/guangyu/projects/tianji-agent`, after making room within
 the project's combined four-core quota, the coordinator can run:
 
 ```bash
@@ -59,7 +61,7 @@ mkdir -p ../tianji-algorithms/data/luna/foundationpose-registry
 docker run --rm --network none --cpus 0.25 --memory 2g \
   --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:rw,size=256m \
   -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 \
-  -v /home/guangyu/projects/tianji-luna-mujoco:/project:ro \
+  -v /home/guangyu/projects/tianji-agent:/project:ro \
   -v /home/guangyu/projects/tianji-algorithms/scripts:/algorithm-scripts:ro \
   -v /home/guangyu/projects/tianji-algorithms/data/luna/foundationpose-registry:/data/registry:rw \
   -v /home/guangyu/projects/tianji-algorithms/data/foundationpose-registry:/seed-registry:ro \

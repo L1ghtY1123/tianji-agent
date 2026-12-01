@@ -10,32 +10,40 @@ import numpy as np
 from .geometry import rigid_matrix
 
 
-def collision_mapping_scope(observation, feedback, settings, *, initialized=False):
+def collision_mapping_scope(observation, feedback, settings, *, initialized=False, initial_reference=None):
     from .collision_objects import OBSERVATION_POSE_TOLERANCE_DEG, observation_pose_errors_deg
 
     if not observation.get('observation_id') or observation.get('generation') != feedback.get('generation'):
         raise ValueError('collision_mapping_capture_generation_changed')
-    requested_full = observation.get('full_collision_survey', False)
     source = {'capture_id': observation['observation_id'], 'generation': observation['generation']}
-    if initialized and not requested_full:
+    if initialized:
         return ({'requested_scope': 'local', 'strategy_source': 'spatial_memory',
                  'scope_reason': 'Update changed layers in the existing collision map'}, source)
-    targets = observation_poses(settings)
-    def errors(sample):
-        return observation_pose_errors_deg({a: v.get('joints_rad') for a, v in sample['arms'].items()}, targets)
-    captured, live = errors(observation), errors(feedback)
-    exposures = {camera: observation_pose_errors_deg(view['robot_joints_deg'], targets, degrees=True)
-                 for camera, view in observation['views'].items()}
-    global_pose = (set(exposures) == {'1', '2', '3'} and
-                   all(max(row.values()) <= OBSERVATION_POSE_TOLERANCE_DEG
-                       for row in (captured, live, *exposures.values())))
-    if requested_full and not global_pose:
-        raise ValueError('global_collision_map_requires_configured_observation_pose')
-    scope = 'global' if global_pose else 'local'
-    return ({'requested_scope': scope, 'strategy_source': 'measured_observation_pose',
-             'scope_reason': ('Both arms at the configured observation pose for all three exposures and publication'
-                              if global_pose else 'Partial observation updates registered collision memory')},
-            {'capture_id': observation['observation_id'], 'generation': observation['generation'],
+    manual_start = initial_reference is not None and initial_reference['generation'] == observation['generation']
+    if manual_start:
+        targets = observation_poses({'observation': initial_reference['joints_rad']})
+        reference_source = 'task_start_joint_feedback'
+        reason = 'Verified both arms against the measured task-start pose at capture and publication'
+    else:
+        targets = observation_poses(settings)
+        reference_source = 'configured_observation_pose'
+        reason = 'Verified dual-arm observation pose for all exposures and publication'
+
+    def errors(sample, name):
+        joints = {arm: row.get('joints_rad') for arm, row in sample.get('arms', {}).items()}
+        return observation_pose_errors_deg(joints, targets, sample=name, manual_start=manual_start)
+
+    captured = errors(observation, 'capture')
+    live = errors(feedback, 'feedback')
+    views = observation.get('views', {})
+    if set(views) != {'1', '2', '3'}:
+        raise ValueError('global_collision_map_requires_three_exposures:' + ','.join(sorted({'1', '2', '3'} - set(views))))
+    exposures = {camera: observation_pose_errors_deg(view.get('robot_joints_deg', {}), targets,
+                                                     degrees=True, sample='camera_' + camera, manual_start=manual_start)
+                 for camera, view in views.items()}
+    return ({'requested_scope': 'global', 'strategy_source': 'measured_observation_pose',
+             'scope_reason': reason},
+            {**source, 'reference_source': reference_source, 'reference_joints_rad': targets,
              'tolerance_deg': OBSERVATION_POSE_TOLERANCE_DEG, 'captured_error_deg': captured,
              'live_error_deg': live, 'camera_error_deg': exposures})
 
@@ -54,15 +62,10 @@ def matching_instances(observation, attributes, *, destination=False):
     return result
 
 
-def _head_detection_present(obj):
-    coverage = obj.get("coverage", {})
-    measured = coverage.get("camera_ids", [])
-    if obj.get("kind") == "marker":
-        return "3" in measured
-    # Older observations/algorithm adapters do not carry the optional semantic
-    # provenance. Current Perception always records it before ownership repair.
-    detected = coverage.get("sam3_camera_ids", measured)
-    return "3" in measured and "3" in detected
+def _measured_detection_present(obj):
+    coverage = obj.get('coverage', {})
+    measured = set(coverage.get('camera_ids', ())) & {'1', '2', '3'}
+    return bool(measured.intersection(coverage.get('sam3_camera_ids', measured)))
 
 
 def source_view_evidence(observation, source):
@@ -83,14 +86,14 @@ def initial_view_evidence(observation, task, attributes, destination_attributes)
     source = matching_instances(observation, attributes)
     destination = matching_instances(observation, destination_attributes, destination=True)
     if task != "place":
-        source = [obj for obj in source if _head_detection_present(obj)]
+        source = [obj for obj in source if _measured_detection_present(obj)]
         if not source:
-            raise ValueError("head_target_missing")
-    if task != "grasp" and not any(_head_detection_present(obj) for obj in destination):
-        raise ValueError("head_destination_missing")
+            raise ValueError("target_missing")
+    if task != "grasp" and not any(_measured_detection_present(obj) for obj in destination):
+        raise ValueError("destination_missing")
     source_views = [source_view_evidence(observation, obj) for obj in source]
     wrists_ready = task == "place" or all(item["views_ready"] for item in source_views)
-    return {"head_targets_present": True, "views_ready": wrists_ready,
+    return {"targets_present": True, "views_ready": wrists_ready,
             "source_ids": [obj["id"] for obj in source], "source_views": source_views}
 
 
@@ -168,15 +171,3 @@ def observation_poses(settings=None):
                 raise ValueError(f"observation_joint_out_of_range:{arm}:{index}")
         result[arm] = list(joints)
     return result
-
-
-def observation_viewpoint_poses(settings, viewpoint='configured'):
-    """Expose distinct camera-motion proposals; cuRobo still validates the whole path."""
-    offsets = {'configured': 0., 'wrist_tilt_positive': 12., 'wrist_tilt_negative': -12.}
-    if viewpoint not in offsets:
-        raise ValueError('unknown_observation_viewpoint')
-    poses = observation_poses(settings)
-    for joints in poses.values():
-        joints[5] += math.radians(offsets[viewpoint])
-    # Do not silently clip a proposed endpoint at a joint limit.
-    return observation_poses({'observation': poses})

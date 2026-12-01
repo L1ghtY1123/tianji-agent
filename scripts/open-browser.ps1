@@ -54,12 +54,24 @@ try {
         throw 'Agent did not return a valid Base endpoint for forwarding.'
     }
     $target = '{0}:{1}' -f $serverBase.Host, $serverBase.Port
-    Connect-WebTunnel $public.Port $target
-    $bridge = Invoke-RestMethod -Uri "$($public.GetLeftPart([UriPartial]::Authority))/api/extensions/jodell.robot-bridge/v1/state" -TimeoutSec 10
-    if ($bridge.ok -ne $true -or $bridge.runtime_mode -ne $Mode -or $bridge.robot_ip -ne $state.simulation.robot_ip) {
-        throw "Local port $($public.Port) reaches a different Base. Check the SSH tunnel for that port."
+    $boundPath = ([Uri]$manifest.console_url).PathAndQuery
+    function Test-BaseForward([int]$Port) {
+        try {
+            $reply = Invoke-WebRequest -UseBasicParsing -Method Head -MaximumRedirection 0 -TimeoutSec 3 -Uri "http://127.0.0.1:$Port$boundPath"
+            return $reply.StatusCode -eq 204
+        } catch { return $false }
     }
-    Start-Process $agent
+    $basePort = $public.Port
+    Connect-WebTunnel $basePort $target
+    if (-not (Test-BaseForward $basePort)) {
+        # Keep a previously opened tunnel intact for the other Base.
+        $basePort = if ($Mode -eq 'simulation') { 18352 } else { 18353 }
+        Connect-WebTunnel $basePort $target
+        if (-not (Test-BaseForward $basePort)) {
+            throw "Cannot reach the selected Base through local ports $($public.Port) or $basePort."
+        }
+    }
+    Start-Process "$agent/?basePort=$basePort"
 }
 catch {
     Write-Error ("Cannot open Tianji Agent. " + $_.Exception.Message) -ErrorAction Continue

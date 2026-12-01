@@ -10,17 +10,15 @@ export function mountWorkspaces(root) {
   let layer = null;
   let serverInstance = null;
   let manifestRevision = null;
-  let following = true;
   let loading = false;
   let stopped = true;
-  let timer = null;
   let snapshotTime = null;
 
   function home() { view.home(); }
 
   function showStatus() {
     const time = snapshotTime === null ? '等待快照' : `机器人快照 ${snapshotTime.toFixed(2)} s`;
-    element('workspace-status').textContent = `${following ? '实时跟随' : '已暂停'} · ${time}`;
+    element('workspace-status').textContent = `${time}`;
   }
 
   function applyDisplay() {
@@ -32,9 +30,7 @@ export function mountWorkspaces(root) {
 
   async function refresh() {
     if (loading || stopped) return;
-    clearTimeout(timer);
     loading = true;
-    element('refresh-workspaces').disabled = true;
     try {
       const state = await request('/api/workspace-scene');
       if (stopped) return;
@@ -68,21 +64,10 @@ export function mountWorkspaces(root) {
     } finally {
       element('workspace-loading').hidden = true;
       loading = false;
-      element('refresh-workspaces').disabled = false;
-      if (following && !stopped) timer = setTimeout(refresh, 500);
     }
   }
 
   element('home-view').addEventListener('click', home);
-  element('refresh-workspaces').addEventListener('click', refresh);
-  element('toggle-follow').addEventListener('click', () => {
-    following = !following;
-    element('toggle-follow').textContent = following ? '暂停跟随' : '继续跟随';
-    element('toggle-follow').setAttribute('aria-pressed', String(!following));
-    clearTimeout(timer);
-    showStatus();
-    if (following) refresh();
-  });
   element('show-meshes').addEventListener('change', event => view.setGeometryVisible(event.target.checked));
   for (const arm of ['A', 'B']) element(`show-${arm}`).addEventListener('change', applyDisplay);
   element('workspace-opacity').addEventListener('input', event => {
@@ -94,8 +79,7 @@ export function mountWorkspaces(root) {
     setActive(active) {
       stopped = !active;
       view.setActive(active);
-      clearTimeout(timer);
-      if (active && (following || snapshotTime === null)) void refresh();
+      if (active && snapshotTime === null) void refresh();
     },
   };
 }

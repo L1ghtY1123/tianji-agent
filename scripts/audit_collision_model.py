@@ -5,7 +5,7 @@ Optional --poses accepts [{"name": "frame-0", "joint_positions_rad": {"Joint1_L"
 It may instead contain {"poses": [...], "table": {"position": [...], "size": [...]}}.
 Every external pose must specify all unlocked cspace joints; configured gripper locks prevail.
 Exit zero means measurements were produced, not that a candidate is safe or approved.
-No fitting, mesh repair, rtree, cuRobo import, GPU, or runtime service is used.
+No fitting, mesh repair, rtree, cuRoboV2-Fast import, GPU, or runtime service is used.
 """
 
 import argparse
@@ -303,7 +303,7 @@ def audit_model(config_path, urdf_path=DEFAULT_URDF, poses_path=None):
             "self_radius_semantics": "raw + collision_sphere_buffer + self_collision_buffer; cuRoboV2-Fast v0.9.0, 42498cf4",
             "lock_joints": config.get("lock_joints", {}), "table": table, "assets": assets, "links": links,
             "poses": [{**pose, **audit_pose(robot, config, pose["joint_positions_rad"], table)} for pose in poses],
-            "limitations": ["Measurements are not a cuRobo planning or execution safety proof.",
+            "limitations": ["Measurements are not a cuRoboV2-Fast planning or execution safety proof.",
                             "Surface coverage samples and vertices do not prove complete solid-volume coverage.",
                             "Containment uses float64 and does not prove equivalent optimization costs or gradients.",
                             "Pose checks use the full configured robot ignore matrix, not a frozen-peer reduction.",

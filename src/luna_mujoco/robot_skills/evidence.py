@@ -29,10 +29,14 @@ def unpack_table_support(observation, table_id):
              and np.allclose(np.abs(pose[3:]), [1, 0, 0, 0], atol=1e-9)
              and type(floor) in (int, float) and math.isfinite(floor), 'measured_table_support_required')
     lower, upper = pose[:2] - size[:2] / 2, pose[:2] + size[:2] / 2
-    return {'center_world_xy_m': pose[:2].tolist(),
-        'region_polygon_world_xy_m': [[lower[0], lower[1]], [upper[0], lower[1]],
-                                      [upper[0], upper[1]], [lower[0], upper[1]]],
-        'floor_z_m': floor, 'source': 'measured_cached_main_table_support',
+    from ..demo_geometry import table_height_at
+    polygon = np.asarray(table.get('surface_polygon_world_xy_m') or
+                         [[lower[0],lower[1]], [upper[0],lower[1]], [upper[0],upper[1]], [lower[0],upper[1]]])
+    height = float(table_height_at(table, pose[:2]))
+    return {'center_world_xy_m': pose[:2].tolist(), 'center_world_xyz_m': [*pose[:2].tolist(), height],
+        'region_polygon_world_xy_m': polygon.tolist(),
+        'polygon_world_xyz_m': np.column_stack((polygon, table_height_at(table, polygon))).tolist(),
+        'floor_z_m': height, 'source': 'measured_cached_main_table_support',
         'table_id': identifier, 'source_observation_id': cached['source_observation_id']}
 
 

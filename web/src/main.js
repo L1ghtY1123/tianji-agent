@@ -1,7 +1,7 @@
 import { mountWorkbench } from './workbench.js';
 import { renderFailureReport } from './failure-report.js';
 import './styles.css';
-import { request } from './api.js';
+import { failureSourceLabel, request } from './api.js';
 import { runConclusion } from './run-conclusion.js';
 import { controlsForState, formatJson, mergeEvents, performanceSummary, candidateCount } from './model.js';
 import { createBaseView } from './base-view.js';
@@ -9,7 +9,6 @@ import { createTraceList } from './trace.js';
 import { createTaskClock } from './task-clock.js';
 import { createPlanningSettingsEditor } from './planning-settings.js';
 import { createCameraPanel } from './camera-panel.js';
-import { createPointcloudPanel } from './pointcloud-panel.js';
 import { runEvidence, runStatusSummary } from './run-evidence.js';
 import { createObjectList } from './object-list.js';
 
@@ -19,7 +18,10 @@ const renderTrace = createTraceList(byId('trace-list'), byId('event-count'));
 const taskClock = createTaskClock();
 const state = { connected: false, busy: false, dirty: false, dragging: false, planningLoading: false, snapshot: null, run: {}, events: [], draft: null, selectedId: null, manifestRevision: null, operation: 0, lastServerTime: 0, receivedAt: 0 };
 let activeView = 'scene';
-let pointcloudOpen = null;
+let taskPanelActive = false;
+let taskVisible = false;
+let taskSocket = null;
+let reconnectTimer = null;
 const holdingSummary = element('p', 'run-holding-summary');
 byId('run-details').append(holdingSummary);
 const planningEditor = createPlanningSettingsEditor(byId('planning-groups'), { document, onChange: renderControls });
@@ -30,12 +32,6 @@ const cameraPanel = createCameraPanel(byId('camera-grid'), byId('camera-status')
 cameraPanel.start();
 byId("camera-mode").addEventListener("change", event => cameraPanel.setMode(event.target.value));
 let view = null;
-const pointcloudPanel = createPointcloudPanel(byId('pointcloud-content'), byId('pointcloud-status'), {
-  document, request, onOverlay: overlay => {
-    view?.setOverlay(overlay);
-    byId('hide-pointcloud').hidden = !overlay;
-  },
-});
 let manifestLoading = false;
 let manifestWanted = false;
 let lastRunError = null;
@@ -48,7 +44,16 @@ function errorMessage(error) {
     if (Array.isArray(details)) return details.map(item => `${(item.loc ?? []).filter(part => part !== 'body').join(' / ')}：${item.msg ?? '参数无效'}`).join('\n');
   } catch { /* Plain backend error codes are handled below. */ }
   const hints = {
-    confirm_scene_first: '请先点击「重力稳定」，再「确认场景」。',
+    robot_must_be_disabled: '请先在 Base 控制台确认双臂轨迹已停止，并将两臂撤使能，再点击「准备设备与三相机」。',
+    robot_in_motion_during_capture: '双臂反馈显示仍在运动。等两臂静止后重新准备。',
+    camera_capture_skew: '三路 RGB 和深度的采集时间差超过 20 ms。请检查三台相机的帧流，再重新准备。',
+    camera_images_unstable: '等待三路相机图像稳定，再重新准备。',
+    camera_capture_clock_unverified: '缺少同一时钟域的相机采集时间戳，请检查 Base 相机状态。',
+    camera_timestamp_match_unverified: '真机采集缺少静止、时间配对或图像稳定的证明，请检查 Base 的采集详情。',
+    three_camera_same_frame_unverified: '未取得三相机共同曝光的证明，请检查 Base 的同步状态。',
+    preparation_observation_incomplete: '设备准备超时，尚未取得完整的三相机观测。打开详情查看相机或反馈原因。',
+    robot_feedback_stale: 'Agent 最近一次收到的 Base 状态已过期。等待新的反馈后，控制台会自动更新。',
+    confirm_scene_first: '请先点击「准备设备与三相机」，等反馈就绪后再开始任务。',
     run_already_active: '任务正在运行。请等待完成，或点击 Reset 取消。',
     run_active_reset_first: '任务正在运行。请点击 Reset 后再编辑场景。',
     stale_start_after_reset: '场景已经重置或修改，请确认当前场景后重新开始。',
@@ -75,7 +80,8 @@ function errorMessage(error) {
     plan_place_timeout: '放置规划超过总时限，任务已停止，迟到结果不会执行。',
     planning_settings_changed: '算法参数已被其他页面修改。请重新读取参数，检查后再应用或开始任务。',
   };
-  const hint = hints[message.split(':')[0]];
+  const codes = message.split(':');
+  const hint = (codes[0] === 'preparation_observation_incomplete' && codes.slice(1).map(code => hints[code]).find(Boolean)) || hints[codes[0]];
   return hint ? `${hint}（${message}）` : `操作未完成：${message}。当前证据不足以确定更具体原因。`;
 }
 
@@ -101,7 +107,8 @@ function runFailure() {
   else if (state.run.error) errors.push(errorMessage(state.run.error));
   const failure = state.run.failure ?? state.run.task_progress?.failure;
   if (state.run.status === 'running' && failure?.code) {
-    errors.push(`${errorMessage(failure.code)} 本次技能程序已停止，请查看失败证据。`);
+    const label = failureSourceLabel(failure.failure_source);
+    errors.push([label, errorMessage(failure.code)].filter(Boolean).join(' · '));
   }
   if (state.run.algorithm_cleanup_error) {
     errors.push(errorMessage(`algorithm_cleanup_failed_reset_to_retry:${state.run.algorithm_cleanup_error}`));
@@ -116,15 +123,23 @@ function element(tag, className, text) {
   return node;
 }
 
+function taskInstruction() {
+  const scene = byId('scene-description').value.trim();
+  const task = byId('instruction').value.trim();
+  return scene && task ? `场景：${scene}\n任务：${task}` : '';
+}
+
 function renderControls() {
-  const inputs = { connected: state.connected, busy: state.busy, dirty: state.dirty, confirmed: state.snapshot?.confirmed, status: state.run.status, instruction: byId('instruction').value };
+  const instruction = taskInstruction();
+  const tooLong = Array.from(instruction).length > 4000;
+  const inputs = { connected: state.connected, busy: state.busy, dirty: state.dirty, confirmed: state.snapshot?.confirmed, status: state.run.status, instruction };
   const controls = controlsForState({ ...inputs, busy: state.busy || state.dragging });
   byId('prepare-devices').disabled = state.busy || state.run.status === 'running';
-  byId('start').disabled = controls.startDisabled || Boolean(state.run.algorithm_pending || state.run.algorithm_cleanup_error) || state.planningLoading || !planningEditor.ready || planningEditor.dirty;
+  byId('start').disabled = controls.startDisabled || tooLong || Boolean(state.run.algorithm_pending || state.run.algorithm_cleanup_error) || state.planningLoading || !planningEditor.ready || planningEditor.dirty;
   byId('reset').disabled = controls.resetDisabled;
   byId('stop-task').disabled = !state.connected || state.run.status !== 'running';
   byId('instruction').disabled = controls.editDisabled;
-  for (const id of ['experiment-name', 'record-video', 'experiment-save-mode']) byId(id).disabled = controls.editDisabled;
+  for (const id of ['scene-description', 'experiment-name', 'record-video', 'experiment-save-mode']) byId(id).disabled = controls.editDisabled;
   const saveDisabled = byId('experiment-save-mode').value === 'none';
   const canRecord = state.snapshot?.runtime_mode === 'simulation';
   byId('record-video').disabled = controls.editDisabled || saveDisabled || !canRecord;
@@ -145,8 +160,13 @@ function renderControls() {
   const confirmed = state.snapshot?.confirmed;
   byId('scene-badge').textContent = !state.connected ? '待连接' : confirmed ? '反馈就绪' : '待准备';
   byId('scene-badge').classList.toggle('confirmed', Boolean(confirmed));
-  byId('scene-note').textContent = 'Base 管理设备与标定，仿真场景在 Luna 编辑。任务采集须通过三相机同步和稳定检查。';
-  byId('start-hint').textContent = state.busy ? '请求处理中…' : state.run.status === 'running' ? '任务运行中' : state.run.algorithm_pending ? '等待后台算法返回' : !confirmed ? '点击准备设备，等待实测反馈和三相机就绪。' : planningEditor.dirty ? '请先应用算法参数。' : '设备就绪；每次任务观测重新检查三相机。';
+  byId('scene-note').textContent = 'Base 管理设备与标定，仿真场景在 Agent 编辑。任务采集须通过三相机同步和稳定检查。';
+  const blocker = state.snapshot?.preparation_blocker;
+  const prep = state.snapshot?.preparation;
+  const errors = prep?.details?.observation_errors?.map(item => item.error) ?? [];
+  const reason = blocker || (prep?.state === 'failed' ? [prep.error, ...new Set(errors)].join(':') : '');
+  const prepareHint = reason ? errorMessage(reason).split('（')[0] : '点击准备设备，等待实测反馈和三相机就绪。';
+  byId('start-hint').textContent = state.busy ? '请求处理中…' : state.run.status === 'running' ? '任务运行中' : state.run.algorithm_pending ? '等待后台算法返回' : !instruction ? '请填写场景描述和任务描述。' : tooLong ? '场景和任务合计最多 4000 字（含段落标签）。' : !confirmed ? prepareHint : planningEditor.dirty ? '请先应用算法参数。' : '设备就绪，每次任务观测重新检查三相机。';
   byId('open-planning').classList.toggle('has-draft', planningEditor.dirty);
 }
 
@@ -164,28 +184,39 @@ function renderExperiment() {
   byId('experiment-replay').href = experiment.id ? `/#replay?run=${encodeURIComponent(experiment.id)}` : '/#replay';
 }
 
+function updateTwinVisibility() {
+  view?.setActive(taskVisible && activeView !== 'cameras');
+}
+
 function selectView(name) {
   activeView = name;
-  for (const viewName of ['scene', 'cameras', 'pointcloud']) {
+  for (const viewName of ['scene', 'cameras']) {
     const selected = viewName === name;
     byId(`view-tab-${viewName}`).ariaSelected = String(selected);
     byId(`view-tab-${viewName}`).tabIndex = selected ? 0 : -1;
   }
   byId('viewport-shell').hidden = name === 'cameras';
+  updateTwinVisibility();
   byId('camera-panel').hidden = name !== 'cameras';
   byId('camera-panel').open = name === 'cameras';
-  byId('pointcloud-panel').hidden = name !== 'pointcloud';
-  byId('pointcloud-panel').open = name === 'pointcloud';
-  byId('viewer-content').classList.toggle('show-pointcloud', name === 'pointcloud');
-  updatePointcloudOpen();
   if (name === 'cameras') void cameraPanel.refresh();
 }
 
-function updatePointcloudOpen() {
-  const open = byId('pointcloud-panel').open;
-  if (pointcloudOpen === open) return;
-  pointcloudOpen = open;
-  void pointcloudPanel.setOpen(open);
+function renderStepClock() {
+  const running = state.run.status === 'running';
+  const step = running ? state.run.current_step : state.run.failed_step;
+  let seconds = step?.duration_s;
+  if (running && Number.isFinite(step?.started_at) && state.lastServerTime) {
+    seconds = Math.max(0, state.lastServerTime - step.started_at + (performance.now() - state.receivedAt) / 1000);
+  }
+  byId('run-step-timing').hidden = !Number.isFinite(seconds);
+  byId('run-step-timing').textContent = Number.isFinite(seconds)
+    ? `${running ? '已等待' : '步骤耗时'} ${seconds.toFixed(1)} s${Number.isFinite(step?.timeout_s) ? ` · 总时限 ${step.timeout_s} s` : ''}` : '';
+  if (running && step?.stage && Number.isFinite(step.stage_started_at) && state.lastServerTime) {
+    const stageSeconds = Math.max(0, state.lastServerTime - step.stage_started_at + (performance.now() - state.receivedAt) / 1000);
+    byId('run-step-timing').hidden = false;
+    byId('run-step-timing').textContent += ` · ${step.stage} ${stageSeconds.toFixed(1)} s`;
+  }
 }
 
 function renderRunDetails() {
@@ -200,18 +231,6 @@ function renderRunDetails() {
   const decisionNames = { bind_task: '绑定任务', bind_attributes: '绑定物体属性', choose_skill: '执行技能程序', select_arguments: '校验技能参数' };
   const stepName = decisionNames[step?.skill] ?? step?.skill;
   byId('run-step').textContent = stepName ? `${running ? '当前步骤' : '失败步骤'}：${stepName}${step?.stage ? ` / ${step.stage}` : ''}` : running ? '任务处理中' : '任务状态';
-  let seconds = step?.duration_s;
-  if (running && Number.isFinite(step?.started_at) && state.lastServerTime) {
-    seconds = Math.max(0, state.lastServerTime - step.started_at + (performance.now() - state.receivedAt) / 1000);
-  }
-  byId('run-step-timing').hidden = !Number.isFinite(seconds);
-  byId('run-step-timing').textContent = Number.isFinite(seconds)
-    ? `${running ? '已等待' : '步骤耗时'} ${seconds.toFixed(1)} s${Number.isFinite(step?.timeout_s) ? ` · 总时限 ${step.timeout_s} s` : ''}` : '';
-  if (running && step?.stage && Number.isFinite(step.stage_started_at) && state.lastServerTime) {
-    const stageSeconds = Math.max(0, state.lastServerTime - step.stage_started_at + (performance.now() - state.receivedAt) / 1000);
-    byId('run-step-timing').hidden = false;
-    byId('run-step-timing').textContent += ` · ${step.stage} ${stageSeconds.toFixed(1)} s`;
-  }
   byId('run-candidate').hidden = !Number.isFinite(step?.batch_index);
   const ikStep = step?.stage === 'ik_batch' || step?.skill === 'evaluate_arms';
   const candidates = ikStep ? `候选 ${candidateCount(step.candidate_indices) ?? '—'} 个`
@@ -234,11 +253,12 @@ function setConnection(connected) {
 }
 
 async function refreshManifest() {
-  if (!view) return;
+  if (!view || !taskVisible) return;
   if (manifestLoading) { manifestWanted = true; return; }
   manifestLoading = true;
   try {
     const manifest = await request('/api/manifest');
+    if (!taskVisible) return;
     await view.loadManifest(manifest);
     state.manifestRevision = manifest.revision;
     byId('viewport-loading').hidden = true;
@@ -274,8 +294,7 @@ function applyState(payload) {
   byId('connection-mode').textContent = `${mode === 'simulation' ? '仿真' : mode === 'real' ? '真机' : '设备未确认'} · ${snapshot.robot_ip ?? ''}`;
   byId('simulation-scene-link').hidden = mode !== 'simulation';
   cameraPanel.setGeneration(snapshot.generation);
-  pointcloudPanel.setGeneration(snapshot.generation);
-  state.run = payload.run ?? {};
+  if (!payload.run_unchanged) state.run = payload.run ?? {};
   renderExperiment();
   const names = { idle: snapshot.confirmed ? '设备就绪' : '等待设备', running: '任务运行中', succeeded: '任务成功', success: '任务成功', completed: '任务完成', partial_success: '部分完成', needs_attention: '结果待确认', failed: '任务失败', error: '任务出错', cancelled: '任务已取消', unsupported: '暂不支持此任务' };
   byId('run-status').textContent = state.run.algorithm_cleanup_error ? '算法清理失败' : names[state.run.status] ?? state.run.status ?? '等待场景';
@@ -287,20 +306,32 @@ function applyState(payload) {
   const failure = runFailure();
   if (failure && (failure !== lastRunError || byId('error-banner').dataset.source === 'feedback')) showError(failure, { recorded: true });
   lastRunError = failure;
-  if (snapshot.physics_error && !failure) showError(`Base 反馈不可用：${snapshot.physics_error}`, {source: 'feedback'});
+  if (snapshot.physics_error && !failure) showError(snapshot.physics_error === 'robot_feedback_stale' ? snapshot.physics_error : `Base 反馈不可用：${snapshot.physics_error}`, {source: 'feedback'});
   else if (byId('error-banner').dataset.source === 'feedback') {
     byId('error-banner').hidden = true;
     byId('error-banner').dataset.source = '';
   }
   const previousEvents = state.events;
-  state.events = mergeEvents(state.events, payload.events, payload.events_mode);
+  if (!payload.run_unchanged || state.events.length || payload.events?.length) {
+    state.events = mergeEvents(state.events, payload.events, payload.events_mode);
+  }
   planningEditor.sync(payload.planning_settings);
   taskClock.sync(state.run, state.events, payload.server_time);
   renderTaskClock();
-  if (state.events !== previousEvents) renderTrace(state.events);
+  if (!payload.events_pending) {
+    if (state.events !== previousEvents) renderTrace(state.events);
+    if (!payload.run_unchanged || state.events !== previousEvents) renderTaskEvidence();
+  }
+  view?.update(snapshot);
+  if (snapshot.manifest_revision !== undefined && snapshot.manifest_revision !== state.manifestRevision && !manifestLoading) void refreshManifest();
+  renderControls();
+}
+
+function renderTaskEvidence() {
+  renderRunDetails();
   const facts = state.run.facts;
   objectList.render(state.run.task_progress, state.run.task_bindings,
-    state.run.terminal_recovery_graph ?? state.run.policy_graph, state.events, state.run.run_id);
+    state.run.policy_graph, state.events, state.run.run_id);
   const metrics = state.run.metrics;
   byId('performance-summary').hidden = !metrics;
   if (metrics) {
@@ -315,16 +346,13 @@ function applyState(payload) {
   byId('run-planning-settings').hidden = !state.run.planning_settings;
   byId('run-planning-settings-content').textContent = state.run.planning_settings
     ? formatJson({ revision: state.run.settings_revision, settings: state.run.planning_settings }) : '';
-  view?.update(snapshot);
-  if (snapshot.manifest_revision !== undefined && snapshot.manifest_revision !== state.manifestRevision && !manifestLoading) void refreshManifest();
-  renderControls();
 }
 
 function renderTaskClock() {
   const seconds = taskClock.elapsedSeconds().toFixed(2);
   byId('sim-time').textContent = seconds;
   byId('camera-task-time').textContent = seconds;
-  renderRunDetails();
+  renderStepClock();
 }
 
 async function refreshState(operation = state.operation) {
@@ -403,29 +431,43 @@ async function refreshPlanningSettings(discardDraft = false) {
 }
 
 function connectSocket() {
+  if (!taskVisible || taskSocket) return;
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const socket = new WebSocket(`${protocol}//${location.host}/ws`);
-  socket.addEventListener('open', () => { setConnection(true); });
+  const params = new URLSearchParams({view:'task'});
+  if (serverInstanceId && state.run.run_id && state.events.length) {
+    params.set('server', serverInstanceId);
+    params.set('run', state.run.run_id);
+    params.set('after', String(state.events.length));
+  }
+  const socket = new WebSocket(`${protocol}//${location.host}/ws?${params}`);
+  taskSocket = socket;
+  socket.addEventListener('open', () => { if (socket === taskSocket) setConnection(true); });
   socket.addEventListener('message', event => {
+    if (socket !== taskSocket) return;
     try { applyState(JSON.parse(event.data)); } catch (error) {
       console.error('实时状态渲染失败', error);
       showError(`实时状态显示异常。后台任务状态请以任务结果和实验记录核对。\n${error.stack ?? error.message}`, { recorded: true });
     }
   });
-  socket.addEventListener('close', () => { setConnection(false); setTimeout(connectSocket, 2000); });
+  socket.addEventListener('close', () => {
+    if (socket !== taskSocket) return;
+    taskSocket = null;
+    setConnection(false);
+    reconnectTimer = setTimeout(connectSocket, 2000);
+  });
   socket.addEventListener('error', () => socket.close());
 }
 
 byId('dismiss-error').addEventListener('click', () => { byId('error-banner').hidden = true; });
 byId('prepare-devices').addEventListener('click', () => void perform('/api/prepare'));
-for (const name of ['scene', 'cameras', 'pointcloud']) {
+for (const name of ['scene', 'cameras']) {
   byId(`view-tab-${name}`).addEventListener('click', () => selectView(name));
   byId(`view-tab-${name}`).addEventListener('keydown', event => {
-    const names = ['scene', 'cameras', 'pointcloud'];
+    const names = ['scene', 'cameras'];
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const next = event.key === 'Home' ? 'scene' : event.key === 'End' ? 'pointcloud'
-      : names[(names.indexOf(name) + (event.key === 'ArrowRight' ? 1 : 2)) % names.length];
+    const next = event.key === 'Home' ? 'scene' : event.key === 'End' ? 'cameras'
+      : names[(names.indexOf(name) + (event.key === 'ArrowRight' ? 1 : names.length - 1)) % names.length];
     selectView(next);
     byId(`view-tab-${next}`).focus();
   });
@@ -439,10 +481,16 @@ for (const category of ['common', 'experimental']) {
   });
 }
 selectView('scene');
-byId('instruction').addEventListener('input', renderControls);
+for (const id of ['scene-description', 'instruction']) {
+  const field = byId(id);
+  const key = 'tianji.task-draft.' + id;
+  try { field.value = localStorage.getItem(key) ?? field.value; } catch { /* Storage may be unavailable. */ }
+  field.addEventListener('input', () => {
+    try { localStorage.setItem(key, field.value); } catch { /* Keep the in-page draft. */ }
+    renderControls();
+  });
+}
 byId('experiment-save-mode').addEventListener('change', renderControls);
-byId('hide-pointcloud').addEventListener('click', () => pointcloudPanel.setVisible(false));
-byId('pointcloud-panel').addEventListener('toggle', updatePointcloudOpen);
 byId('refresh-health').addEventListener('click', () => void refreshHealth());
 byId('toggle-advanced-planning').addEventListener('click', () => {
   if (byId('toggle-advanced-planning').disabled) return;
@@ -470,19 +518,38 @@ byId('start').addEventListener('click', () => {
   planningEditor.setAdvancedLocked(true);
   taskClock.onStart();
   renderTaskClock();
-  void perform('/api/start', { instruction: byId('instruction').value.trim(), generation: state.snapshot.generation, settings_revision: planningEditor.revision,
+  void perform('/api/start', { instruction: taskInstruction(), generation: state.snapshot.generation, settings_revision: planningEditor.revision,
     experiment: { name: byId('experiment-name').value.trim(), record_video: state.snapshot.runtime_mode === 'simulation' && byId('experiment-save-mode').value !== 'none' && byId('record-video').checked, save_mode: byId('experiment-save-mode').value } }, {
     onError: () => { taskClock.cancelPending(); renderTaskClock(); },
   });
 });
 
 try { view = createBaseView(byId('viewport')); } catch (error) { showError(error); }
-mountWorkbench({onTaskVisibility: active => view?.setActive(active)});
-void refreshState().catch(error => { setConnection(false); showError(`无法连接后端：${error.message}。请检查服务是否启动。`); });
-void refreshManifest();
-void refreshHealth();
-void refreshPlanningSettings();
-connectSocket();
-setInterval(() => { if (!state.connected) void refreshState().catch(() => {}); }, 5000);
-setInterval(() => void refreshHealth(), 15000);
-setInterval(renderTaskClock, 100);
+function updateTaskVisibility() {
+  const visible = taskPanelActive && !document.hidden;
+  if (visible === taskVisible) return;
+  taskVisible = visible;
+  updateTwinVisibility();
+  clearTimeout(reconnectTimer);
+  if (visible) {
+    connectSocket();
+    void refreshHealth();
+    void refreshPlanningSettings();
+    if (!state.manifestRevision) void refreshManifest();
+  } else {
+    const socket = taskSocket;
+    taskSocket = null;
+    socket?.close();
+    setConnection(false);
+  }
+}
+mountWorkbench({onTaskVisibility(active) {
+  taskPanelActive = active;
+  document.querySelector('.header-actions').hidden = !active;
+  byId('connection').hidden = !active;
+  updateTaskVisibility();
+}});
+document.addEventListener('visibilitychange', updateTaskVisibility);
+setInterval(() => { if (taskVisible && !taskSocket) void refreshState().catch(() => {}); }, 5000);
+setInterval(() => { if (taskVisible) void refreshHealth(); }, 15000);
+setInterval(() => { if (taskVisible && state.run.status === 'running') renderTaskClock(); }, 100);

@@ -123,19 +123,19 @@ The retained files have distinct simulation or algorithm roles:
 
 | Files | Role and dependency |
 |---|---|
-| `assets/marvin_urdf/` | Robot geometry, joint limits, inertias and gripper model used by MuJoCo and cuRobo. The Marvin name identifies the robot model. |
+| `assets/marvin_urdf/` | Robot geometry, joint limits, inertias and gripper model used by MuJoCo and cuRoboV2-Fast. The Marvin name identifies the robot model. |
 | `resources/robot/marvin_gui_dual.yml` | Project collision configuration derived from the original 38-link model. Its `tianji_base` path records provenance. Sphere arrays follow the reviewed project fit; kinematics, buffers, collision-pair exclusions and open-gripper locks are preserved. |
-| `../tianji-algorithms/services/tianji_curobo/` (26 Python files) | Copied algorithm adapters, configuration, contracts and GPU service support. `geometry_service.py` imports `CuroboRuntime`; `backend_builder.py` imports planner and robot-configuration helpers. |
-| `../tianji-algorithms/services/tianji_graspgen/` (7 Python files) | Copied inference client, service and data contracts. `algorithms.py` imports `GraspGenClient`; Compose starts the copied GraspGen service. |
-| `../tianji-algorithms/manifests/curobo-sdk-files.json` | Integrity manifest for the NVIDIA cuRobo algorithm SDK installed in the GPU image. It contains source hashes, not a robot driver. |
+| `src/luna_mujoco/integrations/curobov2fast/` (application adapter; moved 2026-11-17) | Copied algorithm adapters, configuration, contracts and GPU service support. `geometry_service.py` imports `CuroboV2FastRuntime`; `backend_builder.py` imports planner and robot-configuration helpers. |
+| `../tianji-algorithms/algorithms/graspgen/service/graspgen_service/` (7 Python files) | Copied inference client, service and data contracts. `algorithms.py` imports `GraspGenClient`; Compose starts the copied GraspGen service. |
+| `../tianji-algorithms/algorithms/curobov2fast/sdk-files.json` | Integrity manifest for the NVIDIA cuRoboV2-Fast algorithm SDK installed in the GPU image. It contains source hashes, not a robot driver. |
 
 At the 2026-09-29 copy audit, all 33 adapter files and the original collision
 YAML matched `docs/algorithm-provenance.json`. This records the original copy;
 it does not claim that the current collision sphere arrays are unchanged.
 The reviewed project refits replace sphere geometry without modifying the
-original URDF/visual assets or the installed NVIDIA cuRobo SDK. See the current
+original URDF/visual assets or the installed NVIDIA cuRoboV2-Fast SDK. See the current
 collision-model section in `README.md` for the selected archive and validation.
 References to the original `marvin/twin/mujoco_bridge.py` above describe the
 MuJoCo adapter's origin; that source module is not imported at runtime. References
-to an algorithm "SDK" mean NVIDIA cuRobo, whose installed source is left intact;
+to an algorithm "SDK" mean NVIDIA cuRoboV2-Fast, whose installed source is left intact;
 they do not mean the Marvin physical-controller SDK.

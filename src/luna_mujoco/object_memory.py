@@ -7,7 +7,7 @@ from .memory_contracts import ObjectObservation, ObjectOperation, ObjectRecord, 
 def restored_object_record(entity):
     """Project stored legacy records at the storage boundary, including pre-split data."""
     fields = {key: value for key, value in entity.items() if key in ObjectRecord.model_fields}
-    fields['status'] = entity.get('status') if entity.get('status') in {'consumed', 'removed'} else 'active'
+    fields['status'] = entity.get('status') if entity.get('status') in {'consumed', 'removed', 'lost'} else 'active'
     return ObjectRecord.model_validate(fields)
 
 
@@ -21,6 +21,9 @@ class ObjectMemory:
         proposed = {record.id: record.model_copy(deep=True) for record in records}
         if len(proposed) != len(records):
             raise ValueError('duplicate_memory_instance')
+        if any(self._entities[key].status == 'lost' and row.status != 'lost'
+               for key, row in proposed.items() if key in self._entities):
+            raise ValueError('lost_instance_cannot_be_reactivated')
         self._entities.update(proposed)
         self.revision += bool(proposed)
 
@@ -30,6 +33,9 @@ class ObjectMemory:
     def update(self, record: ObjectRecord):
         if record.id not in self._entities:
             raise ValueError('memory_instance_not_registered:' + record.id)
+        previous = self._entities[record.id]
+        if previous.status == 'lost' and (record.status != 'lost' or record.tracking_loss != previous.tracking_loss):
+            raise ValueError('lost_instance_cannot_be_reactivated')
         self._entities[record.id] = record.model_copy(deep=True)
         self.revision += 1
 
@@ -47,8 +53,9 @@ class ObjectMemory:
                 changes = record.model_dump(exclude_unset=True)
                 changes.pop('status', None)
                 proposed[identifier] = ObjectRecord.model_validate(previous.model_dump() | changes)
+        surveyed = None if update.searched_ids is None else set(update.searched_ids)
         for identifier, record in proposed.items():
-            if record.status != 'active':
+            if record.status != 'active' or surveyed is not None and identifier not in surveyed:
                 continue
             changes = {'visibility': 'visible' if identifier in update.visible_ids else 'unseen'}
             if identifier in update.visible_ids:
@@ -110,9 +117,9 @@ class ObjectMemory:
 
     def snapshot(self):
         entities = self.entities()
-        fields = ('status', 'retirement', 'current_region', 'confirmed_observation_id', 'transport_status',
+        fields = ('status', 'tracking_loss', 'retirement', 'current_region', 'confirmed_observation_id', 'transport_status',
                   'last_motion_receipt',
-                  'visual_release', 'container_entry', 'transfers', 'processing_history', 'input_entity_id',
+                  'visual_release', 'container_entry', 'box_release_feedback', 'transfers', 'processing_history', 'input_entity_id',
                   'output_entity_id', 'observed_support', 'creation_evidence')
         transformations = {}
         for entity in entities.values():
@@ -124,6 +131,7 @@ class ObjectMemory:
         return {'entities': entities,
                 'object_history': {key: {field: deepcopy(row[field]) for field in fields if field in row}
                                    for key, row in entities.items()},
+                'lost_entity_ids': [key for key, row in entities.items() if row['status'] == 'lost'],
                 'retired_entity_ids': [key for key, row in entities.items() if row['status'] in {'consumed', 'removed'}],
                 'transformations': transformations, 'memory_revision': self.revision}
 

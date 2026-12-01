@@ -98,7 +98,7 @@ class Contract(BaseModel):
     capability: str = ''
     invalidates_observation: bool = True
     captures_observation: bool = False
-    retry_safe: bool = False
+    repeatable: bool = False
     processing_effect: bool = False
     inputs: list[str] = Field(default_factory=list)
     requires: dict[str, bool]
@@ -164,9 +164,9 @@ class Registry:
                 'success': 'Declared outputs and postconditions established for the bound instance and versions.',
                 'failure': 'A negative fact, invalid precondition or failed numerical/execution check.',
                 'unknown': 'Required evidence is missing, ambiguous or declined.',
-                'failure_fields': ['status', 'success', 'skill', 'error_code', 'arguments',
+                'failure_fields': ['status', 'success', 'skill', 'error_code', 'failure_source', 'arguments',
                                    'target_id', 'destination_id', 'arm', 'details'],
-                'routing': 'Use only the declared graph edge for this outcome.'}
+                'routing': 'Failure and unknown end the run immediately. Other outcomes follow their declared edges.'}
             if 'empty' in contract.outcomes:
                 description['outcome_contract']['empty'] = (
                     'The current selection has no eligible result. Task completion requires its own evidence.')

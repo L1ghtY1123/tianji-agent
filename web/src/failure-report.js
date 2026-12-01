@@ -1,3 +1,4 @@
+import { failureSourceLabel } from './api.js';
 const FAILURE_EVENTS = new Set(['task_failure', 'skill_error']);
 const SUCCESS_STATUSES = new Set(['success', 'succeeded', 'complete', 'completed']);
 const REPORT_LISTS = ['checks', 'failure_counts', 'known_facts', 'unknowns', 'evidence_refs'];
@@ -32,6 +33,14 @@ function recordedFailure(run, events) {
 export function failureSummary(run = {}, events = []) {
   const { report, end, failures, succeeded } = recordedFailure(run, events);
   if (succeeded) return '';
+  const source = failureSourceLabel(run.failure_source ?? report?.failure_source ?? end.failure_source
+    ?? failures.findLast(event => event.data?.failure_source)?.data.failure_source);
+  return [source, failureDescription(run, events)].filter(Boolean).join(' · ');
+}
+
+function failureDescription(run, events) {
+  const { report, end, failures, succeeded } = recordedFailure(run, events);
+  if (succeeded) return '';
   if (report) {
     const original = report.original_task_failure;
     const step = original?.partial_execution ?? run.failed_step ?? end.failed_step;
@@ -41,14 +50,56 @@ export function failureSummary(run = {}, events = []) {
     const service = invocation && events.find(event => event.kind === 'algorithm_error'
       && (event.invocation_id ?? event.data?.invocation_id) === invocation);
     const details = run.error_details ?? end.error_details;
+    if (code === 'place_no_valid_candidate') {
+      const search = original?.details?.placement_search ?? details?.placement_search;
+      const phases = reportItems(search?.phase_failures);
+      const labels = {approach: '持物前往预放置位的路径未通过规划', place: '从预放置位下降到释放点的路径未通过规划',
+        release_goal_preflight: '释放位姿预检未通过'};
+      if (phases.length) {
+        const causes = [...new Set(phases.map(row => labels[row.phase] ?? row.phase).filter(Boolean))];
+        if (causes.length) return [skill, code, ...causes].join(' · ');
+      }
+    }
+    if (code === 'task_grounding_unknown') {
+      const observation = original?.details?.observation_id ?? details?.observation_id ?? report.observation_id;
+      const sameFrame = (event, kind) => observation && event.kind === kind && event.data?.observation_id === observation;
+      const binding = events.findLast(event => sameFrame(event, 'task_grounding_evidence') && event.data?.status === 'unknown');
+      const selectors = reportItems(events.find(event => sameFrame(event, 'responses_localization'))?.data.task_selectors);
+      const rows = reportItems(original?.details?.unresolved_proposals ?? details?.unresolved_proposals
+        ?? binding?.data?.missing_evidence);
+      const jointMismatch = rows.some(row => row.reason === 'role_combination_unmatched')
+        || reportItems(binding?.data?.role_decisions).some(decision =>
+          decision.selected_value === 'absent' && decision.refs?.length > 1);
+      if (jointMismatch) {
+        const registration = events.findLast(event => sameFrame(event, 'scene_association_committed'));
+        const unresolved = reportItems(registration?.data?.unresolved_candidates);
+        return [skill, '已登记实例中没有符合指令的角色组合',
+          unresolved.length ? '有候选尚未确认实例 ID' : null].filter(Boolean).join(' · ');
+      }
+      const reasons = {no_compatible_current_instance:'当前已登记实例中没有符合此任务条件的对象', unresolved_reference:'参照物尚未绑定',
+        head_direction_or_rank_unconfirmed:'头部视角无法确认方位或排序', role_identity_unknown:'实例身份待确认',
+        requested_subject_absent:'未找到符合条件的物体', role_decision_unavailable:'角色判断服务未返回有效结果'};
+      const issues = rows.map(row => {
+        const ref = row.proposal?.ref;
+        const selector = selectors.find(item => item.ref === ref);
+        const subject = row.proposal?.instruction_quote || selector?.instruction_quote || row.proposal?.scene_quote || selector?.scene_quote || ref;
+        return [subject, reasons[row.reason] ?? row.reason].filter(Boolean).join(' · ');
+      }).filter(Boolean);
+      if (issues.length) return [skill, ...issues].filter(Boolean).join(' · ');
+    }
     const validation = details?.validation_errors?.[0];
     const detail = service?.data?.error ?? original?.details?.message ?? original?.message
       ?? details?.message ?? (typeof validation === 'string' ? validation : validation?.message);
-    const cause = code === 'grounding_capture_invalidated' ? original?.details?.reason ?? details?.reason : null;
-    const descriptions = {robot_not_idle:'静止检查未通过', robot_feedback_unavailable:'未取得当前机器人反馈',
+    const cause = ['grounding_capture_invalidated', 'observed_support_unknown', 'task_source_conflict'].includes(code) ? original?.details?.reason ?? details?.reason : null;
+    const descriptions = {current_box_interior_missing:'缺少可核验的当前盒腔几何',
+      current_support_identity_missing:'当前帧未确认来源物体的 ID', contact_or_boundary_unresolved:'目标与支撑面或盒边的关系尚未确认',
+      outside_support_extent:'目标位于指定来源范围外', outside_box_height:'目标高度超出盒腔',
+      robot_not_idle:'静止检查未通过', robot_feedback_unavailable:'未取得当前机器人反馈',
       robot_feedback_error:'机器人反馈异常', command_state_unavailable:'缺少运动指令状态'};
     const causeLabel = cause && (descriptions[cause] ? `${descriptions[cause]} (${cause})` : cause);
-    const parts = [skill, code, detail, causeLabel].filter(Boolean);
+    const bridgeReason = [code, detail].some(value => typeof value === 'string' && value.includes('bridge_epoch_changed'))
+      ? 'Base 的运动授权已变更，当前轨迹已被拒绝。' : null;
+    const parts = [skill, code, detail, causeLabel, bridgeReason].filter(Boolean);
     const label = [...new Set(parts)].join(' · ');
     return label && report.summary && !detail ? `${label}。${report.summary}` : label || report.summary || '失败报告未记录结论';
   }
@@ -198,10 +249,13 @@ export function renderFailureReport(container, run = {}, events = [], { document
         ref.request_hash ? `请求哈希：${ref.request_hash}` : '',
       ].filter(Boolean).join(' · ')));
     }
+    if (report.stop_error) {
+      details.append(element('p', `停止运动时 Base 也报错：${display(report.stop_error.message)}`));
+    }
     if (report.next_step) details.append(element('p', `下一步：${display(report.next_step)}`));
   } else if (!succeeded) {
     details.append(element('p', '未归档结构化失败报告；以下为原始错误记录。'));
-    const raw = { error: run.error ?? end.error, error_code: run.error_code ?? end.error_code,
+    const raw = { failure_source: run.failure_source ?? end.failure_source, error: run.error ?? end.error, error_code: run.error_code ?? end.error_code,
       error_details: run.error_details ?? end.error_details, failed_step: run.failed_step ?? end.failed_step,
       failure: run.failure ?? end.failure, events: failures };
     details.append(element('pre', JSON.stringify(raw, null, 2)));

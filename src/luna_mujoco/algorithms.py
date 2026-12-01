@@ -1,4 +1,4 @@
-"""Synchronous boundaries to the independent GraspGen and cuRobo services."""
+"""Synchronous boundaries to the independent GraspGen and cuRoboV2-Fast services."""
 
 import hashlib
 import json
@@ -28,7 +28,7 @@ class AlgorithmError(RuntimeError):
 
 def _proven_endpoint_rejection(proof):
     if (not isinstance(proof, dict) or proof.get('accepted') is not False
-            or proof.get('reference') != 'prepared_tianji_front_tcp_after_insertion_and_jaw_symmetry'):
+            or proof.get('reference') != 'prepared_tianji_front_tcp_after_insertion'):
         return False
     fields = ('position_error_m', 'rotation_error_rad', 'position_threshold_m',
               'rotation_threshold_rad')
@@ -78,7 +78,7 @@ def determinate_grasp_failure(failure):
         proof = failure.get('lift_direction')
         if (not isinstance(proof, dict) or proof.get('accepted') is not False
                 or proof.get('frame') != 'world' or proof.get('axis') != [0., 0., 1.]
-                or proof.get('source') != 'curobo_public_compute_kinematics'
+                or proof.get('source') != 'curobov2fast_public_compute_kinematics'
                 or type(proof.get('checked_sample_count')) is not int or proof['checked_sample_count'] < 2):
             return False
         fields = ('requested_height_m', 'actual_height_m', 'maximum_horizontal_deviation_m',
@@ -113,24 +113,25 @@ def determinate_grasp_failure(failure):
 def solver_payload(body):
     if not body or 'planning_settings' not in body:
         return body
-    # Jaw insertion is encoded in the TCP goals; Base applies the optional
+    # Jaw insertion and container pitch are encoded in TCP goals. Base applies the optional
     # post-gripper dwell. Hash and send the same planner request.
     settings = {k: v for k, v in body['planning_settings'].items()
-                if k not in {'rag_grasp_insertion_m', 'post_gripper_hold_s'}}
+                if not k.startswith(('table_position_', 'box_position_'))
+                and k not in {'rag_grasp_insertion_m', 'post_gripper_hold_s', 'container_release_pitch_deg'}}
     return {**body, 'planning_settings': settings}
 
 
 class Algorithms:
-    def __init__(self, *, curobo_request=None, graspgen_client=None, perception=None, workspace_lookup=None,
+    def __init__(self, *, curobov2fast_request=None, graspgen_client=None, perception=None, workspace_lookup=None,
                  cad_grasp_library=None):
-        from tianji_graspgen.client import GraspGenClient
+        from graspgen_service.client import GraspGenClient
 
         from .perception import Perception
         from .workspace import WorkspaceAtlas
-        self.curobo_url = os.getenv("LUNA_CUROBO_URL", "http://127.0.0.1:8310")
+        self.curobov2fast_url = os.getenv("LUNA_CUROBOV2FAST_URL", "http://127.0.0.1:8310")
         self.graspgen = graspgen_client or GraspGenClient(
             os.getenv("LUNA_GRASPGEN_URL", "http://127.0.0.1:8323"))
-        self.request = curobo_request or self._request
+        self.request = curobov2fast_request or self._request
         self.perception = perception if perception is not None else Perception()
         self.workspace_lookup = workspace_lookup or WorkspaceAtlas().query
         self.cad_grasp_library = cad_grasp_library
@@ -152,22 +153,22 @@ class Algorithms:
                 if self._client is None:
                     self._client = httpx.Client(timeout=600)
                 client = self._client
-            response = (client.get(self.curobo_url + path) if body is None
-                        else client.post(self.curobo_url + path, json=body))
+            response = (client.get(self.curobov2fast_url + path) if body is None
+                        else client.post(self.curobov2fast_url + path, json=body))
             received = time.perf_counter()
         except httpx.TimeoutException as error:
-            raise AlgorithmError(f"cuRobo {path}: request timed out ({type(error).__name__})",
+            raise AlgorithmError(f"cuRoboV2-Fast {path}: request timed out ({type(error).__name__})",
                                  code="algorithm_request_timeout") from error
         except httpx.HTTPError as error:
-            raise AlgorithmError(f"cuRobo {path}: service unavailable ({error})",
+            raise AlgorithmError(f"cuRoboV2-Fast {path}: service unavailable ({error})",
                                  code="algorithm_service_unavailable") from error
         try:
             result = response.json()
         except ValueError as error:
-            raise AlgorithmError(f"cuRobo {path}: response is not valid JSON",
+            raise AlgorithmError(f"cuRoboV2-Fast {path}: response is not valid JSON",
                                  code="algorithm_invalid_response") from error
         if not isinstance(result, dict):
-            raise AlgorithmError(f"cuRobo {path}: expected a JSON object",
+            raise AlgorithmError(f"cuRoboV2-Fast {path}: expected a JSON object",
                                  code="algorithm_invalid_response")
         result['transport_timings'] = {
             'request_encode_http_roundtrip_s': received - started,
@@ -175,14 +176,14 @@ class Algorithms:
             'response_bytes': len(response.content),
             'server_timing': response.headers.get('Server-Timing'),
         }
-        logging.getLogger(__name__).info('cuRobo request path=%s transport=%s service=%s',
+        logging.getLogger(__name__).info('cuRoboV2-Fast request path=%s transport=%s service=%s',
             path, result['transport_timings'], result.get('request_timings'))
         if response.is_error or result.get("ok") is False:
             error = result.get("error")
             if isinstance(error, dict):
-                raise AlgorithmError(f"cuRobo {path}: {error.get('message', 'service error')}",
+                raise AlgorithmError(f"cuRoboV2-Fast {path}: {error.get('message', 'service error')}",
                                      code=self._service_error_code(error), details=error.get("details"))
-            raise AlgorithmError(f"cuRobo {path}: {error or f'HTTP {response.status_code}'}")
+            raise AlgorithmError(f"cuRoboV2-Fast {path}: {error or f'HTTP {response.status_code}'}")
         return result
 
     @staticmethod
@@ -196,9 +197,9 @@ class Algorithms:
     def health(self):
         result = {}
         try:
-            result["curobo"] = self.request("/health")
+            result["curobov2fast"] = self.request("/health")
         except (AlgorithmError, OSError, ValueError) as error:
-            result["curobo"] = {"ready": False, "error": str(error)}
+            result["curobov2fast"] = {"ready": False, "error": str(error)}
         try:
             value = self.graspgen.health()
             result["graspgen"] = {**value, "ready": value.get("model_ready") is True}
@@ -279,10 +280,14 @@ class Algorithms:
         entities = snapshot.get('scene_entities') or snapshot['objects']
         if isinstance(entities, dict):
             entities = list(entities.values())
+        from .container_occupancy import current_container_receipts
+        receipts = current_container_receipts(entities, snapshot['generation'])
         objects = {entity['id']: entity for entity in entities}
         lifecycle = dict(snapshot.get('mapping_lifecycle', {}))
         mapping_strategy(**{key: lifecycle[key] for key in
             ('requested_scope', 'strategy_source', 'scope_reason') if key in lifecycle})
+        if lifecycle.get('requested_scope') == 'local' and not lifecycle.get('previous_scene_token'):
+            raise AlgorithmError('local_collision_update_requires_complete_global_parent')
         if exclusion_state in {'observation', 'selected'}:
             unresolved = snapshot.get('mapping_unresolved', [])
             unseen_rows = [row for row in unresolved
@@ -295,22 +300,37 @@ class Algorithms:
                     details={'unresolved': unresolved})
         views = {}
         coverage_views = {}
+        stationary_capture = snapshot.get("stationary_capture") if not head_only else None
         camera_capture_metadata = {}
-        recovered = {}
-        if target is not None and target.get('cad') is None and held_surface is None and not head_only and not demo_background:
-            from .instance_masks import corroborated_target_masks
-            recovered = corroborated_target_masks(snapshot['views'], target_id)
-        markers = {obj['id'] for obj in snapshot['objects'] if obj.get('kind') == 'marker'}
+        evidence = (snapshot.get('visual_identity') or {}).get('evidence', {})
+        quotes = set(evidence.get('declared_scene_quotes', ()))
+        # Older captures preserve confirmed group-to-ID bindings for this observation.
+        confirmed_ids = set(evidence.get('committed_group_ids', {}).values())
+        declared_ids = set()
+        for key, entity in objects.items():
+            query = entity.get('segmentation_query') or {}
+            original = (entity.get('initial_reference') or {}).get('declaration') or {}
+            quote = query.get('scene_quote') or original.get('scene_quote')
+            if quote and entity.get('kind') not in {'marker', 'table'}:
+                if quote in quotes or ('declared_scene_quotes' not in evidence and key in confirmed_ids):
+                    declared_ids.add(key)
+        if target_id and target_id not in declared_ids:
+            raise AlgorithmError('target_missing_task_declaration')
+        map_ids = declared_ids
+        if lifecycle.get('requested_scope') == 'local':
+            changed = set(lifecycle.get('changed_by_operation_ids', ())) | set(lifecycle.get('invalidated_entity_ids', ()))
+            if exclusion_state == 'selected' and target_id:
+                changed.add(target_id)
+            map_ids = declared_ids & changed
         for camera_id in (("3",) if head_only else ("1", "2", "3")):
             captured_view = snapshot["views"][camera_id]
-            if camera_id in recovered:
-                captured_view = {**captured_view, 'instance_masks': {**captured_view['instance_masks'],
-                                                                     target_id: recovered[camera_id]}}
             view = letterbox_view(captured_view)
-            coverage_view = deepcopy(captured_view)
-            coverage_view['depth_m'] = captured_view.get('coverage_depth_m', captured_view['depth_m'])
-            coverage_view['valid_depth'] = captured_view.get('coverage_valid_depth', captured_view['valid_depth'])
-            coverage_view = letterbox_view(coverage_view)
+            coverage_view = view
+            if 'coverage_depth_m' in captured_view or 'coverage_valid_depth' in captured_view:
+                coverage_view = letterbox_view({
+                    'intrinsics': captured_view['intrinsics'],
+                    'depth_m': captured_view.get('coverage_depth_m', captured_view['depth_m']),
+                    'valid_depth': captured_view.get('coverage_valid_depth', captured_view['valid_depth'])})
             captured_depth = np.asarray(captured_view["depth_m"])
             captured_valid = np.asarray(captured_view["valid_depth"], dtype=bool) & np.isfinite(captured_depth) & (captured_depth > 0)
             camera_capture_metadata[camera_id] = {
@@ -319,7 +339,7 @@ class Algorithms:
                 "invalid_depth_count": int(captured_valid.size - captured_valid.sum()),
                 "depth_sha256": hashlib.sha256(np.ascontiguousarray(captured_depth).tobytes()).hexdigest(),
                 "calibration_id": captured_view.get("calibration_id"),
-                "capture_time": snapshot.get("time"),
+                "capture_time": captured_view.get("capture_time", snapshot.get("time")),
                 "intrinsics": dict(captured_view["intrinsics"]),
                 "letterbox_offset_rc": [(view["depth_m"].shape[0] - captured_depth.shape[0]) // 2,
                                         (view["depth_m"].shape[1] - captured_depth.shape[1]) // 2],
@@ -348,10 +368,17 @@ class Algorithms:
                                 "robot_joints_at_capture": view["robot_joints_deg"],
                                 "rgb_size": [k["width"], k["height"]], "left_to_rgb": np.eye(4).tolist(),
                                 "instance_masks": {key: mask for key, mask in view['instance_masks'].items()
-                                                   if key not in markers}}
+                                                   if key in map_ids and key not in receipts}}
             coverage_views[camera_id] = {**views[camera_id],
                 'depth_left_m': np.asarray(coverage_view['depth_m'], dtype=np.float32),
                 'valid_left_mask': np.asarray(coverage_view['valid_depth'], dtype=np.uint8)}
+            if camera_id == '3' and captured_view.get('identity_masks') and views[camera_id]['instance_masks']:
+                # Geometry fitting trims boundaries. Keep the same capture's full silhouettes for depth ownership.
+                masks = {key: captured_view['identity_masks'].get(key, captured_view['instance_masks'][key])
+                         for key in views[camera_id]['instance_masks']}
+                coverage_views[camera_id]['instance_masks'] = letterbox_view({
+                    'intrinsics': captured_view['intrinsics'], 'depth_m': captured_depth,
+                    'instance_masks': masks})['instance_masks']
         semantic = {"observation_set_id": snapshot["observation_id"],
                     "sam3_generation": snapshot["generation"], "confirmed_instance_id": target_id or '',
                     "selection_generation": snapshot["generation"], "views": views}
@@ -359,42 +386,52 @@ class Algorithms:
             semantic.update(mapping_mode="background", confirmed_instance_id="", sam3_generation=0)
             for view in (*views.values(), *coverage_views.values()):
                 view['instance_masks'] = {}
-        payload = encode_project_semantic_request(semantic, exclusion_state=exclusion_state)
+        transport = {"exclusion_state": exclusion_state, "timestamp_matched": stationary_capture is not None}
+        payload = encode_project_semantic_request(semantic, **transport)
         payload['coverage_rgbd'] = encode_project_semantic_request(
-            {**semantic, 'views': coverage_views}, exclusion_state=exclusion_state)
+            {**semantic, 'views': coverage_views}, **transport)
+        if stationary_capture is not None:
+            payload['stationary_capture'] = stationary_capture
         lifecycle.setdefault('required_entity_ids', [obj['id'] for obj in entities
             if obj.get('kind') not in {'marker', 'table'} and not obj.get('retired', False)])
+        if receipts and lifecycle.get('previous_scene_token'):
+            lifecycle['container_release_receipts'] = receipts
         payload['mapping_lifecycle'] = lifecycle
-        if os.getenv('LUNA_GEOMETRY_MODE') == 'cad_esdf':
+        payload['declared_geometry_ids'] = sorted(declared_ids)
+        lifecycle['required_entity_ids'] = sorted(set(lifecycle['required_entity_ids']) & declared_ids)
 
-            visible_ids = set().union(*(set(view['instance_masks']) for view in views.values()))
-            if 'retained_visible_sources' in lifecycle:
-                lifecycle['retained_visible_sources'] = {key: frame for key, frame in lifecycle['retained_visible_sources'].items()
-                                                         if key in visible_ids}
-            payload['geometry_objects'] = []
-            for obj in snapshot['objects']:
-                if obj.get('kind') in {'table', 'marker'} or obj['id'] not in visible_ids:
-                    continue
-                geometry = ({'cad': deepcopy(obj['cad'])} if obj.get('cad') is not None
-                            else {'geometry_type': 'tsdf_esdf'})
-                payload['geometry_objects'].append({'id': obj['id'], 'kind': obj['kind'],
-                    'observation_id': snapshot['observation_id'], 'generation': snapshot['generation'], **geometry})
+        visible_ids = set().union(*(set(view['instance_masks']) for view in views.values()))
+        if 'retained_visible_sources' in lifecycle:
+            lifecycle['retained_visible_sources'] = {key: frame for key, frame in lifecycle['retained_visible_sources'].items()
+                                                     if key in visible_ids}
+        from .object_obb import current_object_obb
+
+        payload['geometry_objects'] = []
+        for obj in snapshot['objects']:
+            if obj.get('kind') in {'table', 'marker'} or obj['id'] not in visible_ids:
+                continue
+            geometry = ({'cad': deepcopy(obj['cad'])} if obj.get('cad') is not None
+                        else {'geometry_type': 'obb', 'obb': current_object_obb(snapshot, obj)})
+            payload['geometry_objects'].append({'id': obj['id'], 'kind': obj['kind'],
+                'observation_id': snapshot['observation_id'], 'generation': snapshot['generation'], **geometry})
         if snapshot.get("demo_mapping") is True or demo_background:
             payload["demo_mapping"] = True
             payload["demo_tables"] = snapshot.get("demo_tables")
         if held_surface is not None:
             payload["held_instance_id"] = target_id
-        radii = [float(np.linalg.norm(np.ptp(np.asarray(obj['points_world_m']), axis=0)))
-                 + obj.get('uncertainty_m', .005) + settings['attachment']['margin_m']
-                 for obj in snapshot['objects'] if obj.get('kind') not in {'bin', 'table', 'marker'}
-                 and len(obj.get('points_world_m', []))]
-        radius = max(radii, default=0.)
-        if target is not None:
-            radius = max(radius, float(np.linalg.norm(np.ptp(np.asarray(target['points_world_m']), axis=0)))
-                         + target.get('uncertainty_m', .005) + settings['attachment']['margin_m'])
+        radius = 0.
+        for obj in snapshot['objects']:
+            if obj is not target and (obj['id'] not in declared_ids or obj.get('kind') == 'bin'):
+                continue
+            points = obj.get('points_world_m', ())
+            if len(points):
+                extent = np.ptp(np.asarray(points), axis=0)
+                diameter = np.linalg.norm(extent)
+                radius = max(radius, float(diameter) + obj.get('uncertainty_m', .005)
+                             + settings['attachment']['margin_m'])
         result = self.request("/perception/build", {**payload, "planning_settings": settings,
                             "instance_floor_heights_m": {obj['id']: float(obj['placement_reference']['floor_z_m'])
-                                for obj in snapshot['objects'] if obj.get('kind') == 'bin'
+                                for obj in snapshot['objects'] if obj['id'] in visible_ids and obj.get('kind') == 'bin'
                                 and 'floor_z_m' in obj.get('placement_reference', {})},
                             "camera_capture_metadata": camera_capture_metadata,
                             "checkpoint": snapshot.get("checkpoint"),
@@ -404,24 +441,24 @@ class Algorithms:
                                 arm: float(state["gripper_position_rad"])
                                 for arm, state in snapshot["arms"].items()},
                             "selected_surface_world_m": [] if target is None else np.asarray(target["points_world_m"]).tolist()})
-        result['corroborated_target_boundary_pixels'] = {camera: int(np.count_nonzero(
-            mask & ~snapshot['views'][camera]['instance_masks'][target_id])) for camera, mask in recovered.items()}
-        for surface in result.get('tsdf_surfaces', {}).values():
-            surface['points_world_m'] = np.asarray(surface['points_world_m'], dtype=np.float32)
+        workspace = result.get('mapping_diagnostics', {}).get('workspace_mapping', {})
+        if (result.get('unlisted_depth_policy') != 'head_depth_anonymous_tsdf_esdf'
+                or result.get('declared_geometry_ids') != sorted(declared_ids)
+                or workspace.get('camera_ids') != ['3'] or workspace.get('integrated') is not True
+                or workspace.get('observation_id') != snapshot['observation_id']):
+            raise AlgorithmError('planner_did_not_confirm_declared_geometry_policy')
+        result.pop('tsdf_surfaces', None)
         return {**result, "generation": snapshot["generation"], "target_id": target_id,
                 "observation_id": snapshot["observation_id"], "exclusion_state": exclusion_state}
 
     @staticmethod
     def _graspgen_object_points(snapshot, target):
-        """Use only the current published TSDF surface for an unknown target."""
-        from .object_tsdf import current_tsdf_surface
+        from .object_surface import current_mask_points
 
-        return current_tsdf_surface(snapshot, target)
+        return current_mask_points(snapshot, target)
 
     def generate_grasps(self, snapshot, target_id, *, arm=None, candidate_count=200,
                         progress=None, cancelled=None):
-        from .cameras import deproject_view
-
         self._check_cancelled(cancelled)
         if type(candidate_count) is not int or not 1 <= candidate_count <= 1000:
             raise ValueError("candidate_count must be an integer from 1 to 1000")
@@ -437,14 +474,8 @@ class Algorithms:
         inverse = np.linalg.inv(cloud_frame)
         object_points = (self._graspgen_object_points(snapshot, target) @ inverse[:3, :3].T
                          + inverse[:3, 3]).astype(np.float32)
-        groups = [deproject_view(view) for view in snapshot["views"].values()]
-        world = np.concatenate(groups)
-        if not len(world):
-            raise AlgorithmError("scene RGBD has no valid depth")
-        world = world[::max(1, len(world) // 50000)]
-        inverse = np.linalg.inv(cloud_frame)
-        scene_points = (world @ inverse[:3, :3].T + inverse[:3, 3]).astype(np.float32)
-        request = {"scene_points_camera_m": scene_points,
+        camera = target['measurement_camera_selection']['selected_camera_id']
+        request = {"scene_points_camera_m": np.empty((0, 3), dtype=np.float32),
                    "object_points_camera_m": object_points, "gripper_config_id": "robotiq_2f_140"}
         candidates, batches = [], []
         model = None
@@ -484,7 +515,8 @@ class Algorithms:
         all_generated = deepcopy(candidates)
         candidates = candidates[:candidate_count]
         return {"candidates": candidates, "all_generated_candidates": all_generated,
-                "graspgen_input_source": "curobo_tsdf_surface",
+                "graspgen_input_source": "associated_mask_rgbd", "camera_id": camera,
+                "surface_camera_ids": target['measurement_camera_selection']['contributing_camera_ids'],
                 "model": model, "frame": f"cloud:{target_id}",
                 'arm': arm, 'tool_profile_revision': TOOL_PROFILE['revision'],
                 'tcp_frame': TCP_FRAMES.get(arm),
@@ -548,7 +580,7 @@ class Algorithms:
         # missing historical inference input from a measured target cloud.
         fields = ("graspgen_request", "T_world_cloud", "observation_id",
                   "graspgen_input_source", "graspgen_input_sampling",
-                  "completion_provenance", "graspgen_input_cloud",
+                  "completion_provenance", "graspgen_input_cloud", "measurement_camera_selection",
                   "measured_cloud_reference", "completed_geometry_points_world_m")
         return deepcopy({key: replay[key] for key in fields if key in replay})
 
@@ -902,17 +934,8 @@ class Algorithms:
         remaining_candidates = list(candidates)
         measured_start = np.asarray(snapshot["arms"][arm]["joints_rad"], dtype=float)
         goalset_limit = settings['grasp_goalset_size']
-        # Keep each approach and jaw-width preference in its own goalset so
-        # the solver can fall back only after it exhausts the preferred group.
-        from itertools import groupby
-        chunks = []
-        def grasp_group(candidate):
-            contact = candidate.get('rag_contact', {})
-            return contact.get('top_entry'), contact.get('width_band'), contact.get('centre_band')
-
-        for _, band in groupby(candidates, key=grasp_group):
-            band = list(band)
-            chunks.extend(band[i:i+goalset_limit] for i in range(0, len(band), goalset_limit))
+        # Contact filtering and ranking are complete. Give ranked IK full batches before retrying.
+        chunks = [candidates[i:i + goalset_limit] for i in range(0, len(candidates), goalset_limit)]
         candidate_groups = {c['candidate_index']: group for group, chunk in enumerate(chunks, 1) for c in chunk}
         original_group_count = len(chunks)
         for batch_index, chunk in enumerate(chunks, 1):
@@ -927,7 +950,7 @@ class Algorithms:
                           "candidate_indices": [candidate["candidate_index"] for candidate in chunk],
                           "duration_s": 0., "success_count": 0}
             if progress is not None:
-                progress("planning_batch_start", "cuRobo plan_grasp goalset 开始", batch_data)
+                progress("planning_batch_start", "cuRoboV2-Fast plan_grasp goalset 开始", batch_data)
             check_cancelled()
             started = time.monotonic()
             try:
@@ -1060,7 +1083,7 @@ class Algorithms:
                          "effective_config": response.get("effective_config")}
             batches.append(completed)
             if progress is not None:
-                progress("planning_batch_complete", "cuRobo plan_grasp goalset 完成", completed)
+                progress("planning_batch_complete", "cuRoboV2-Fast plan_grasp goalset 完成", completed)
             check_cancelled()
             if best is not None:
                 return {**best, **sampling, "arm": arm, "scene_token": scene["scene_token"], "target_id": target_id,
@@ -1106,7 +1129,7 @@ class Algorithms:
     def _complete_place_candidate(self, observation, arm, scene, binding, raw, settings, *, cancelled=None):
         phases = build_execution_phases(raw, settings["time_scale"])
         checks = {}
-        checking = deepcopy(observation)
+        checking = {**observation, 'arms': deepcopy(observation['arms'])}
         for name in ("approach", "place"):
             self._check_cancelled(cancelled)
             checks[name] = self.validate_execution(checking, arm, scene, name, phases[name], binding,

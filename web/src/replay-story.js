@@ -1,10 +1,12 @@
 import { buildObjectTimeline } from './execution-graph.js';
-import { memoryEntities, renderTaskObjects } from './task-ledger.js';
+import { memoryEntities } from './task-ledger.js';
+import { SKILL_LABELS } from './replay-labels.js';
+import { archiveEntityName } from './replay-objects.js';
 
 const PURPOSES = {
   description_instance: '初始描述绑定', physical_instance: '额外物体确认',
   object_held: '夹持检查', held_object_is_target: '持物目标身份',
-  compile_task: '理解任务并生成总编排', revise_graph: '根据新事件修订总编排',
+  current_camera_boxes: '当前三相机框选', compile_task: '理解任务并生成总编排', revise_graph: '根据新事件修订总编排',
   current_instance_correspondence: '跨相机掩码对应', instance_temporal: '跨时刻实例对应',
   instance_archive: '历史档案身份恢复', instance_novelty: '新实例确认',
   initialize_objects: '登记初始实例与任务图', associate_objects: '关联当前观测与时间记忆',
@@ -23,6 +25,32 @@ const PHASES = {
   system: ['任务记录'],
 };
 
+export function baseTrajectoryTimings(events) {
+  function seconds(segment, start, end) {
+    const a = segment[start], b = segment[end];
+    return Number.isFinite(a) && Number.isFinite(b) && b >= a ? (b - a) / 1e6 : null;
+  }
+  const timings = [];
+  for (const event of events) {
+    if (!['execution_stage_complete', 'execution_stage_error'].includes(event.kind)) continue;
+    const result = event.data?.result ?? event.data?.details;
+    const segments = (result?.execution ?? result)?.segments_timing;
+    if (!Array.isArray(segments)) continue;
+    for (const segment of segments) {
+      if (segment?.kind !== 'trajectory') continue;
+      timings.push({
+        eventId: event.id, segment: segment.segment_index + 1,
+        before: seconds(segment, 'started_mono_us', 'accepted_mono_us'),
+        validation: seconds(segment, 'validation_started_mono_us', 'validation_finished_mono_us'),
+        overlap: segment.validation_started_mono_us < segment.started_mono_us,
+        command: seconds(segment, 'controller_command_started_mono_us', 'controller_command_finished_mono_us'),
+        arrival: seconds(segment, 'accepted_mono_us', 'completed_mono_us'),
+      });
+    }
+  }
+  return timings;
+}
+
 export function modelCallInfo(event) {
   const data = event.data ?? event;
   const type = data.endpoint?.endsWith('/responses') ? 'Responses'
@@ -30,6 +58,7 @@ export function modelCallInfo(event) {
   const questionName = (data.request?.questions ?? data.questions)?.[0]?.name;
   let purpose = PURPOSES[questionName] ?? PURPOSES[data.purpose] ?? data.purpose ?? '用途未归档';
   if (type === 'Decisions' && data.purpose === 'initialize_objects') purpose = '核对分割提议与实例记忆';
+  if (type === 'Responses' && data.missing_required_subjects?.length) purpose = '首帧必需物体可见性';
   return { type, purpose, elapsed: data.elapsed_s,
     failed: Boolean(data.error) || (Number.isFinite(data.http_status) && data.http_status >= 400) };
 }
@@ -72,7 +101,7 @@ export function buildReplayStages(graph) {
       const progress = graph.events.findLast(event => event.data?.task_progress)?.data.task_progress;
       const entities = new Map(memoryEntities(progress).map(item => [item.id, item]));
       const targetIds = [...new Set(stage.events.map(event => event.target_id ?? event.data?.target_id).filter(id => entities.get(id)?.kind === 'object'))];
-      if (targetIds.length === 1) stage.title = `抓取 ${entityLabel(entities.get(targetIds[0]))}`;
+      if (targetIds.length === 1) stage.title = `抓取 #${targetIds[0]} ${archiveEntityName(entities.get(targetIds[0]))}`;
     }
     const times = stage.events.map(event => event.t_s).filter(Number.isFinite);
     stage.startTime = times.length ? Math.min(...times) : null;
@@ -90,11 +119,8 @@ export function objectsSnapshots(events = []) {
   for (const event of events) {
     const source = event.data?.temporal_memory ?? event.data?.task_progress;
     if (!source?.entities || typeof source.entities !== 'object') continue;
-    const progress = Object.fromEntries(['entities', 'object_history', 'retired_entity_ids',
-      'transformations', 'memory_revision'].filter(key => key in source)
-      .map(key => [key, structuredClone(source[key])]));
-    snapshots.push({ event, progress: structuredClone(progress), provenance: 'snapshot',
-      title: event.kind === 'run_end' ? '任务结束时间记忆' : event.data?.checkpoint ?? '时间记忆快照' });
+    snapshots.push({event, progress: source, provenance: 'snapshot',
+      title: event.kind === 'run_end' ? '任务结束' : SKILL_LABELS[event.data?.checkpoint] ?? event.data?.checkpoint ?? '时间记忆快照'});
   }
   return snapshots;
 }
@@ -103,6 +129,42 @@ const QUESTION_NAMES = { place_result: '放置结果', workpiece_still_held: '�
   description_instance: '初始描述绑定', physical_instance: '额外物体确认',
   object_held: '夹持检查', held_object_is_target: '持物目标身份',
   unpack_result: '处理产物核验', current_item_added: '本次投放结果' };
+
+function currentCameraBoxes(output, request = {}) {
+  if (!output || typeof output !== 'object' || Array.isArray(output)) return null;
+  const parts = (request.input ?? []).flatMap(message => message.content ?? [])
+    .filter(part => part.type === 'input_text').map(part => part.text);
+  let categoryOrder = {};
+  for (const text of parts) {
+    try { categoryOrder = JSON.parse(text)?.category_order_per_camera ?? categoryOrder; }
+    catch { /* Prose instructions carry no category ordering. */ }
+  }
+  function usesThousandths(schema) {
+    return schema && typeof schema === 'object' && (schema.type === 'integer' && schema.maximum === 1000
+      || Object.values(schema).some(usesThousandths));
+  }
+  const scale = usesThousandths(request.text?.format?.schema) || parts.some(text => /0\.\.1000 scale/i.test(text)) ? 1000 : 1;
+  let detections = output.detections;
+  if (!Array.isArray(detections)) {
+    const views = Object.entries(output);
+    if (views.length !== 3 || views.some(([camera]) => !['1','2','3'].includes(camera))) return null;
+    detections = [];
+    for (const [camera, labels] of views) {
+      if (!labels || typeof labels !== 'object') return null;
+      if (Array.isArray(labels) && (!Array.isArray(categoryOrder[camera]) || categoryOrder[camera].length !== labels.length)) return null;
+      for (const [key, boxes] of Object.entries(labels)) {
+        const category = Array.isArray(labels) ? categoryOrder[camera][key] : key;
+        if (!Array.isArray(boxes)) return null;
+        for (const bbox of boxes) detections.push({camera, category, bbox});
+      }
+    }
+  }
+  const valid = detections.every(row => row && ['1','2','3'].includes(row.camera) && typeof row.category === 'string'
+    && Array.isArray(row.bbox) && row.bbox.length === 4 && row.bbox.every(n => Number.isFinite(n) && n >= 0 && n <= scale)
+    && row.bbox[0] < row.bbox[2] && row.bbox[1] < row.bbox[3]);
+  if (!valid) return null;
+  return scale === 1 ? detections : detections.map(row => ({...row, rawBox: row.bbox, bbox: row.bbox.map(n => n / scale)}));
+}
 
 export function modelResult(archive) {
   const answers = Array.isArray(archive.response?.answers) ? archive.response.answers : [];
@@ -120,15 +182,40 @@ export function modelResult(archive) {
       ? question.instructions.filter(part => part.type === 'input_text').map(part => part.text).join('\n')
       : question?.instructions ?? '完整问题未归档',
     choiceLabel: [answer.choice, choice?.description].filter(Boolean).join(' · ') };
-  }), objects: archive.graph_proposal ?? null };
-  if (archive.endpoint?.endsWith('/responses') && !result.objects) {
+  }), cameraBoxes: null, objects: archive.graph_proposal ?? null, missingSubjects: archive.missing_required_subjects ?? [] };
+  if (archive.purpose === 'current_camera_boxes' && archive.endpoint?.endsWith('/responses')) {
+    const text = (archive.response?.output ?? []).flatMap(message => message.content ?? [])
+      .filter(part => part.type === 'output_text').map(part => part.text).join('');
+    try { result.cameraBoxes = currentCameraBoxes(JSON.parse(text), archive.request); }
+    catch { /* A failed or incomplete call still has an audit record. */ }
+    return result;
+  }
+  let returnedInventory;
+  if (archive.endpoint?.endsWith('/responses') && !result.missingSubjects.length) {
     for (const message of archive.response?.output ?? []) {
       if (message.type !== 'message') continue;
       for (const part of message.content ?? []) {
         if (part.type !== 'output_text') continue;
-        try { result.objects = JSON.parse(part.text); } catch { /* Raw response remains available. */ }
+        try {
+          const output = JSON.parse(part.text);
+          const proposal = output?.result ?? output;
+          if (Array.isArray(proposal?.missing_required_subjects)) result.missingSubjects = proposal.missing_required_subjects;
+          else if (proposal && typeof proposal === 'object') {
+            returnedInventory = proposal.scene_inventory;
+            result.objects ??= proposal;
+          }
+        } catch { /* Raw response remains available. */ }
       }
     }
+  }
+  const inventory = returnedInventory ?? result.objects?.scene_inventory;
+  if (archive.endpoint?.endsWith('/responses') && Array.isArray(inventory)) {
+    const boxes = inventory.filter(item => item?.bbox != null).map(item => ({
+      camera: String(item.camera_id), bbox: item.bbox,
+      category: [item.proposal_id, item.description ?? item.scene_quote].filter(Boolean).join(' · '),
+    }));
+    if (boxes.length) result.cameraBoxes = currentCameraBoxes({detections: boxes});
+    else if (!inventory.length) result.cameraBoxes = [];
   }
   return result;
 }
@@ -155,6 +242,7 @@ export function renderReplayStages(container, graph, onSelect) {
     const card = element('section', '', `workflow-stage status-${stage.status}`);
     const button = element('button', '', 'workflow-step');
     button.setAttribute('aria-pressed', 'false');
+    button.dataset.stage = stage.id;
     button.append(element('span', String(index + 1).padStart(2, '0'), 'step-number'));
     const content = element('span', '', 'step-content');
     content.append(element('strong', stage.title), element('span', [
@@ -171,6 +259,7 @@ export function renderReplayStages(container, graph, onSelect) {
         const info = modelCallInfo(event);
         const call = element('button', '', `model-call ${info.type.toLowerCase()}`);
         call.setAttribute('aria-pressed', 'false');
+        call.dataset.event = String(event.id);
         call.setAttribute('title', info.purpose);
         call.setAttribute('aria-label', `${info.type} · ${info.purpose}`);
         call.append(element('strong', info.type),
@@ -185,37 +274,4 @@ export function renderReplayStages(container, graph, onSelect) {
   }
   if (!stages.length) container.append(element('p', '本次实验未记录执行步骤。', 'muted'));
   return stages;
-}
-
-const COLOR_NAMES = { pink: '粉色', black: '黑色', blue: '蓝色', gray: '灰色', white: '白色' };
-const KIND_NAMES = { object: '物体', bin: '盒子', table: '桌子', marker: '目标区域', collection: '产物集合' };
-function entityLabel(entity) {
-  if (!entity) return '实体信息未归档';
-  return `${entity.id ? `ID ${entity.id} ` : ''}${entity.name ?? `${COLOR_NAMES[entity.color] ?? ''}${KIND_NAMES[entity.kind] ?? entity.kind ?? '物体'}`}`;
-}
-
-export function renderObjectMemorySnapshot(container, snapshot, onEvidence) {
-  const element = dom(container);
-  container.replaceChildren();
-  if (!snapshot) { container.append(element('p', '该实验缺少已归档的时间记忆快照。', 'muted')); return; }
-  const { progress, event } = snapshot;
-  const provenance = element('div', '', 'objects-provenance');
-  provenance.append(element('span', '数据库历史快照', 'badge'),
-    element('span', `事件 #${event.id ?? '—'}`, 'muted'));
-  if (event.data?.model_event_ids?.length) provenance.append(element('span',
-    `模型调用：${event.data.model_event_ids.map(id => `#${id}`).join('、')}`, 'muted'));
-  if (event.data?.evidence_source === 'gripper_feedback') provenance.append(element('span',
-    '夹爪反馈核验 · 本节点没有调用视觉模型', 'muted'));
-  const source = element('button', '查看记忆来源', 'button');
-  source.addEventListener('click', () => onEvidence(event));
-  provenance.append(source);
-  container.append(provenance);
-  if (progress.entities) {
-    renderTaskObjects(container, progress);
-    return;
-  }
-  container.append(element('p', '查看归档中的原始时间记忆记录。', 'muted'));
-  const raw = element('details');
-  raw.append(element('summary', '原始记忆 JSON'), element('pre', JSON.stringify(progress, null, 2), 'candidate-detail'));
-  container.append(raw);
 }

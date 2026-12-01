@@ -41,7 +41,7 @@ def _mask_shape(view):
     return size[1], size[0]
 
 
-def _validate_views(views, identity, *, targetless=False):
+def _validate_views(views, identity, *, targetless=False, timestamp_matched=False):
     allowed = (("3",), CAMERAS) if targetless else (CAMERAS,)
     if not isinstance(views, Mapping) or tuple(views) not in allowed:
         raise ValueError("optional-head mapping requires the original ordered three cameras")
@@ -55,7 +55,7 @@ def _validate_views(views, identity, *, targetless=False):
             raise ValueError("optional-head camera identity or capture sequence differs")
         sequence = view["stereo_sequence"]
         current_joints = view.get("robot_joints_at_capture")
-        if not isinstance(current_joints, Mapping) or (joints is not None and current_joints != joints):
+        if not isinstance(current_joints, Mapping) or (not timestamp_matched and joints is not None and current_joints != joints):
             raise ValueError("optional-head cameras must share frozen robot feedback")
         joints = current_joints
         masks = view.get("instance_masks")
@@ -69,8 +69,8 @@ def _validate_views(views, identity, *, targetless=False):
         raise ValueError("selected instance is absent from the original measured masks")
 
 
-def encode_project_semantic_request(payload, *, exclusion_state="selected"):
-    from tianji_curobo.semantic_esdf_transport import encode_semantic_esdf_request
+def encode_project_semantic_request(payload, *, exclusion_state="selected", timestamp_matched=False):
+    from luna_mujoco.integrations.curobov2fast.semantic_esdf_transport import encode_semantic_esdf_request
 
     views = payload.get("views", {}) if isinstance(payload, Mapping) else {}
     targetless = (exclusion_state == 'observation' and payload.get('confirmed_instance_id') == ''
@@ -84,7 +84,7 @@ def encode_project_semantic_request(payload, *, exclusion_state="selected"):
         return encode_semantic_esdf_request(payload)
     identity = {key: deepcopy(payload[key]) for key in IDENTITY_FIELDS}
     _validate_identity(identity, targetless=targetless)
-    _validate_views(views, identity, targetless=targetless)
+    _validate_views(views, identity, targetless=targetless, timestamp_matched=timestamp_matched)
     masks, total = {}, 0
     for camera, view in views.items():
         shape = _mask_shape(view)
@@ -106,8 +106,8 @@ def encode_project_semantic_request(payload, *, exclusion_state="selected"):
             "depth_request": depth_request, "semantic_masks": masks}
 
 
-def decode_project_semantic_request(payload, *, exclusion_state="selected"):
-    from tianji_curobo.semantic_esdf_transport import decode_semantic_esdf_request
+def decode_project_semantic_request(payload, *, exclusion_state="selected", timestamp_matched=False):
+    from luna_mujoco.integrations.curobov2fast.semantic_esdf_transport import decode_semantic_esdf_request
 
     if not isinstance(payload, Mapping) or "transport" not in payload:
         return decode_semantic_esdf_request(payload)
@@ -158,5 +158,5 @@ def decode_project_semantic_request(payload, *, exclusion_state="selected"):
             bits = np.frombuffer(raw, dtype=np.uint8)
             restored[entry["id"]] = np.unpackbits(bits, count=count, bitorder="little").reshape(shape)
         view["instance_masks"] = restored
-    _validate_views(decoded["views"], identity, targetless=targetless)
+    _validate_views(decoded["views"], identity, targetless=targetless, timestamp_matched=timestamp_matched)
     return {**deepcopy(identity), "views": decoded["views"]}

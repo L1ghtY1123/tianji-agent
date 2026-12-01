@@ -37,7 +37,7 @@ def _cad_mesh(geometry):
 
 def _geometry_metadata(geometry):
     return {key: deepcopy(geometry[key]) for key in ('geometry_source', 'instance_id', 'asset_id',
-            'source_sha256', 'mesh_sha256', 'observation_id', 'generation', 'geometry_observation_ids',
+            'source_sha256', 'mesh_sha256', 'observation_id', 'generation', 'geometry_observation_ids', 'camera_id', 'camera_ids',
             'container_id', 'entry_receipt_id', 'release_binding_id', 'object_pose_measured', 'occupancy_scope')
             if key in geometry}
 
@@ -151,7 +151,7 @@ def collision_scene_preview(candidate, grids, model, identity, *, maximum_surfac
             'vertices_local_m': vertices.tolist(), 'faces': faces.tolist(), 'sampling': 'none',
             'vertex_count': len(vertices), 'face_count': len(faces),
             'minimum_world_m': lower.tolist(), 'maximum_world_m': upper.tolist()}
-    hybrid = bool(mesh_layers) or any(item.get('geometry_source') == 'observed_obb'
+    hybrid = bool(mesh_layers) or any(item.get('geometry_source') in {'observed_obb', 'single_view_depth_obb', 'multiview_depth_obb'}
                                     for item in model.get('cuboid', {}).values())
     table = candidate.table
     # Mesh arrays were converted to fresh lists above. Copying the whole result
@@ -162,7 +162,7 @@ def collision_scene_preview(candidate, grids, model, identity, *, maximum_surfac
         **{key: identity[key] for key in ('scene_token', 'observation_id', 'generation')},
         'voxel_layers': layers,
         'cuboid_layers': [{'name': name, 'enabled': name not in disabled,
-                           'role': 'semantic_instance' if value.get('geometry_source') in {'observed_obb', 'container_occupancy'}
+                           'role': 'semantic_instance' if value.get('geometry_source') in {'observed_obb', 'single_view_depth_obb', 'multiview_depth_obb', 'container_occupancy'}
                                    else 'measured_table', **_geometry_metadata(value), 'model': deepcopy(value)}
                           for name, value in model.get('cuboid', {}).items()],
         'table': {'name': 'semantic_table_forbidden', 'enabled': True,
@@ -180,7 +180,9 @@ def collision_scene_preview(candidate, grids, model, identity, *, maximum_surfac
         'coverage': {**deepcopy(identity.get('coverage', {})), 'full_environment_coverage': False,
                      'sensor_coverage_role': identity.get('sensor_coverage_role', 'diagnostic_for_model_mapping_strategy'),
                      'unknown_space_motion_gate': bool(identity.get('observed_free_motion_gate')),
-                     'collision_scope': ('registered_objects_geometry_and_measured_table' if hybrid else
+                     'collision_scope': ('registered_objects_measured_table_and_head_depth_obstacles'
+                                         if 'workspace_environment' in model.get('voxel', {}) and hybrid else
+                                         'registered_objects_geometry_and_measured_table' if hybrid else
                                          'sam3_instances_and_measured_table' if identity.get('semantic_only_active')
                                          else 'measured_table_footprint_obstacles_and_inferred_support'),
                      'unknown_policy': ('swept_unknown_regions_rejected' if identity.get('observed_free_motion_gate')

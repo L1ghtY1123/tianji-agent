@@ -39,8 +39,7 @@ def parse_answers(body, questions):
         if not isinstance(answer, dict) or answer.get('name') != question['name']:
             raise VisualDecisionError('visual_decisions_invalid_response')
         if answer.get('type') == 'refusal':
-            judgments[question['name']] = 'unknown'
-            continue
+            raise VisualDecisionError('decision_service_refusal')
         if answer.get('type') != question['type']:
             raise VisualDecisionError('visual_decisions_invalid_response')
         if question['type'] == 'predicate':
@@ -48,6 +47,8 @@ def parse_answers(body, questions):
             if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
                 raise VisualDecisionError('visual_decisions_invalid_response')
             judgment = predicate_status(value)
+            if judgment == 'unknown':
+                raise VisualDecisionError('decision_predicate_exact_tie_without_selection')
         else:
             try:
                 judgment = choice_value(answer, [item['value'] for item in question['choices']])

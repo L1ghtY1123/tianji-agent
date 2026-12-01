@@ -1,10 +1,22 @@
 """Measured objects geometry without hidden-surface completion."""
 import numpy as np
-from scipy.ndimage import binary_propagation
 from scipy.spatial import cKDTree
 
 from .cameras import deproject_view
 from .perception import PerceptionError
+
+
+def table_height_at(table, xy):
+    """World Z of the measured top plane at a world XY location."""
+    xy = np.asarray(xy, dtype=float)
+    normal = np.asarray(table.get('normal', [0., 0., 1.]), float)
+    if normal.shape != (3,) or not np.isfinite(normal).all() or normal[2] <= 1.e-6:
+        raise ValueError('table_plane_cannot_define_support_height')
+    offset = table.get('plane_offset_m')
+    if offset is None:
+        center = table.get('model', {}).get('pose', table.get('position', [0., 0.]))
+        offset = -np.dot(normal, [*center[:2], table['surface_height_m']])
+    return -(xy @ normal[:2] + offset) / normal[2]
 
 
 def supported_surface_points(points):
@@ -14,7 +26,9 @@ def supported_surface_points(points):
     if not keep.any():
         return keep
     selected = points[keep]
-    supported = cKDTree(selected).query_ball_point(selected, r=.02, return_length=True) >= 4
+    # Only the distance to the fourth sample determines membership.
+    fourth = cKDTree(selected).query(selected, k=[4], distance_upper_bound=np.nextafter(.02, np.inf))[0]
+    supported = fourth[:, 0] <= .02
     keep[np.flatnonzero(keep)] = supported
     return keep
 
@@ -25,46 +39,21 @@ def _locally_supported_plane(points, *, normal, offset):
     local = points[np.abs(points @ normal + offset) <= .03]
     if len(local) < 16:
         return np.empty((0, 3))
-    distance, indices = cKDTree(local).query(local, k=16)
-    neighbours = local[indices]
+    # Wider-band samples still contribute to each neighbourhood. Only points
+    # within the final inlier band need their own query and eigendecomposition.
+    centres = local[np.abs(local @ normal + offset) <= .006]
+    distance, indices = cKDTree(local).query(centres, k=16)
+    dense = distance[:, -1] <= .02
+    neighbours = local[indices[dense]]
     centred = neighbours - neighbours.mean(axis=1, keepdims=True)
     covariance = np.einsum('nki,nkj->nij', centred, centred) / 16
     values, vectors = np.linalg.eigh(covariance)
-    supported = ((distance[:, -1] <= .02) & (values[:, 1] > 1e-6)
-                 & (values[:, 0] <= .1 * values[:, 1])
-                 & (np.abs(vectors[:, :, 0] @ normal) >= np.cos(np.deg2rad(5)))
-                 & (np.abs(local @ normal + offset) <= .006))
-    return local[supported]
+    supported = ((values[:, 1] > 1e-6) & (values[:, 0] <= .1 * values[:, 1])
+                 & (np.abs(vectors[:, :, 0] @ normal) >= np.cos(np.deg2rad(5))))
+    return centres[dense][supported]
 
 
-def fuse_table_plane(seed, point_groups, *, normal, offset):
-    """Fuse locally horizontal, connected measured returns within one 2cm edge band."""
-    low, high = seed[:, :2].min(axis=0), seed[:, :2].max(axis=0)
-    lower, upper = low - .02, high + .02
-    groups = {}
-    for camera, points in point_groups.items():
-        points = np.asarray(points)
-        local = points[np.all((points[:, :2] >= lower) & (points[:, :2] <= upper), axis=1)]
-        groups[camera] = _locally_supported_plane(local, normal=normal, offset=offset)
-    shape = np.ceil((upper - lower) / .02).astype(int) + 1
-    occupied, starts = np.zeros(shape, bool), np.zeros(shape, bool)
-    seed_cells = np.floor((seed[:, :2] - lower) / .02).astype(int)
-    starts[tuple(seed_cells.T)] = True
-    occupied |= starts
-    cells = {}
-    for camera, points in groups.items():
-        cells[camera] = np.floor((points[:, :2] - lower) / .02).astype(int)
-        occupied[tuple(cells[camera].T)] = True
-    connected = binary_propagation(starts, mask=occupied)
-    kept = {camera: points[connected[tuple(cells[camera].T)]] for camera, points in groups.items()}
-    return np.vstack([seed, *kept.values()]), {
-        'source': 'same_plane_connected_multicamera_measured_returns',
-        'maximum_footprint_growth_m': .02, 'local_support_radius_m': .02,
-        'local_support_neighbours': 16, 'normal_tolerance_deg': 5.,
-        'accepted_point_count_by_camera': {camera: len(points) for camera, points in kept.items()}}
-
-
-def fit_objects_table(view, bbox, excluded, *, supplemental_points=None):
+def fit_objects_table(view, bbox, excluded):
     """Bounded RANSAC on measured depth inside an initial RGB table rectangle."""
     rows, columns = np.indices(view['depth_m'].shape)
     height, width = rows.shape
@@ -85,7 +74,7 @@ def fit_objects_table(view, bbox, excluded, *, supplemental_points=None):
         if magnitude < 1e-8:
             continue
         normal = normal / magnitude * (1 if normal[2] >= 0 else -1)
-        if normal[2] < np.cos(np.deg2rad(5)):
+        if normal[2] <= 1.e-6:
             continue
         offset = -float(normal @ triplet[0])
         count = int(np.count_nonzero(np.abs(sample @ normal + offset) <= .006))
@@ -94,8 +83,8 @@ def fit_objects_table(view, bbox, excluded, *, supplemental_points=None):
     if best is None:
         raise PerceptionError('demo_objects_table_unobservable')
     normal, offset = best
-    # Near-height returns can be a vertical container wall. The main camera
-    # needs the same measured local surface support as supplemental cameras.
+    # Near-height returns can be a vertical container wall. Require local plane support
+    # in the selected camera before measuring tabletop height and extent.
     surface = _locally_supported_plane(points, normal=normal, offset=offset)
     if len(surface) < 100:
         raise PerceptionError('demo_objects_table_unobservable')
@@ -103,22 +92,20 @@ def fit_objects_table(view, bbox, excluded, *, supplemental_points=None):
         'input_point_count': len(points), 'accepted_point_count': len(surface),
         'local_support_radius_m': .02, 'local_support_neighbours': 16,
         'normal_tolerance_deg': 5., 'distance_threshold_m': .006}
-    fusion = None
-    if callable(supplemental_points):
-        supplemental_points = supplemental_points(surface, normal, offset)
-    if supplemental_points:
-        surface, fusion = fuse_table_plane(surface, supplemental_points, normal=normal, offset=offset)
+    z = float(np.median(surface[:, 2]))
     low, high = surface.min(axis=0), surface.max(axis=0)
     if np.any(high[:2] - low[:2] < .02):
         raise PerceptionError('demo_objects_table_footprint_insufficient')
-    z = float(np.median(surface[:, 2]))
     center = (low[:2] + high[:2]) / 2
+    from scipy.spatial import ConvexHull
+    footprint = surface[ConvexHull(surface[:, :2]).vertices, :2].tolist()
     depth = max(.30, z)
     return {'model': {'pose': [*center.tolist(), z - depth / 2, 1., 0., 0., 0.],
                       'dims': [*(high[:2] - low[:2]).tolist(), depth]},
-            'surface_height_m': z, 'normal': normal.tolist(), 'inlier_count': len(surface),
+            'surface_polygon_world_xy_m': footprint, 'surface_height_m': z, 'normal': normal.tolist(),
+            'plane_offset_m': -float(np.median(surface @ normal)), 'inlier_count': len(surface),
             'source': 'initial_objects_ransac_table',
-            'fit': {'iterations': 256, 'distance_threshold_m': .006, 'maximum_tilt_deg': 5.,
+            'fit': {'iterations': 256, 'distance_threshold_m': .006,
                     'input_point_count': len(points), 'sample_limit': 6000,
-                    'seed_surface_support': seed_support, 'multicamera_fusion': fusion},
+                    'seed_surface_support': seed_support},
             'downward_extent_m': depth, 'downward_extent_source': 'measured_footprint_to_world_ground'}

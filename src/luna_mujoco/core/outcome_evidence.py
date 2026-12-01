@@ -98,6 +98,12 @@ def outcome_state(result):
               'target_id', 'destination_id', 'observation_id', 'request_hash', 'retryable',
               'binding_id', 'release_feedback_id', 'region_id', 'layout_revision')
     details = {key: deepcopy(evidence[key]) for key in fields if key in evidence}
+    if result.get('failure_source') == 'tianji_base':
+        for key in ('execution_id', 'submitted_points', 'point_count', 'dispatched', 'dispatch_uncertain',
+                    'expected_session_id', 'session_id', 'feedback_id', 'readiness_errors', 'readiness',
+                    'timeout_phase', 'phase', 'elapsed_s', 'budget_s', 'error_details', 'motion_cleanup_error'):
+            if key in evidence:
+                details[key] = deepcopy(evidence[key])
     if isinstance(evidence.get('camera_errors'), list):
         details['camera_errors'] = [scalar_fields(row) for row in evidence['camera_errors'] if isinstance(row, dict)]
         details['synchronization'] = scalar_fields(evidence.get('synchronization', {}))
@@ -111,7 +117,7 @@ def outcome_state(result):
     geometry_issue = evidence.get('placement_geometry_issue')
     if isinstance(geometry_issue, dict):
         details['placement_geometry_issue'] = {key: deepcopy(geometry_issue[key]) for key in (
-            'reason', 'normal_world', 'minimum_up_component', 'observation_id', 'generation', 'meaning')
+            'reason', 'normal_world', 'observation_id', 'generation', 'meaning')
             if key in geometry_issue}
     for key in ('known_facts', 'unknowns', 'missing_entity_ids', 'stale_entity_ids', 'unresolved_membership'):
         if key in evidence:
@@ -119,9 +125,10 @@ def outcome_state(result):
     if evidence.get('unassociated_candidates'):
         details['unassociated_candidates'] = [{**scalar_fields(row), 'answer': deepcopy(row.get('answer'))}
                                              for row in evidence['unassociated_candidates']]
-    if evidence.get('unresolved_proposals'):
+    unresolved = evidence.get('unresolved_proposals') or evidence.get('missing_evidence')
+    if unresolved:
         details['unresolved_proposals'] = [{key: deepcopy(row[key]) for key in ('proposal', 'status', 'reason')
-                                           if key in row} for row in evidence['unresolved_proposals']]
+                                           if key in row} for row in unresolved if isinstance(row, dict)]
     judgments = evidence.get('judgments', result.get('judgments'))
     if isinstance(judgments, dict):
         details['judgments'] = {name: scalar_fields(answer) if isinstance(answer, dict) else answer

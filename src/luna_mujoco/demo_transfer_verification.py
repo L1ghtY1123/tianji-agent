@@ -5,9 +5,9 @@ import math
 from copy import deepcopy
 
 import numpy as np
-from scipy.spatial import ConvexHull
 
 from .core.placement import ReleaseLedgerSnapshot
+from .demo_placement import release_tcp_z
 from .decision_conditions import condition, parse_answers
 from .visual_api import VisualAPI, VisualDecisionError
 from .visual_identity import valid_placement_region
@@ -228,7 +228,14 @@ def build_release_binding(state, context, ledger: ReleaseLedgerSnapshot, run_id,
         binding["release_verified_perf_counter_ns"] = release["verified_perf_counter_ns"]
     if 'placement_zone' in plan:
         binding['placement_zone'] = deepcopy(plan['placement_zone'])
-    rim = plan.get('goal', {}).get('release_reference', {}).get('rim_provenance')
+    planned = (plan.get('goal', {}).get('release_reference')
+               or context.get('release_execution_evidence', {}).get('release_reference', {}))
+    binding['planned_release_world_m'] = deepcopy(planned['position_world_m'])
+    binding['release_surface_z_m'] = planned['release_surface_z_m']
+    binding['tcp_relative_z_m'] = planned['tcp_relative_z_m']
+    binding['object_height_measurement'] = deepcopy(planned['object_height_measurement'])
+    binding['release_margin_m'] = planned['release_margin_m']
+    rim = planned.get('rim_provenance')
     if rim is not None:
         binding['destination_geometry'] = deepcopy(rim)
     binding["binding_id"] = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
@@ -258,8 +265,9 @@ def validate_release_capture(capture, binding):
         _require(timestamp > binding["release_feedback_time"], "capture_not_after_release")
     from .robot_skills.grasp_verification import WRIST_CAMERAS
     cameras = set(capture.get('views', {}))
-    if capture.get('source') in {'gripper_feedback', 'gripper_wrist_rgbd'}:
-        expected = {WRIST_CAMERAS[binding['arm']]} if capture['source'] == 'gripper_wrist_rgbd' else set()
+    if capture.get('source') in {'gripper_feedback', 'gripper_wrist_rgbd', 'gripper_scene_rgbd'}:
+        expected = {'gripper_feedback': set(), 'gripper_wrist_rgbd': {WRIST_CAMERAS[binding['arm']]},
+                    'gripper_scene_rgbd': {'3', '2', '1'}}[capture['source']]
         _require(cameras == expected and capture.get('arm') == binding['arm']
                  and capture.get('feedback_id') and capture.get('session_id'), 'gripper_sample_binding_invalid')
     else:
@@ -301,37 +309,46 @@ def release_identity_confirmed(binding):
 
 
 def release_position_check(binding):
-    """Check measured release XYZ and configured XY region, never simulator object truth."""
+    """Compare opening-time TCP feedback with the bound release point."""
     endpoint = binding.get('evidence', {}).get('release_endpoint', {})
     try:
         actual = np.asarray(binding['release_tcp'], float)
         reference = np.asarray(endpoint['tool_reference_point_m'], float)
+        target = np.asarray(binding['planned_release_world_m'], float)
+        center = np.asarray(binding['placement_region']['center_world_xy_m'], float)
+        _require(actual.shape == (4, 4) and reference.shape == (3,) and target.shape == (3,)
+                 and center.shape == (2,) and np.isfinite(actual).all() and np.isfinite(reference).all()
+                 and np.isfinite(target).all() and np.allclose(center, target[:2], atol=1e-9, rtol=0),
+                 'numeric_position_invalid')
+        height = binding['object_height_measurement']
+        margin = binding['release_margin_m']
+        surface = binding['release_surface_z_m']
+        requested_z = release_tcp_z(surface, height['height_m'], margin)
+        _require(height['instance_id'] == binding['target_id'] and endpoint['object_height_m'] == height['height_m']
+                 and endpoint['release_margin_m'] == margin
+                 and np.isclose(binding['tcp_relative_z_m'], requested_z - surface, atol=1e-9, rtol=0)
+                 and np.isclose(target[2], requested_z, atol=1e-9, rtol=0), 'numeric_position_invalid')
         point = actual[:3, :3] @ reference + actual[:3, 3]
-        polygon = np.asarray(binding['placement_region']['polygon_world_xy_m'], float)
-        _require(actual.shape == (4, 4) and reference.shape == (3,)
-                 and np.isfinite(actual).all() and np.isfinite(reference).all()
-                 and np.isfinite(polygon).all(), 'numeric_position_invalid')
-        hull = ConvexHull(polygon)
+        error = float(np.linalg.norm(point - target))
         container = binding.get('placement_zone', {}).get('intent', {}).get('release_mode') == 'container_release'
         _require(endpoint.get('source') == 'configured_front_tcp_and_actual_tcp'
                  and endpoint['at_release_goal'] is True
-                 and 0 <= float(endpoint['position_error_m']) <= .005
+                 and np.allclose(endpoint['target_reference_world_m'], target, atol=1e-9, rtol=0)
+                 and np.isclose(endpoint['position_error_m'], error, atol=1e-9, rtol=0)
                  and (endpoint.get('release_mode') == 'container_release') == container
-                 and endpoint['object_geometry_inside_region'] is True
                  and np.allclose(endpoint['actual_tcp_world'], actual, atol=1e-9, rtol=0)
-                 and np.allclose(endpoint['actual_reference_world_m'], point, atol=1e-9, rtol=0)
-                 and np.all(hull.equations[:, :2] @ point[:2] + hull.equations[:, 2] <= 1e-9),
+                 and np.allclose(endpoint['actual_reference_world_m'], point, atol=1e-9, rtol=0),
                  'numeric_position_invalid')
     except (KeyError, TypeError, IndexError) as error:
         raise ValueError('release_verification_numeric_position_missing') from error
     return {'source': endpoint['source'], 'time_scope': 'at_gripper_opening_before_current_images',
         'reference_xy_m': point[:2].tolist(), 'reference_world_m': point.tolist(),
-        'position_error_m': endpoint['position_error_m'], 'position_tolerance_m': .005,
-        'within_target_xyz_tolerance': True, 'target_region_polygon_xy_m': polygon.tolist(),
+        'target_reference_world_m': target.tolist(), 'position_error_m': error, 'endpoint_source': 'completed_motion_phase',
+        'release_surface_z_m': binding['release_surface_z_m'], 'target_tcp_relative_z_m': binding['tcp_relative_z_m'],
+        'object_height_m': height['height_m'], 'release_margin_m': margin,
+        'actual_tcp_relative_z_m': float(point[2] - binding['release_surface_z_m']),
         'reference_kind': 'configured_front_tcp',
-        'reference_inside_region': True,
-        'meaning': 'Release position uses measured robot feedback and the configured tool reference. '
-                   'The empty-gripper check completes the bound release.'}
+        'meaning': 'Opening-time TCP feedback from the completed release phase; landing pose is unmeasured.'}
 
 
 def gripper_release_payload(capture, arm, *, modalities=('rgb',), evidence=None):
@@ -345,7 +362,8 @@ def gripper_release_payload(capture, arm, *, modalities=('rgb',), evidence=None)
     )
 
     camera = WRIST_CAMERAS[arm]
-    wrist = {**capture, 'views': {camera: capture['views'][camera]}}
+    if set(capture.get('views', {})) != {'3', '2', '1'}:
+        raise ValueError('release_decision_requires_three_current_views')
     annotation = gripper_evidence_context(capture, evidence) if evidence is not None else {}
     content = [{'type': 'input_text', 'text': json.dumps({
         'observation_id': capture['observation_id'], 'selected_arm': arm,
@@ -354,9 +372,10 @@ def gripper_release_payload(capture, arm, *, modalities=('rgb',), evidence=None)
         'gripper_feedback': [gripper_feedback_state(capture, arm)],
         'holding_segmentation': annotation.get('holding_segmentation', []),
         'rules': 'Judge the CURRENT gripper using images and same-capture joint feedback. Each image has its own capture and role. '
-                 'Only current contact images are supplied. Excluded pixels are unobserved.'}, ensure_ascii=False)}]
-    content.extend(gripper_detail_content(capture, arm) or
-                   capture_content(wrist, modalities=modalities, masks=annotation.get('visual_masks')))
+                 'Three current scene views give context. Use the selected wrist contact region to assess the fingers.'}, ensure_ascii=False)}]
+    content.extend(capture_content(capture, modalities=modalities, masks=annotation.get('visual_masks'),
+                                  camera_order=('3', '2', '1')))
+    content.extend(gripper_detail_content(capture, arm) or [])
     question = object_held_question(arm)
     return {'model': 'gpt-6-luna', 'input': [{'role': 'user', 'content': content}],
             'questions': [condition(question.name, question.instructions)]}
@@ -365,15 +384,23 @@ def gripper_release_payload(capture, arm, *, modalities=('rgb',), evidence=None)
 def verify_release_result(objects, capture, binding):
     """A measured release at the bound destination and an empty gripper complete delivery."""
     from .observation_requirements import assessment
-    from .robot_skills.grasp_verification import holding_from_feedback
+    from .robot_skills.grasp_verification import gripper_feedback_state
 
     validate_release_capture(capture, binding)
     position = release_position_check(binding)
-    measured = holding_from_feedback(capture, binding['arm'])
-    holding = measured['status']
+    feedback = gripper_feedback_state(capture, binding['arm'])
+    holding = 'unknown'
     raw_answers = []
-    evidence = {'source': measured['source'], 'request_hash': None, 'camera_ids': [], 'model_called': False}
-    if measured['requires_visual'] and capture.get('views'):
+    evidence = {'source': 'capture_unavailable', 'request_hash': None, 'camera_ids': [], 'model_called': False}
+    zone = binding.get('placement_zone') or {}
+    if (zone.get('intent', {}).get('release_mode') == 'container_release'
+            and zone.get('semantic_scope') == 'entire_region'):
+        state = feedback['measured'].get('position_state')
+        holding = 'no' if state == 'fully_open' else 'unknown'
+        evidence = {'source': 'measured_gripper_opening', 'request_hash': None, 'camera_ids': [], 'model_called': False}
+    elif set(capture.get('views', {})) != {'3', '2', '1'}:
+        evidence['reason'] = 'release_decision_requires_three_current_views'
+    else:
         payload = gripper_release_payload(capture, binding['arm'])
         try:
             body, evidence = VisualAPI.request(objects, payload, capture, 'verify_release_result',
@@ -395,7 +422,7 @@ def verify_release_result(objects, capture, binding):
         support_entity_id=(binding.get('placement_zone') or {}).get('support_entity_id', binding['destination_id']),
         placement_outcome=outcome, verification_steps={'holding_presence': holding,
             'destination': outcome if released == 'yes' else 'not_checked'},
-        holding_presence={'status': holding, 'source': evidence.get('source'), 'feedback': measured['feedback']},
+        holding_presence={'status': holding, 'source': evidence.get('source'), 'feedback': feedback},
         verification_time=capture['time'], verification_perf_counter_ns=capture.get('captured_perf_counter_ns'),
         wrist_error=capture.get('wrist_error'), release_position_check=position, judgments=judgments, answers=raw_answers,
         request_hash=evidence.get('request_hash'), camera_ids=evidence.get('camera_ids', []),

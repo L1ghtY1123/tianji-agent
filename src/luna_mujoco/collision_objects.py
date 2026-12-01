@@ -7,6 +7,17 @@ import numpy as np
 DEFAULT_MAX_RETAINED_VOXEL_BYTES = 256 * 1024 * 1024
 
 
+OBB_SOURCES = {'single_view_depth_obb', 'multiview_depth_obb'}
+
+
+def valid_obb_cameras(source, record):
+    primary = record.get('camera_id')
+    cameras = record.get('camera_ids', [primary])
+    return (isinstance(cameras, list) and bool(cameras) and cameras[0] == primary
+            and all(camera in ('1', '2', '3') for camera in cameras) and len(set(cameras)) == len(cameras)
+            and source == ('multiview_depth_obb' if len(cameras) > 1 else 'single_view_depth_obb'))
+
+
 def _valid_hybrid_geometry(group, name, geometry):
     instance = geometry.get('instance_id')
     if (not isinstance(instance, str) or not instance or name != 'semantic_instance::' + instance
@@ -23,13 +34,22 @@ def _valid_hybrid_geometry(group, name, geometry):
                 or any(not isinstance(item, str) or not item for item in history)
                 or len(set(history)) != len(history) or geometry['observation_id'] not in history):
             return False
+        if group == 'cuboid' and geometry.get('geometry_source') == 'container_occupancy':
+            dims = np.asarray(geometry.get('dims'), dtype=float)
+            return (geometry.get('object_pose_measured') is False and geometry.get('container_id') != instance
+                    and bool(geometry.get('container_id') and geometry.get('entry_receipt_id') and geometry.get('release_binding_id'))
+                    and dims.shape == (3,) and np.isfinite(dims).all() and np.all(dims > 0))
+        if group == 'cuboid' and geometry.get('geometry_source') in OBB_SOURCES:
+            dims = np.asarray(geometry.get('dims'), dtype=float)
+            return (valid_obb_cameras(geometry['geometry_source'], geometry) and dims.shape == (3,)
+                    and np.isfinite(dims).all() and np.all(dims > 0))
         if group == 'mesh' and geometry.get('geometry_source') == 'registered_cad':
             return (isinstance(geometry.get('asset_id'), str) and bool(geometry['asset_id'])
                     and isinstance(geometry.get('file_path'), str) and bool(geometry['file_path'])
                     and all(isinstance(geometry.get(key), str)
                             and re.fullmatch(r'[0-9a-f]{64}', geometry[key]) is not None
                             for key in ('source_sha256', 'mesh_sha256')))
-        if group == 'voxel' and geometry.get('geometry_source') == 'curobo_tsdf_esdf':
+        if group == 'voxel' and geometry.get('geometry_source') == 'curobov2fast_tsdf_esdf':
             dims = np.asarray(geometry.get('dims'), dtype=float)
             size = geometry.get('voxel_size')
             return (dims.shape == (3,) and np.isfinite(dims).all() and np.all(dims > 0)
@@ -61,24 +81,42 @@ def require_native_objects_geometry(model):
 OBSERVATION_POSE_TOLERANCE_DEG = 1.0
 
 
-def observation_pose_errors_deg(joints, targets, *, degrees=False):
-    """Maximum absolute joint error on each arm against the configured observation pose."""
+def measured_arm_joints(values, *, arm, sample):
+    if values is None:
+        raise ValueError(f'observation_joint_feedback_missing:{sample}:{arm}:joints_1_to_7')
+    try:
+        measured = np.asarray(values, dtype=float)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f'observation_joint_feedback_invalid:{sample}:{arm}') from error
+    if measured.ndim == 1 and len(measured) < 7:
+        raise ValueError(f'observation_joint_feedback_missing:{sample}:{arm}:joints_{len(measured) + 1}_to_7')
+    if measured.shape != (7,):
+        raise ValueError(f'observation_joint_feedback_invalid:{sample}:{arm}:expected_7:shape_{measured.shape}')
+    invalid = np.flatnonzero(~np.isfinite(measured))
+    if invalid.size:
+        raise ValueError(f'observation_joint_feedback_missing:{sample}:{arm}:joint_{invalid[0] + 1}')
+    return measured
+
+
+def observation_pose_errors_deg(joints, targets, *, sample, degrees=False, manual_start=False):
     errors = {}
     for arm in ('A', 'B'):
-        measured = np.asarray(joints.get(arm), dtype=float)
-        goal = np.asarray(targets.get(arm), dtype=float)
-        if (measured.shape != (7,) or goal.shape != (7,)
-                or not np.isfinite(measured).all() or not np.isfinite(goal).all()):
-            raise ValueError('mapping_requires_measured_dual_arm_joints')
+        measured = measured_arm_joints(joints.get(arm), arm=arm, sample=sample)
         measured_deg = measured if degrees else np.rad2deg(measured)
-        errors[arm] = float(np.max(np.abs(measured_deg - np.rad2deg(goal))))
+        delta = np.abs(measured_deg - np.rad2deg(targets[arm]))
+        index = int(np.argmax(delta))
+        errors[arm] = float(delta[index])
+        if errors[arm] > OBSERVATION_POSE_TOLERANCE_DEG + 1e-9:
+            code = ('initial_mapping_pose_changed_since_task_start' if manual_start
+                    else 'global_collision_map_requires_configured_observation_pose')
+            raise ValueError(f'{code}:{sample}:'
+                             f'{arm}:joint_{index + 1}:error_{errors[arm]:.3f}_deg')
     return errors
 
 
 def mapping_strategy(requested_scope=None, strategy_source=None, scope_reason=None):
     if requested_scope is None and strategy_source is None and scope_reason is None:
-        return {'requested_scope': 'local', 'strategy_source': 'unverified_pose',
-                'scope_reason': 'No complete observation-pose evidence supplied'}
+        raise ValueError('collision_mapping_scope_required')
     if (requested_scope not in {'global', 'local'} or (strategy_source != 'measured_observation_pose'
             and (requested_scope, strategy_source) != ('local', 'spatial_memory'))
             or not isinstance(scope_reason, str) or not scope_reason.strip()):
@@ -125,6 +163,8 @@ def freeze_objects_scene(scene):
 
 
 def require_parent_generation(previous, identity, stopped_parent):
+    if ('declared_geometry_ids' in previous) != ('declared_geometry_ids' in identity):
+        raise ValueError('collision_memory_geometry_policy_changed')
     if previous['generation'] == identity['generation']:
         if stopped_parent is not None:
             raise ValueError('unexpected_collision_memory_stop_receipt')
@@ -142,7 +182,7 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
                         invalidated_entity_ids=(), changed_by_operation_ids=(), retired_entity_ids=(), workspace_bounds=None,
                         max_retained_voxel_bytes=DEFAULT_MAX_RETAINED_VOXEL_BYTES,
                         requested_scope=None, strategy_source=None, scope_reason=None, previous_scene_token=None,
-                        retained_visible_sources=None, stopped_parent=None, mapping_world=None):
+                        retained_visible_sources=None, stopped_parent=None, mapping_world=None, lost_entity_ids=(), container_release_receipts=None):
     """Publish current geometry; delivery receipts stay in the object database."""
     require_native_objects_geometry(model)
     identity, model, grids = deepcopy(identity), deepcopy(model), list(grids)
@@ -154,11 +194,23 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
     if not isinstance(max_retained_voxel_bytes, int) or max_retained_voxel_bytes <= 0:
         raise ValueError('objects_voxel_byte_budget_invalid')
     retired = set(retired_entity_ids)
+    lost = set(lost_entity_ids)
     if any(not isinstance(item, str) or not item or '::' in item
-           for item in (*required_entity_ids, *retired, *invalidated_entity_ids, *changed_by_operation_ids)):
+           for item in (*required_entity_ids, *retired, *lost, *invalidated_entity_ids, *changed_by_operation_ids)):
         raise ValueError('objects_entity_ids_invalid')
     observed = {entity for layers in model.values() for name in layers
                 if (entity := layer_entity(name)) is not None}
+    declared = identity.get('declared_geometry_ids')
+    if declared is not None:
+        declared = set(declared)
+        if not observed <= declared:
+            raise ValueError('undeclared_collision_geometry')
+        if 'workspace_environment' not in model.get('voxel', {}):
+            raise ValueError('missing_anonymous_workspace')
+        if not set(required_entity_ids) <= declared:
+            raise ValueError('undeclared_required_geometry')
+    if lost and (lost & (observed | retired) or 'workspace_environment' not in model.get('voxel', {})):
+        raise ValueError('lost_identity_requires_anonymous_workspace')
     if retired & observed:
         raise ValueError('retired_entity_still_observed')
     for layers in model.values():
@@ -174,8 +226,10 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
                        'layer_names': [name for layers in model.values() for name in layers
                                        if layer_entity(name) == entity]}
                for entity in observed}
-    required = (set(required_entity_ids) | observed) - retired
+    required = (set(required_entity_ids) | observed) - retired - lost
     retained, stale = [], []
+    contained = {}
+    receipts = container_release_receipts or {}
     previous_identity = {}
     invalidated = set(invalidated_entity_ids) | set(changed_by_operation_ids)
     retained_visible = retained_visible_sources or {}
@@ -188,6 +242,14 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
         previous_identity, old_grids, old_model = previous
         require_parent_generation(previous_identity, identity, stopped_parent)
         if local:
+            # A partial view inherits existing obstacles, even after their identity is lost.
+            # They are historical collision geometry only. Fresh unassigned depth enters the workspace TSDF.
+            for kind, layers in old_model.items():
+                for name, layer in layers.items():
+                    if layer_entity(name) in lost and (declared is None or layer_entity(name) in declared):
+                        model.setdefault(kind, {})[name] = deepcopy(layer)
+            grids.extend(grid for grid in old_grids if layer_entity(grid.name) in lost
+                         and (declared is None or layer_entity(grid.name) in declared))
             for name, table in old_model.get('cuboid', {}).items():
                 identifier = name.removeprefix('semantic_table::')
                 if name.startswith('semantic_table::') and identifier not in retired:
@@ -197,16 +259,23 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
         for identifier, origin in retained_visible.items():
             record = old_records.get(identifier, {})
             if (not origin or record.get('last_observation_id') != origin
-                    or record.get('last_generation') != identity['generation']
                     or record.get('status') not in {'observed', 'retained'}
                     or not any('semantic_instance::' + identifier in layers for layers in old_model.values())):
                 raise ValueError('local_retained_geometry_source_changed')
-        required.update((set(old_layers.get('required_entity_ids', ())) | set(old_records)) - retired)
+        required.update((set(old_layers.get('required_entity_ids', ())) | set(old_records)) - retired - lost)
+        if declared is not None:
+            required.intersection_update(declared)
         for entity in observed & old_records.keys():
             records[entity]['first_observation_id'] = old_records[entity].get('first_observation_id', identity['observation_id'])
         for entity in sorted(required - observed - retired):
             record = old_records.get(entity)
             if not record:
+                continue
+            if (entity != identity.get('target_id') and record.get('status') in {'stale', 'contained'}
+                    and record.get('source') in {'container_contents_pending', 'container_occupancy'}
+                    and record.get('entry_receipt_id') and receipts.get(entity) == record['entry_receipt_id']
+                    and record.get('container_id') not in invalidated and record.get('protection_size_m')):
+                contained[entity] = record
                 continue
             names = {name for group in old_model.values() for name in group if layer_entity(name) == entity}
             if not names:
@@ -222,13 +291,39 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
             else:
                 records[entity].update(status='retained', source='collision_memory')
                 records[entity].pop('invalidation_reason', None)
+    if contained:
+        from .collision_mapping import collision_layer_bounds
+        for entity, record in contained.items():
+            destination = record['container_id']
+            name = 'semantic_instance::' + destination
+            if records.get(destination, {}).get('status') not in {'observed', 'retained'}:
+                continue
+            box_model = {kind: {name: layers[name]} for kind, layers in model.items() if name in layers}
+            bounds = collision_layer_bounds([g for g in grids if g.name == name], box_model, identity)['layers'].get(name, {})
+            if not bounds.get('minimum_world_m') or not bounds.get('maximum_world_m'):
+                continue
+            lower, upper = np.array(bounds['minimum_world_m']), np.array(bounds['maximum_world_m'])
+            # The release is inside the bin. Protect its entire volume and possible protrusion at the rim.
+            extent = record['protection_size_m']
+            lower = lower - [extent, extent, 0.]
+            upper = upper + extent
+            protected = {key: record[key] for key in ('container_id', 'entry_receipt_id', 'release_binding_id')}
+            layer_name = 'semantic_instance::' + entity
+            model.setdefault('cuboid', {})[layer_name] = {**protected, 'instance_id': entity,
+                'geometry_source': 'container_occupancy', 'object_pose_measured': False,
+                'observation_id': identity['observation_id'], 'generation': identity['generation'],
+                'dims': (upper-lower).tolist(), 'pose': [*((upper+lower)/2).tolist(), 1., 0., 0., 0.]}
+            records[entity] = {**record, 'status': 'contained', 'source': 'container_occupancy',
+                'object_pose_measured': False, 'layer_names': [layer_name],
+                'protection_observation_id': identity['observation_id']}
     published_bytes = voxel_bytes(grids)
     if published_bytes > max_retained_voxel_bytes:
         raise ValueError('objects_voxel_byte_budget_exceeded')
     missing = sorted(required - set(records))
     identity['object_layers'] = {'entities': records, 'required_entity_ids': sorted(required),
         'retained_voxel_bytes': published_bytes, 'max_retained_voxel_bytes': max_retained_voxel_bytes,
-        'retained_visible_sources': dict(retained_visible), 'retired_entity_ids': sorted(retired), 'retained_obstacle_ids': retained,
+        'retained_visible_sources': dict(retained_visible), 'retired_entity_ids': sorted(retired),
+        'lost_entity_ids': sorted(lost), 'retained_obstacle_ids': retained,
         'observed_entity_ids': sorted(observed), 'previous_scene_token': previous_scene_token,
         'rebuild_policy': ('refresh_global_scene' if not local else
                            'patch_local_scene' if previous_scene_token else 'initialize_local_scene')}
@@ -286,7 +381,13 @@ def apply_objects_update(identity, request, model):
     if operation == 'container_entry':
         from .container_occupancy import occupancy_record
 
-        entities[target] = occupancy_record(request, entities.get(target))
+        record = occupancy_record(request, entities.get(target))
+        bound = identity.get('collision_layer_bounds', {}).get('layers', {}).get('semantic_instance::' + target, {})
+        if bound.get('minimum_world_m') and bound.get('maximum_world_m') and bound.get('geometry_source') != 'container_occupancy':
+            size = np.subtract(bound['maximum_world_m'], bound['minimum_world_m'])
+            if size.shape == (3,) and np.isfinite(size).all() and np.all(size > 0):
+                record['protection_size_m'] = float(np.linalg.norm(size))
+        entities[target] = record
     else:
         invalidate_objects(identity, [target], operation)
     coverage = identity['coverage']

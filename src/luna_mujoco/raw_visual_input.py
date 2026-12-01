@@ -19,8 +19,15 @@ def subject_description(label, camera, box):
 
 def image_part(array):
     stream = BytesIO()
-    Image.fromarray(np.asarray(array)).save(stream, format='PNG')
-    return {'type': 'input_image', 'image_url': 'data:image/png;base64,'
+    pixels = np.asarray(array)
+    image = Image.fromarray(pixels)
+    if image.mode == 'RGB':
+        image.save(stream, format='WEBP', lossless=True, method=0)
+        media_type = 'image/webp'
+    else:
+        image.save(stream, format='PNG', compress_level=1)
+        media_type = 'image/png'
+    return {'type': 'input_image', 'image_url': f'data:{media_type};base64,'
             + base64.b64encode(stream.getvalue()).decode('ascii'), 'detail': 'high'}
 
 
@@ -32,10 +39,21 @@ def draw_subject_annotations(rgb, masks, boxes):
     colors = {label: palette[int(hashlib.sha256(str(label).encode()).hexdigest()[:8], 16) % len(palette)]
               for label in boxes}
     result = np.asarray(rgb).copy()
+    anchors = {}
     for label, value in masks.items():
         mask = np.asarray(value, dtype=bool)
-        if np.any(mask):
-            result[mask & ~binary_erosion(mask)] = colors[label]
+        rows = np.flatnonzero(mask.any(axis=1))
+        if not len(rows):
+            continue
+        columns = np.flatnonzero(mask.any(axis=0))
+        # The surrounding zero pixels preserve distances when a mask touches a frame edge.
+        top, left = max(0, rows[0] - 1), max(0, columns[0] - 1)
+        patch = np.s_[top:rows[-1] + 2, left:columns[-1] + 2]
+        region = mask[patch]
+        result[patch][region & ~binary_erosion(region)] = colors[label]
+        distances = distance_transform_edt(region)
+        y, x = np.unravel_index(np.argmax(distances), region.shape)
+        anchors[label] = (top + y, left + x, distances[y, x])
     image = Image.fromarray(result)
     draw = ImageDraw.Draw(image)
     font = ImageFont.load_default(size=16)
@@ -49,15 +67,13 @@ def draw_subject_annotations(rgb, masks, boxes):
                         min(height - 1, int(y2 * height))), outline=color, width=2)
         bounds = draw.textbbox((0, 0), str(label), font=font)
         label_width, label_height = bounds[2] - bounds[0] + 6, bounds[3] - bounds[1] + 6
-        mask = masks.get(label)
         leader = None
-        if mask is not None and np.any(mask):
+        if label in anchors:
             # A box may enclose contents. Place its label in the widest patch
             # of the actual subject, never at the box centre or on a hole.
-            distances = distance_transform_edt(mask)
-            y, x = np.unravel_index(np.argmax(distances), np.asarray(mask).shape)
+            y, x, radius = anchors[label]
             left, top = int(x) - label_width // 2, int(y) - label_height // 2
-            if (max(label_width, label_height) / 2 > distances[y, x]
+            if (max(label_width, label_height) / 2 > radius
                     or label_width > (x2 - x1) * width * .6):
                 # Long archive IDs must not hide a small object's appearance.
                 leader = (int(x), int(y))
@@ -90,7 +106,8 @@ def image_content(array, **metadata):
 
 
 def subject_detail_content(capture, camera, label, mask, *, role='current'):
-    """Matched RGB/mask crops keep small subjects legible without resizing pixels."""
+    """Send one RGB detail with the measured silhouette outlined outside the subject."""
+    from scipy.ndimage import binary_dilation
     from .visual_identity import mask_box
 
     view = capture['views'][camera]
@@ -102,9 +119,12 @@ def subject_detail_content(capture, camera, label, mask, *, role='current'):
     x2, y2 = min(width, int(np.ceil(right * width)) + 8), min(height, int(np.ceil(bottom * height)) + 8)
     detail_mask = mask[y1:y2, x1:x2]
     boxes = {label: mask_box(detail_mask)}
-    # A text badge can cover an entire small/thin subject. The adjacent metadata
-    # names this single subject and its mask supplies its exact pixels.
-    rgb = view['rgb'][y1:y2, x1:x2]
+    rgb = view['rgb'][y1:y2, x1:x2].copy()
+    rgb[binary_dilation(detail_mask) & ~detail_mask] = (249, 173, 20)
+    image = Image.fromarray(rgb)
+    scale = max(1., min(3., 240 / max(image.size)))
+    if scale > 1:
+        image = image.resize(tuple(round(side * scale) for side in image.size), Image.Resampling.LANCZOS)
     common = {'role': role, 'camera_id': camera, 'camera_role': CAMERA_ROLES[camera],
         'observation_id': capture['observation_id'], 'generation': capture['generation'],
         'time_s': capture.get('time'), 'subject': label, 'subject_boxes': boxes,
@@ -112,10 +132,8 @@ def subject_detail_content(capture, camera, label, mask, *, role='current'):
         'source_image_size_px': [width, height], 'source_subject_box': source_box,
         'box_coordinates': 'normalized [left, top, right, bottom] in THIS cropped image',
         'input_scope': view.get('scope_source', 'full_camera_frame'),
-        'annotation': 'Unscaled, unpainted RGB detail. Subject label is in metadata; the binary mask uses identical coordinates.'}
-    return [*image_content(rgb, modality='rgb', excluded_pixels='unobserved', **common),
-        *image_content(detail_mask.astype(np.uint8) * 255, modality='mask',
-            white='subject', black='other_pixels', **common)]
+        'annotation': 'RGB subject detail. The label is in the adjacent metadata. An amber exterior contour marks this subject.'}
+    return image_content(image, modality='rgb', excluded_pixels='unobserved', **common)
 
 
 def gripper_detail_content(capture, arm):
@@ -142,6 +160,46 @@ def gripper_detail_content(capture, arm):
         generation=capture.get('generation'), time_s=capture.get('time'),
         crop_pixels=[x1, y1, x2, y2], source_image_size_px=[width, height],
         annotation='Unscaled close view of the finger contact area around the calibrated front TCP.')
+
+
+def placement_detail_content(capture, regions, masks, target, support):
+    """Show one current RGB crop containing the target mask and the physical patch outline."""
+    best = None
+    for cam, patches in regions.items():
+        mask = masks.get(cam, {}).get('ID' + target)
+        if mask is None or not np.any(mask) or not patches or cam not in capture['views']:
+            continue
+        rows, cols = np.nonzero(mask)
+        height, width = mask.shape
+        polygon = np.asarray(patches[0]['polygon']) * [width, height]
+        if np.any(polygon.max(0) < 0) or np.any(polygon.min(0) >= [width, height]):
+            continue
+        full = bool(np.all(polygon >= 0) and np.all(polygon < [width, height]))
+        score = (full, len(rows))
+        if best is None or score > best[0]:
+            best = score, cam, mask, polygon, rows, cols
+    if best is None:
+        return []
+    _, cam, mask, polygon, rows, cols = best
+    rgb = np.asarray(capture['views'][cam]['rgb']).copy()
+    support_mask = masks.get(cam, {}).get('ID' + support)
+    if support_mask is not None:
+        rgb[support_mask] = (.68 * rgb[support_mask] + .32 * np.array([40, 230, 50])).astype(np.uint8)
+    rgb[mask] = (.45 * rgb[mask] + .55 * np.array([255, 100, 0])).astype(np.uint8)
+    image = Image.fromarray(rgb)
+    height, width = mask.shape
+    lo = np.maximum([0, 0], np.floor(np.minimum(polygon.min(0), [cols.min(), rows.min()])).astype(int) - 16)
+    hi = np.minimum([width, height], np.ceil(np.maximum(polygon.max(0), [cols.max(), rows.max()])).astype(int) + 17)
+    vertices = list(map(tuple, polygon))
+    ImageDraw.Draw(image).line(vertices + vertices[:1], fill=(0, 255, 255), width=2)
+    crop = image.crop((*lo.tolist(), *hi.tolist()))
+    scale = min(4., 500 / max(crop.size))
+    crop = crop.resize(tuple(max(1, round(v * scale)) for v in crop.size), Image.Resampling.BILINEAR)
+    return image_content(np.asarray(crop),modality='rgb',role='current',camera_id=cam,
+        observation_id=capture['observation_id'],generation=capture['generation'],
+        crop_pixels=[*lo.tolist(),*hi.tolist()],subject='ID'+target,
+        description=f'Magnified RGB. Orange tint marks target ID{target}. Green tint marks the visible '
+                    f'surface of support ID{support}. The cyan quadrilateral is its A patch.')
 
 
 def capture_content(capture, *, modalities=('rgb',), masks=None, boxes=None, role='current', camera_order=(),

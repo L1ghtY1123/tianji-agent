@@ -1,6 +1,6 @@
 """Application FK through cuRoboV2-Fast; never imports a physics engine."""
 import numpy as np
-from tianji_curobo.robot_geometry import robot_geometry_client
+from luna_mujoco.integrations.curobov2fast.robot_geometry import robot_geometry_client
 
 from .geometry import front_tcp_pose
 

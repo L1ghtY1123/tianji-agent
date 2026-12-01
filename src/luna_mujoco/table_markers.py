@@ -9,7 +9,7 @@ import numpy as np
 from scipy.ndimage import label
 from scipy.spatial import ConvexHull, QhullError, cKDTree
 
-from .association_geometry import head_wrist_pair
+from .association_depth import head_wrist_pair
 from .cameras import deproject_view
 
 
@@ -43,7 +43,9 @@ def _view_regions(camera_id, view, table):
     pixels = np.column_stack(np.nonzero(valid))
     points = deproject_view(view, valid)
     tolerance = max(.001, min(.004, float(table.get("uncertainty_m", .003))))
-    on_table = np.abs(points[:, 2] - table["surface_height_m"]) <= tolerance
+    from .demo_geometry import table_height_at
+    normal = np.asarray(table.get('normal', [0., 0., 1.]))
+    on_table = np.abs(points[:, 2] - table_height_at(table, points[:, :2])) * normal[2] <= tolerance
     plane = np.zeros(valid.shape, bool)
     plane[tuple(pixels[on_table].T)] = True
     regions = []
@@ -61,12 +63,12 @@ def _view_regions(camera_id, view, table):
         centered = neighbours - neighbours.mean(axis=1, keepdims=True)
         covariance = np.einsum("nki,nkj->nij", centered, centered) / neighbours.shape[1]
         eigenvalues, eigenvectors = np.linalg.eigh(covariance)
-        horizontal = ((np.abs(eigenvectors[:, 2, 0]) >= np.cos(np.deg2rad(15.)))
+        parallel = ((np.abs(eigenvectors[:, :, 0] @ normal) >= np.cos(np.deg2rad(15.)))
                       & (eigenvalues[:, 1] > 1e-8)
                       & (eigenvalues[:, 0] <= .15 * eigenvalues[:, 1])
                       & (distances[:, -1] <= .03))
         rows, columns = np.nonzero(candidate_mask)
-        candidate_mask[rows[~horizontal], columns[~horizontal]] = False
+        candidate_mask[rows[~parallel], columns[~parallel]] = False
         components, count = label(candidate_mask)
         for component in range(1, count + 1):
             mask = components == component

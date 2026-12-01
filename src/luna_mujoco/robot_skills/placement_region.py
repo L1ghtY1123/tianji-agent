@@ -21,14 +21,15 @@ def measured_table_region(observation, table_id):
             or not np.isclose(np.linalg.norm(pose[3:]), 1., atol=.001)):
         raise ValueError('measured_table_region_invalid_geometry:' + table_id)
     rotation = Rotation.from_quat(pose[[4, 5, 6, 3]]).as_matrix()
-    if (rotation[2, 2] < np.cos(np.deg2rad(5))
-            or abs(pose[2] + size[2] / 2 - floor) > .006):
-        raise ValueError('measured_table_region_requires_horizontal_support:' + table_id)
+    from ..demo_geometry import table_height_at
+    floor = float(table_height_at(measured, pose[:2]))
     corners = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * size[:2] / 2
     polygon = corners @ rotation[:2, :2].T + pose[:2]
+    if measured.get('surface_polygon_world_xy_m'):
+        polygon = np.asarray(measured['surface_polygon_world_xy_m'], float)
     identifier = 'table-region:' + table_id
     position = [*pose[:2].tolist(), floor]
-    provenance = {'source': measured['source'], 'observation_id': cache['source_observation_id'],
+    provenance = {'source': measured['source'], 'observation_id': measured.get('measurement_observation_id', cache['source_observation_id']),
                   'support_entity_id': table_id, 'point_count': measured['inlier_count']}
     return {'id': identifier, 'kind': 'marker', 'color': 'unmarked',
         'roles': ['target_region'], 'visual_membership': 'excluded',

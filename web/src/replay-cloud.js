@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { addCollisionLayers } from './pointcloud-panel.js';
+import { addCollisionLayers } from './collision-layer.js';
 
 const COLORS = { passed: '#73dfb2', failed: '#ef8d88', unknown: '#ecc77d' };
 

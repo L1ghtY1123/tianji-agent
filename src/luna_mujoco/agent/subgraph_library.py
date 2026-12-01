@@ -1,7 +1,7 @@
 """Expand reviewed, parameterized policy scopes before ordinary graph validation.
 
 No runtime actions or model calls occur here. Expanded bodies remain ordinary
-nodes and edges, including every recovery action and finite traversal budget.
+nodes and edges, including every action and finite traversal budget.
 """
 import hashlib
 import json
@@ -54,7 +54,7 @@ def template_schemas(catalog):
         for name, template in library_catalog(catalog).items()]
 
 
-def expand_templates(scopes, *, catalog=None):
+def expand_templates(scopes, *, catalog=None, single_transfer=False):
     templates = _library()
     available = library_catalog(catalog)
 
@@ -81,9 +81,14 @@ def expand_templates(scopes, *, catalog=None):
             return value
 
         scope = bind(template['body'])
+        dependencies = template['dependencies']
+        if single_transfer and declaration.template == 'observe_map_v1':
+            for node in scope['nodes']:
+                if node.get('skill') == 'observe_scene':
+                    node['arguments'] = {**node['arguments'], 'capture_mode': 'reuse_current'}
         prefix = declaration.id + '__'
         ids = {node['id']: prefix + node['id'] for node in scope['nodes']}
-        dependency_ids = {row['id']: declaration.id + '_' + row['id'] for row in template['dependencies']}
+        dependency_ids = {row['id']: declaration.id + '_' + row['id'] for row in dependencies}
         scope['id'], scope['entry'] = declaration.id, ids[scope['entry']]
         for node in scope['nodes']:
             node['id'] = ids[node['id']]
@@ -99,7 +104,7 @@ def expand_templates(scopes, *, catalog=None):
             if scope.get('on_' + outcome):
                 scope['on_' + outcome]['target'] = ids[scope['on_' + outcome]['target']]
         result = [scope]
-        for row in template['dependencies']:
+        for row in dependencies:
             result.extend(instantiate({**bind(row), 'id': dependency_ids[row['id']]}))
         return result
 

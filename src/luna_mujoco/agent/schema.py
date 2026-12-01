@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BeforeValidator, Field, ValidationInfo, field_validator, model_validator
 
 from ..core.graph import Graph, StrictModel, TaskSpec
-from ..core.grounding import SelectionRule, relation_refs
+from ..core.grounding import RELATIVE_OPERATORS, SelectionRule, relation_refs
 
 
 def normalize_color(value):
@@ -42,7 +42,7 @@ class DeclaredObject(StrictModel):
     color_quote: str | None = Field(default=None, description='Exact color word from scene_quote, or null if unspecified.')
     declared_count: int | None = Field(default=None, ge=1, description='Explicit object count in scene_quote, else null.')
 
-    segmentation_prompt: str = Field(min_length=1, max_length=256, description='Short natural English object noun with declared visual qualifiers. CAD is metadata: use black mechanical part for a black CAD object. Omit articles and inferred colors.')
+    segmentation_prompt: str = Field(min_length=1, max_length=256, description='Short natural English object noun with intrinsic declared visual qualifiers. Omit initial location, count and support so moved subjects remain retrievable. CAD is metadata: use black mechanical part for a black CAD object. Omit articles and inferred colors.')
     asset_id: str | None = Field(default=None, description='Exact CAD repository code explicitly named for this subject, else null.')
     initially_on_table: bool = Field(default=False, description='True only when the scene explicitly says this item rests on a table initially.')
 
@@ -71,10 +71,17 @@ class SceneProposal(StrictModel):
         return self
 
 
+class MissingInitialSubjects(StrictModel):
+    missing_required_subjects: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1, max_length=128,
+        description='Exact distinct noun phrases for physical subjects required now and clearly absent in all three RGBs.')
+
+
 class TaskSelector(StrictModel):
     """User requirements independent of the scene's observed appearance hypotheses."""
     scene_quote: str = Field(min_length=1)
-    ref: str = Field(min_length=1)
+    ref: str = Field(pattern=r'^s[1-9][0-9]*$', description='Task-local selector index in list order: s1, s2, ...')
+    initial_visibility: Literal['visible', 'uncertain'] = Field(default='visible',
+        description='Visible in any initial camera, or uncertain when a plausible required subject needs same-frame RGBD confirmation.')
     selection: SelectionRule
     requested_attributes: str = Field(description=(
         'A self-contained description of only appearance/category constraints requested by the user. '
@@ -96,7 +103,7 @@ class TaskSelector(StrictModel):
     segmentation_prompt: str = Field(min_length=1, max_length=256)
     segmentation_aliases: tuple[str, ...] = Field(default=(), max_length=2)
     proposal_refs: tuple[str, ...] = Field(default=(), description='Optional inventory hints, not proven identities.')
-    geometry_policy: Literal['auto', 'unknown_tsdf'] = 'auto'
+    geometry_policy: Literal['auto', 'unknown_obb', 'unknown_tsdf'] = 'auto'
     geometry_policy_instruction: str | None = None
 
 
@@ -129,6 +136,12 @@ def validate_batch_policy(graph, task):
               if node['type'] == 'skill']
     if not any(node['skill'] == 'select_target' for node in skills):
         issues.append('batch_requires_select_target:initial_candidates_do_not_close_membership')
+    if (task.scope == 'all' or (task.quantity or 0) > 1) and any(node['skill'] == 'execute_place' for node in skills):
+        if not any(node['skill'] == 'check_remaining_inputs' for node in skills):
+            issues.append('batch_delivery_requires_remaining_check_after_return')
+        if not any(node['skill'] == 'observe_scene' and node['arguments'].get('analysis_scope') == 'next_input'
+                   and node['arguments'].get('capture_mode') == 'fresh' for node in skills):
+            issues.append('batch_delivery_requires_next_input_map_v1')
     for node in skills:
         if (node['skill'] == 'identify_target'
                 and node['arguments'].get('target_id') in task.target_refs):
@@ -140,14 +153,13 @@ def validate_batch_policy(graph, task):
 class InitialPlan(StrictModel):
     declared_objects: list[DeclaredObject] = Field(min_length=1, max_length=128)
     scene_inventory: list[SceneProposal] = Field(min_length=0, max_length=1024,
-        description='Visible instances of declared_objects only. Skip undeclared or unseen objects.')
+        description='Visible declared instances. Table/tabletop proposals are permitted only in camera 3 (head). Other subjects may appear in any camera.')
     task_selectors: list[TaskSelector] = Field(min_length=1, max_length=1024)
     destination_regions: list[DestinationRegion] = Field(default_factory=list)
     support_table_refs: list[str] = Field(description=(
         'Refs of the visible TABLE entities needed for workspace collision geometry and requested '
         'source/destination support measurements. Declare each as kind=table in task_selectors, including '
-        'when destination_ref is a configured unmarked region. Supported manipulation requires at '
-        'least one measured table. A configured region ID cannot substitute for a table entity.'))
+        'when destination_ref is a configured unmarked region on a table. Otherwise this list can be empty.'))
     task: TaskSpec
     graph: Graph
 
@@ -170,6 +182,14 @@ class InitialPlan(StrictModel):
         for d in self.declared_objects:
             if d.asset_id and d.asset_id not in scene:
                 raise ValueError('declared_cad_id_requires_scene_quote')
+        if len({p.proposal_id for p in self.scene_inventory}) != len(self.scene_inventory):
+            raise ValueError('duplicate_scene_proposal')
+        wrist_tables = {p.proposal_id for p in self.scene_inventory if p.camera_id != '3'
+                        and p.scene_quote in declared and declared[p.scene_quote].kind == 'table'}
+        if wrist_tables:
+            self.scene_inventory = [p for p in self.scene_inventory if p.proposal_id not in wrist_tables]
+            for selector in self.task_selectors:
+                selector.proposal_refs = tuple(key for key in selector.proposal_refs if key not in wrist_tables)
         by_id = {p.proposal_id: p for p in self.scene_inventory}
         if any(p.scene_quote not in declared for p in self.scene_inventory):
             raise ValueError('proposal_outside_declared_scene')
@@ -183,6 +203,8 @@ class InitialPlan(StrictModel):
         for selector in self.task_selectors:
             if any(p in by_id and by_id[p].scene_quote != selector.scene_quote for p in selector.proposal_refs):
                 raise ValueError('proposal_hint_outside_selector_scope')
+        if any(s.ref != f's{i}' for i, s in enumerate(self.task_selectors, 1)):
+            raise ValueError('selector_ref_requires_list_index')
         refs = {entity.ref for entity in self.task_selectors}
         if len(refs) != len(self.task_selectors):
             raise ValueError('duplicate_scene_reference')
@@ -197,21 +219,19 @@ class InitialPlan(StrictModel):
             resolved.update(ready)
             dependencies = {key: value for key, value in dependencies.items() if key not in ready}
         tables = {entity.ref for entity in self.task_selectors if entity.kind == 'table'}
-        if (self.task.supported and not self.support_table_refs
-                or len(set(self.support_table_refs)) != len(self.support_table_refs)
+        if (len(set(self.support_table_refs)) != len(self.support_table_refs)
                 or not set(self.support_table_refs) <= tables):
             raise ValueError('declared_support_table_required')
         proposals = {p.proposal_id for p in self.scene_inventory}
-        if len(proposals) != len(self.scene_inventory):
-            raise ValueError('duplicate_scene_proposal')
         source_tables = [s.ref for s in self.task_selectors if s.kind == 'table' and s.selection.role == 'source']
+        def explicitly_on(predicate, ref):
+            return (predicate.op == 'on' and predicate.ref == ref
+                    or predicate.op == 'and' and any(explicitly_on(t, ref) for t in predicate.terms))
+
         for selector in self.task_selectors:
             if not selector.instruction_quote and source_tables == [selector.ref]:
-                def explicitly_on(predicate):
-                    return (predicate.op == 'on' and predicate.ref == selector.ref
-                            or predicate.op == 'and' and any(explicitly_on(t) for t in predicate.terms))
                 for target in self.task_selectors:
-                    if target.selection.role == 'target' and explicitly_on(target.selection.predicate):
+                    if target.selection.role == 'target' and explicitly_on(target.selection.predicate, selector.ref):
                         phrase = next((s for s in ('桌面上', '桌子上', 'on the tabletop', 'on the table')
                                        if s in target.instruction_quote and s in self.task.instruction), None)
                         if phrase:
@@ -223,7 +243,7 @@ class InitialPlan(StrictModel):
                 raise ValueError('selector_quote_not_in_user_instruction')
             if not selector.instruction_quote and selector.selection.role not in {'support', 'reference'}:
                 raise ValueError(f'requested_selector_requires_user_quote:{selector.ref}:{selector.selection.role}')
-            if selector.geometry_policy == 'unknown_tsdf' and (
+            if selector.geometry_policy in {'unknown_obb', 'unknown_tsdf'} and (
                     not selector.geometry_policy_instruction
                     or selector.geometry_policy_instruction not in self.task.instruction):
                 raise ValueError('geometry_policy_quote_not_in_user_instruction')
@@ -236,10 +256,7 @@ class InitialPlan(StrictModel):
 
 
 def skill_catalog(registry):
-    from ..core.failure_policy import TERMINAL_SKILLS
-
-    catalog = registry.describe() if hasattr(registry, 'describe') else deepcopy(registry)
-    return {name: contract for name, contract in catalog.items() if name not in TERMINAL_SKILLS}
+    return registry.describe() if hasattr(registry, 'describe') else deepcopy(registry)
 
 
 def argument_schema(contract):
@@ -248,15 +265,37 @@ def argument_schema(contract):
 
 
 def validate_graph(graph, catalog, *, initial_bindings=(),
-                   initial_facts=None, require_completion=False, required_final_facts=None):
+                   initial_facts=None, require_completion=False, required_final_facts=None, single_transfer=False):
     """Validate the graph and skill contracts without generating or rewriting nodes."""
     from ..runtime.validation import validate_capabilities
 
     graph = graph if isinstance(graph, Graph) else Graph.model_validate(graph)
     validate_capabilities(graph, skill_catalog(catalog), initial_bindings=initial_bindings,
                           initial_facts=initial_facts, require_completion=require_completion,
-                          required_final_facts=required_final_facts)
+                          required_final_facts=required_final_facts, single_transfer=single_transfer)
     return graph
+
+
+def relation_wire_schema():
+    # Keep the authoring grammar as strict as Relation.valid_operands before a graph exists.
+    variants = []
+    for ops, minimum_terms, maximum_terms in (
+        (('true', 'robot_left', 'robot_right'), 0, 0), (RELATIVE_OPERATORS, 0, 0),
+        (('history',), 0, 0), (('and', 'or'), 1, None), (('not',), 1, 1),
+    ):
+        terms = {'type': 'array', 'items': {'$ref': '#/$defs/Relation'}, 'minItems': minimum_terms}
+        if maximum_terms is not None:
+            terms['maxItems'] = maximum_terms
+        text = {'type': 'string', 'minLength': 1}
+        fields = {'op': {'type': 'string', 'enum': list(ops)}}
+        if ops == RELATIVE_OPERATORS:
+            fields['ref'] = text
+        elif ops == ('history',):
+            fields['value'] = text
+        elif minimum_terms:
+            fields['terms'] = terms
+        variants.append({'type': 'object', 'properties': fields})
+    return {'anyOf': variants}
 
 
 def response_schema(model, catalog):
@@ -265,7 +304,7 @@ def response_schema(model, catalog):
 
     schema = model.model_json_schema()
     definitions = schema.get('$defs', {})
-    definitions['RouterNode']['properties']['rule']['enum'] = ['visual', 'observation_recovery']
+    definitions['Relation'] = relation_wire_schema()
     definitions['Edge'] = RouteGroup.model_json_schema()
     definitions['Edge']['description'] = (
         'One explicit route group. The compiler creates an edge for each sources × outcomes pair, '
@@ -287,7 +326,7 @@ def response_schema(model, catalog):
                         'Null declares no default. Routers need explicit routes for their declared outcomes. '
                         'Failure/unknown end nodes have no outgoing routes. A success end may have only '
                         'an optional unknown receipt-failure route. Never add terminal self-loops. '
-                        'Choose a declared local node. Prefer a shared failure exit or compatible recovery entry.'}
+                        'Choose a declared local node. Failure and unknown must target terminal failure or unknown nodes.'}
             properties['edges']['description'] = (
                 'Explicit local route groups for normal control and exceptions to on_failure/on_unknown. '
                 'Omit routes already covered by the declared scope defaults. Group sources with identical '

@@ -1,6 +1,6 @@
 """Rebuild the reviewed YAML from recorded source indices and official final outputs.
 
-This is an exact archive replay, not a new cuRobo optimization or geometry approval.
+This is an exact archive replay, not a new cuRoboV2-Fast optimization or geometry approval.
 The output must be a new file outside the mounted robot resources.
 """
 

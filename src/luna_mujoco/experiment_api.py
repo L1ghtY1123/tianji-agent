@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from starlette.middleware.gzip import GZipMiddleware
 
 from .archive_evidence import read_array_preview
+from .archive_objects import read_archive_objects, read_object_capture
 
 
 class SaveExperimentRequest(BaseModel):
@@ -86,7 +87,7 @@ class ArchiveExportResponse(FileResponse):
                     lease.__exit__(None, None, None)
 
 
-def experiment_router(store):
+def experiment_router(store, instance_directory):
     router = APIRouter(prefix="/api/experiments")
 
     async def call(function, *args):
@@ -107,10 +108,27 @@ def experiment_router(store):
     async def get_experiment(identifier: str):
         return await call(store.get, identifier)
 
+    @router.get("/{identifier}/activity")
+    async def activity(identifier: str):
+        return await call(store.activity, identifier)
+
+    @router.get("/{identifier}/objects")
+    async def objects(identifier: str):
+        return await call(read_archive_objects, store, instance_directory, identifier, None)
+
+    @router.get("/{identifier}/objects/{entity_id}")
+    async def object_history(identifier: str, entity_id: str):
+        return await call(read_archive_objects, store, instance_directory, identifier, entity_id)
+
+    @router.get("/{identifier}/objects/{entity_id}/captures/{observation_id}")
+    async def object_capture(identifier: str, entity_id: str, observation_id: str):
+        return await call(read_object_capture, store, instance_directory, identifier, entity_id, observation_id)
+
     @router.get("/{identifier}/events")
     async def events(identifier: str):
         def read_events():
-            return ReplayEventsResponse({"events": store.events(identifier)})
+            events, size = store.event_snapshot(identifier)
+            return ReplayEventsResponse({"events": events, "events_bytes": size})
         return await call(read_events)
 
     @router.get("/{identifier}/arrays")

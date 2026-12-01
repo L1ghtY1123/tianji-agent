@@ -2,6 +2,12 @@
 import numpy as np
 
 
+def reference_camera(counts, minimum):
+    """Prefer a measured head view; otherwise use the wrist with most support."""
+    eligible = [camera for camera in ('3', '2', '1') if counts.get(camera, 0) >= minimum]
+    return max(eligible, key=lambda camera: (camera == '3', counts[camera]), default=None)
+
+
 def _immutable(array):
     result = np.ascontiguousarray(array).copy()
     result.setflags(write=False)

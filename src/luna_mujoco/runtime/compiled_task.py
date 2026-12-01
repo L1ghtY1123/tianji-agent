@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from ..agent.schema import TaskSpec, object_task_specs
+from ..core.graph import SKILL_ENTITY_FIELDS, TASK_REFERENCE_FIELDS
 from .diagnostics import DiagnosticError
 
 
@@ -23,8 +24,6 @@ def bind_compiled_task(plan, registration, memory_entities):
                 bound = bind_literals(item)
                 result.extend(bound if isinstance(bound, list) else [bound])
             return result
-        if isinstance(value, dict):
-            return {key: bind_literals(item) for key, item in value.items()}
         return value
 
     entities = deepcopy(proposed)
@@ -41,12 +40,15 @@ def bind_compiled_task(plan, registration, memory_entities):
     def bind_nodes(nodes):
         for node in nodes:
             if node['type'] == 'skill':
-                node['arguments'] = bind_literals(node['arguments'])
+                arguments = node['arguments']
+                for field in SKILL_ENTITY_FIELDS:
+                    if field in arguments:
+                        arguments[field] = bind_literals(arguments[field])
     bind_nodes(graph['nodes'])
     for subgraph in graph['subgraphs']:
         if subgraph['task'] is not None:
             subgraph['input_id'] = bind_literals(subgraph['input_id'])
-            for field in ('target_refs', 'source_ref', 'destination_ref', 'work_area_ref', 'allowed_intermediate_refs'):
+            for field in TASK_REFERENCE_FIELDS:
                 subgraph['task'][field] = bind_literals(subgraph['task'][field])
         bind_nodes(subgraph['nodes'])
     task_data = task.model_dump(mode='json')

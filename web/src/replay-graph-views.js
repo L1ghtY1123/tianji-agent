@@ -1,13 +1,15 @@
 // Presentation partitions only. The authored scopes, nodes and edges remain unchanged.
 function normalNodes(scope) {
-  const nodes = new Set(scope.nodes.map(node => node.id));
+  const nodes = new Map(scope.nodes.map(node => [node.id, node]));
   const reached = new Set(), pending = [scope.entry];
   while (pending.length) {
     const id = pending.pop();
     if (!nodes.has(id) || reached.has(id)) continue;
     reached.add(id);
     for (const edge of scope.edges) {
-      if (edge.source === id && !['failure', 'unknown'].includes(edge.on)) pending.push(edge.target);
+      if (edge.source === id && (!['failure', 'unknown'].includes(edge.on) || nodes.get(edge.target)?.type === 'end')) {
+        pending.push(edge.target);
+      }
     }
   }
   return reached;

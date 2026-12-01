@@ -20,11 +20,11 @@ def choice_value(answer, choices=None):
     """Select the probability maximum without a confidence acceptance threshold.
 
     Older valid wire answers may contain only the service-selected choice.
-    A supplied distribution must cover the allowed options exactly; ties abstain.
+    A supplied distribution covers all options; its explicit winner breaks an exact tie.
     The caller retains the original answer for audit.
     """
     if answer.get('type') == 'refusal':
-        return 'unknown'
+        raise ValueError('decision_service_refusal')
     value = answer.get('choice')
     allowed = set(choices) if choices is not None else None
     if answer.get('type') != 'choice' or not isinstance(value, str) or (allowed is not None and value not in allowed):
@@ -53,7 +53,11 @@ def choice_value(answer, choices=None):
         raise ValueError('incomplete_choice_distribution')
     maximum = max(probabilities.values())
     winners = [option for option, probability in probabilities.items() if probability == maximum]
-    return winners[0] if len(winners) == 1 else 'unknown'
+    if len(winners) == 1:
+        return winners[0]
+    if value in winners:
+        return value
+    raise ValueError('ambiguous_choice_distribution')
 
 
 class JudgmentRequest(BaseModel):
@@ -75,8 +79,8 @@ class ChoiceRequest(JudgmentRequest):
 
     @model_validator(mode='after')
     def distinct_choices(self):
-        if len(set(self.choices)) != len(self.choices) or 'unknown' not in self.choices:
-            raise ValueError('choices_require_distinct_values_and_unknown')
+        if len(set(self.choices)) != len(self.choices) or 'unknown' in self.choices:
+            raise ValueError('choice_requires_concrete_distinct_values')
         if set(self.descriptions) - set(self.choices) or any(not text.strip() for text in self.descriptions.values()):
             raise ValueError('choice_description_requires_declared_option')
         return self
@@ -94,12 +98,11 @@ class GraphDecisionRequest(BaseModel):
     """A router's evidence snapshot; the receiver does not read executor state."""
     model_config = ConfigDict(extra='forbid', frozen=True, allow_inf_nan=False)
     condition: str = Field(min_length=1)
-    rule: Literal['visual', 'observation_recovery', 'failure_return'] = 'visual'
+    rule: Literal['visual'] = 'visual'
     bindings: dict[str, JsonValue]
     choices: tuple[str, ...] = ()
     branches: tuple[dict[str, JsonValue], ...] = ()
     last_result: dict[str, JsonValue] | None = None
-    last_failure: dict[str, JsonValue] | None = None
 
     @model_validator(mode='after')
     def defined_choice(self):
@@ -158,6 +161,6 @@ class WireDecisionQuestion(BaseModel):
             raise ValueError('predicate_has_no_choices')
         if self.type == 'choice':
             options = [option.value for option in self.choices or []]
-            if not 2 <= len(options) <= 255 or len(set(options)) != len(options) or 'unknown' not in options:
-                raise ValueError('choice_requires_distinct_options_and_unknown')
+            if not 2 <= len(options) <= 3 or len(set(options)) != len(options) or 'unknown' in options:
+                raise ValueError('decision_requires_two_or_three_concrete_options')
         return self

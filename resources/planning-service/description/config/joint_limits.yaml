@@ -1,0 +1,130 @@
+# Joint limits taken from the real controller config CommonConfig/ccs_m6_40.MvKDCfg
+# (model id 1017). URDF has no acceleration field, so MoveIt / ros2_control read it here.
+# Position and velocity duplicate the URDF; acceleration exists ONLY here.
+joint_limits:
+  Joint1_L:
+    has_position_limits: true
+    min_position: -2.967060   # -170.0 deg
+    max_position: 2.967060   # 170.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 7.853982   # 450.0 deg/s^2
+  Joint1_R:
+    has_position_limits: true
+    min_position: -2.967060   # -170.0 deg
+    max_position: 2.967060   # 170.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 7.853982   # 450.0 deg/s^2
+  Joint2_L:
+    has_position_limits: true
+    min_position: -2.094395   # -120.0 deg
+    max_position: 2.094395   # 120.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 7.853982   # 450.0 deg/s^2
+  Joint2_R:
+    has_position_limits: true
+    min_position: -2.094395   # -120.0 deg
+    max_position: 2.094395   # 120.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 7.853982   # 450.0 deg/s^2
+  Joint3_L:
+    has_position_limits: true
+    min_position: -2.967060   # -170.0 deg
+    max_position: 2.967060   # 170.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 15.707963   # 900.0 deg/s^2
+  Joint3_R:
+    has_position_limits: true
+    min_position: -2.967060   # -170.0 deg
+    max_position: 2.967060   # 170.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 15.707963   # 900.0 deg/s^2
+  Joint4_L:
+    has_position_limits: true
+    min_position: -2.530727   # -145.0 deg
+    max_position: 1.047198   # 60.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 15.707963   # 900.0 deg/s^2
+  Joint4_R:
+    has_position_limits: true
+    min_position: -2.530727   # -145.0 deg
+    max_position: 1.047198   # 60.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 15.707963   # 900.0 deg/s^2
+  Joint5_L:
+    has_position_limits: true
+    min_position: -2.967060   # -170.0 deg
+    max_position: 2.967060   # 170.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 15.707963   # 900.0 deg/s^2
+  Joint5_R:
+    has_position_limits: true
+    min_position: -2.967060   # -170.0 deg
+    max_position: 2.967060   # 170.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 15.707963   # 900.0 deg/s^2
+  Joint6_L:
+    has_position_limits: true
+    min_position: -1.047198   # -60.0 deg
+    max_position: 1.047198   # 60.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 15.707963   # 900.0 deg/s^2
+  Joint6_R:
+    has_position_limits: true
+    min_position: -1.047198   # -60.0 deg
+    max_position: 1.047198   # 60.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 15.707963   # 900.0 deg/s^2
+  Joint7_L:
+    has_position_limits: true
+    min_position: -1.570796   # -90.0 deg
+    max_position: 1.570796   # 90.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 15.707963   # 900.0 deg/s^2
+  Joint7_R:
+    has_position_limits: true
+    min_position: -1.570796   # -90.0 deg
+    max_position: 1.570796   # 90.0 deg
+    has_velocity_limits: true
+    max_velocity: 3.141593   # 180.0 deg/s
+    has_acceleration_limits: true
+    max_acceleration: 15.707963   # 900.0 deg/s^2
+  gripL_finger_joint:
+    has_position_limits: true
+    min_position: 0.0
+    max_position: 0.800000
+    has_velocity_limits: true
+    max_velocity: 3.140000
+    has_acceleration_limits: false
+  gripR_finger_joint:
+    has_position_limits: true
+    min_position: 0.0
+    max_position: 0.800000
+    has_velocity_limits: true
+    max_velocity: 3.140000
+    has_acceleration_limits: false

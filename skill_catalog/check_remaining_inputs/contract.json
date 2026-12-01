@@ -1,0 +1,29 @@
+{
+  "id": "check_remaining_inputs",
+  "description": "After a verified delivery and configured dual-arm return, branch on remaining inputs. Use the ledger for ids/count. For all, check the last release triplet if no known input remains.",
+  "requires": {
+    "grasp_held": false,
+    "task_grounded": true,
+    "observation_pose_ready": true
+  },
+  "provides": [],
+  "outcomes": [
+    "success",
+    "empty",
+    "unknown",
+    "failure"
+  ],
+  "inputs": [
+    "task_spec",
+    "operation_history",
+    "post_place_capture",
+    "robot_feedback"
+  ],
+  "outputs": [
+    "completed_ids"
+  ],
+  "repeatable": true,
+  "captures_observation": false,
+  "invalidates_observation": false,
+  "capability": ""
+}

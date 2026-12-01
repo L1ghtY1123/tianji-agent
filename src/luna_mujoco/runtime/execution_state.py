@@ -1,6 +1,7 @@
 """Shared execution state, bindings and errors; no policy traversal."""
 from copy import deepcopy
 
+from ..core.graph import SKILL_ENTITY_FIELDS, TASK_REFERENCE_FIELDS
 from ..skills import validate_result_bindings
 
 
@@ -39,7 +40,7 @@ def bind_failure_context(result, *, skill, arguments, state):
     arm = arguments.get('arm')
     if arm not in {'A', 'B'}:
         arm = state.get('arm')
-    result = {'skill': skill, 'arguments': deepcopy(arguments),
+    result = {'skill': skill, 'failure_source': 'task', 'arguments': deepcopy(arguments),
               'invocation_id': (state.get('current_step') or {}).get('invocation_id'),
               'target_id': arguments.get('target_id') or state.get('target_id'),
               'destination_id': arguments.get('destination_id') or state.get('destination_id'),
@@ -76,27 +77,41 @@ class ExecutionState:
         self.last_result = None
 
     def update_entity_refs(self, references):
+        first_grounding = not self.entity_refs
         self.entity_refs = deepcopy(references)
-        # Variables may have been bound before ground_task completed inside a scope.
-        for key, value in list(self.bindings.items()):
-            if isinstance(value, str) and value in self.entity_refs:
-                self.bindings[key] = self.bind(value)
+        if first_grounding:
+            for key in self.scope_variables:
+                value = self.bindings.get(key)
+                if isinstance(value, str) and value in self.entity_refs:
+                    self.bindings[key] = self.bind(value)
 
-    def bind(self, value, _resolving=frozenset()):
-        if isinstance(value, str) and (value in self.entity_refs or value.startswith('$')):
-            if value in _resolving:
-                raise ValueError('cyclic_policy_reference:' + value)
-            if value in self.entity_refs:
-                result = self.entity_refs[value]
-                if not isinstance(result, str):
-                    raise ValueError('collection_reference_requires_select_target:' + value)
-            else:
-                if value not in self.bindings or self.bindings[value] is None:
-                    raise ValueError('unbound_policy_reference:' + value)
-                result = deepcopy(self.bindings[value])
-            return self.bind(result, _resolving | {value})
+    scope_variables = ('$target', '$source', '$destination', '$work_area')
+
+    def bind_task(self, task):
+        return {key: self.bind(value) if key in TASK_REFERENCE_FIELDS else deepcopy(value)
+                for key, value in task.items()}
+
+    def bind(self, value, *, entity=True, multiple=False, resolving=frozenset()):
         if isinstance(value, dict):
-            return {key: self.bind(item, _resolving) for key, item in value.items()}
+            return {key: self.bind(item, entity=entity and key in SKILL_ENTITY_FIELDS) for key, item in value.items()}
         if isinstance(value, (tuple, list)):
-            return [self.bind(item, _resolving) for item in value]
+            result = []
+            for item in value:
+                bound = self.bind(item, entity=entity, multiple=True, resolving=resolving)
+                result.extend(bound if entity and isinstance(bound, list) else [bound])
+            return result
+        if not isinstance(value, str):
+            return value
+        if value.startswith('$'):
+            if value in resolving:
+                raise ValueError('cyclic_policy_reference:' + value)
+            if value not in self.bindings or self.bindings[value] is None:
+                raise ValueError('unbound_policy_reference:' + value)
+            # Skill results and scope variables already hold runtime values.
+            return self.bind(self.bindings[value], entity=False, multiple=multiple, resolving=resolving | {value})
+        if entity and value in self.entity_refs:
+            resolved = self.entity_refs[value]
+            if not isinstance(resolved, str) and not multiple:
+                raise ValueError('collection_reference_requires_select_target:' + value)
+            return deepcopy(resolved)
         return value

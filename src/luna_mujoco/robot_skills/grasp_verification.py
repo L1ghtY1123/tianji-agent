@@ -8,18 +8,12 @@ from ..raw_visual_input import CAMERA_ROLES
 WRIST_CAMERAS = {'A': '2', 'B': '1'}
 GRIPPER_ENDPOINT_TOLERANCE_FRACTION = 0.02
 
-HOLDING_POSITION_RULE = (
-    '程序按当前实测关节位置判定：完全张开（fully_open）为未持物；'
-    '动作结束后既未全开又未全闭（partially_closed）为持物，不调用视觉模型；'
-    '完全闭合（fully_closed）不能单凭位置判断，须看 CURRENT 图中两指之间是否有物体材料。'
-    '全闭时薄物或受压变形的材料仍可能被夹住，也可能为空爪。'
-    '仅完全闭合时调用 Decisions。使用同次实测位置，不把开合命令当成实测位置；反馈不可用时保留 unknown。'
-)
+HOLDING_POSITION_RULE = '同次实测开度用于解释指间图像。根据指腹是否夹住物体材料判断持物。'
 
 HOLDING_VISUAL_CRITERIA = {
     'jaw_state': HOLDING_POSITION_RULE,
-    'held': '完全闭合时，CURRENT 图中两指之间可见被夹持的物体材料。',
-    'empty': '完全闭合时，CURRENT 图中两指之间清晰可见且没有物体材料。',
+    'held': '当前两指之间可见被夹持的物体材料。',
+    'empty': '当前指腹之间清晰可见且没有夹住物体。',
     'deformation': '全闭不等于空爪。柔软物体可被压薄、压扁或折叠，不要求保持抓取前厚度或轮廓。',
     'visibility': '结合指腹附近的轮廓和遮挡关系观察夹持处。远处桌面或盒内的物体属于背景。'
                   '深色或黑色物体也属于有效视觉证据。夹持处不可见时保留不确定性。',
@@ -86,15 +80,6 @@ def gripper_feedback_state(capture, arm):
     return result
 
 
-def holding_from_feedback(capture, arm):
-    """Open and partial closure are measured facts; only full closure needs vision."""
-    feedback = gripper_feedback_state(capture, arm)
-    position = feedback['measured'].get('position_state')
-    return {'status': {'fully_open': 'no', 'partially_closed': 'yes'}.get(position, 'unknown'),
-            'requires_visual': position == 'fully_closed', 'source': 'measured_gripper_position',
-            'reason': position or 'gripper_feedback_unavailable', 'feedback': feedback}
-
-
 def gripper_evidence_context(capture, evidence):
     """Bind annotations to the frozen capture used by the visual question."""
     if any(evidence.get(key) != capture.get(key) for key in ('observation_id', 'generation')):
@@ -110,5 +95,5 @@ def grasp_visual_context(capture, holding):
 
 def object_held_question(arm):
     return JudgmentRequest(name='object_held',
-        instructions=f'执行臂 {arm} 已实测完全闭合。CURRENT 图中两指之间仍夹持着物体材料。'
+        instructions=f'根据当前图像与同次实测开度判断：执行臂 {arm} 的两指之间是否夹持着物体材料？'
             '薄物或受压变形材料也算持物；清晰可见且无材料为否，夹持处不可见时保留未知。')

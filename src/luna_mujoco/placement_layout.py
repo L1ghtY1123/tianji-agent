@@ -7,5 +7,5 @@ def identify_placement_regions(observation):
         if reference is None:
             continue
         reference.update(region_id='region:' + obj['id'], support_entity_id=obj['id'],
-                         observation_id=observation.get('observation_id'),
-                         plane={'normal_world': [0., 0., 1.], 'height_m': reference['floor_z_m']})
+                         observation_id=observation.get('observation_id'))
+        reference.setdefault('plane', {'normal_world': [0., 0., 1.], 'height_m': reference['floor_z_m']})

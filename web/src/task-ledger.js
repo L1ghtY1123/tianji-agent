@@ -1,5 +1,5 @@
-const STATUS_NAMES = { active: '活动实例', observed: '已观测', selected: '已选择', consumed: '已消耗', removed: '已移除', completed: '已完成' };
-const PLACEMENT_NAMES = { execution_assumed: '按执行记录确认', direct_success: '直接确认成功', inferred_success: '推测成功', failure: '失败', unknown: '证据不足' };
+const STATUS_NAMES = { active: '已登记，可继续跟踪', lost:'已记录跟踪中断', deferred:'暂缓执行', observed: '已观测', selected: '已选择', consumed: '已消耗', removed: '已移除', completed: '已完成' };
+const PLACEMENT_NAMES = { execution_assumed: '由到位释放及空爪回执确认', direct_success: '直接确认成功', inferred_success: '推测成功', failure: '失败', unknown: '证据不足' };
 
 export function isTaskLedger(progress) {
   return Boolean(progress && Array.isArray(progress.selected_input_ids) && progress.transformations
@@ -34,14 +34,19 @@ export function renderTaskObjects(container, progress, bindings = null) {
   };
   const retired = new Set(progress.retired_entity_ids ?? []);
   const objects = new Map((progress.objects ?? []).map(item => [item.id, item]));
-  const entities = memoryEntities(progress).map(entity => ({ ...entity, ...objects.get(entity.id) }));
-  section('登记实体', entities.map(item => {
+  const entities = memoryEntities(progress);
+  section('已登记的物体', entities.map(entity => {
+    const task = objects.get(entity.id) ?? {};
+    const item = {...task, ...entity};
     let text = `${item.id ? `ID ${item.id} ` : ''}${item.description ?? item.name ?? item.kind ?? '实体'}`
-      + ` · ${STATUS_NAMES[item.status] ?? item.status ?? '状态未记录'} · ID ${item.id}`;
-    if (item.current_region) text += ` · 当前区域 ${item.current_region}`;
+      + ` · 档案 ${STATUS_NAMES[entity.status] ?? entity.status ?? '未记录'}`;
+    if (entity.visibility === 'visible') text += ' · 本次观测已确认此 ID';
+    if (entity.visibility === 'unseen') text += ' · 本次观测未确认此 ID';
+    if (task.status && task.status !== entity.status) text += ` · 任务进度 ${STATUS_NAMES[task.status] ?? task.status}`;
+    if (item.current_region) text += ` · 上次登记的区域 ${item.current_region}`;
     const placement = item.container_entry?.placement_outcome ?? item.visual_release?.assessment?.placement_outcome
       ?? item.destination_visual_evidence?.placement_outcome;
-    if (placement) text += ` · 放置${PLACEMENT_NAMES[placement] ?? placement}`;
+    if (placement) text += ` · 交付依据 ${PLACEMENT_NAMES[placement] ?? placement}`;
     if (retired.has(item.id)) text += ' · 已退役';
     if (item.processing_history?.length) text += ` · 处理记录 ${item.processing_history.join(' → ')}`;
     for (const transfer of item.transfers ?? []) {

@@ -1,6 +1,6 @@
 {
   "invalidates_observation": false,
-  "retry_safe": true,
+  "repeatable": true,
   "captures_observation": true,
   "outcomes": [
     "success",

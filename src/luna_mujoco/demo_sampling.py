@@ -1,4 +1,4 @@
-"""Evidence required to spend another frozen pool after IK or planner exhaustion."""
+"""Candidate counts, input identity and planning results for the current grasp pool."""
 from collections import Counter
 from copy import deepcopy
 
@@ -7,14 +7,11 @@ import numpy as np
 from .algorithms import AlgorithmError, determinate_grasp_failure
 from .geometry import TCP_FRAMES, TOOL_PROFILE
 
-GRASP_CANDIDATE_COUNTS = (100, 100)
-MAX_SAMPLING_ROUNDS = len(GRASP_CANDIDATE_COUNTS)
-
 
 def grasp_candidate_count(sampling_round):
-    if type(sampling_round) is not int or not 1 <= sampling_round <= MAX_SAMPLING_ROUNDS:
+    if type(sampling_round) is not int or sampling_round != 1:
         raise ValueError("invalid_grasp_sampling_round")
-    return GRASP_CANDIDATE_COUNTS[sampling_round - 1]
+    return 100
 
 
 def validate_grasp_budget(grasps, sampling_round):
@@ -32,7 +29,7 @@ def validate_grasp_budget(grasps, sampling_round):
 
 
 def empty_pool_filter(grasps):
-    """Only a complete numeric rejection may consume another frozen pool."""
+    """Report the numeric filtering evidence for an empty candidate pool."""
     filtered = grasps.get('placement_reach_filter', {})
     rows = filtered.get('candidate_evidence', [])
     if (filtered.get('applied') is not True
@@ -52,7 +49,7 @@ def grasp_input_identity(grasps):
                   'tcp_frame', 'asset_id', 'source_sha256', 'library_sha256', 'T_world_source')
     if any(grasps.get(key) is None for key in fields):
         raise AlgorithmError("grasp_sampling_input_evidence_missing")
-    # Budget is validated separately so only the scheduled count can vary.
+    # Check the requested count against the active generator or CAD library.
     validate_grasp_budget(grasps, grasps.get("sampling_round"))
     return deepcopy({key: grasps[key] for key in fields})
 

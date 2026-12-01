@@ -1,6 +1,6 @@
 {
   "id": "verify_task_completion",
-  "description": "Verify selected input lineages, delivery/processing receipts, requested count/order and actual final joint posture programmatically. Do not re-ask standard milestones globally and per object. For all scope, require current source absence and reuse the same capture/action-bound source answer when available. Only TaskSpec visual_completion_conditions add genuinely extra current visual questions using original frames. Missing receipts or unfinished input cannot pass; runtime does not reinterpret task language.",
+  "description": "Verify selected input lineages, delivery/processing receipts, requested count/order and actual final joint posture programmatically. Do not re-ask standard milestones globally and per object. For all scope, require current source absence and reuse the same capture/action-bound source answer when available. Only TaskSpec visual_completion_conditions add genuinely extra current visual questions using original frames. Missing receipts or unfinished input cannot pass; runtime does not reinterpret task language. 命名位置 A 由程序核对承托或包含关系，Decisions 判断已标注目标是否占到 A 区，包括压线或跨线。 任意盒内凭绑定释放位置和实测开爪完成；其余放置须用释放后的视觉证据核验。 落点证据可在回位后复用。复用同次释放帧，明确越界判失败。",
   "requires": {
     "grasp_held": false,
     "task_grounded": true
@@ -24,7 +24,7 @@
     "task_completion_unchanged_evidence"
   ],
   "invalidates_observation": false,
-  "capability": "Verify selected input lineages, delivery/processing receipts, requested count/order and actual final joint posture programmatically",
-  "retry_safe": true,
+  "capability": "Verify selected input lineages, delivery/processing receipts, requested count/order and actual final joint posture programmatically 命名位置要求对应释放回执之后的同一目标和支撑证据。Decisions 结合标注 RGB 和三维测量选 inside 或 outside；缺少必要落点证据时保留待确认。",
+  "repeatable": true,
   "captures_observation": true
 }

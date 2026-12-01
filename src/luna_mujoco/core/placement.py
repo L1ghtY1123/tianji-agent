@@ -24,7 +24,7 @@ class PlacementIntent(BaseModel):
     relative: Literal['none', 'left_of', 'right_of', 'in_front_of', 'behind', 'between'] = 'none'
     zone: Literal['whole', 'left_half', 'right_half', 'front_half', 'back_half', 'center'] = 'whole'
     reference_ids: tuple[str, ...] = ()
-    frame: Literal['robot_base', 'camera_1', 'camera_2', 'camera_3'] | None = None
+    frame: Literal['camera_3'] | None = None
     preference: Literal['clearance', 'reach'] = 'clearance'
 
     @model_validator(mode='after')
@@ -35,6 +35,6 @@ class PlacementIntent(BaseModel):
         if len(self.reference_ids) != count or len(set(self.reference_ids)) != count:
             raise ValueError('placement_reference_count_mismatch')
         directional = self.relative not in {'none', 'between'} or self.zone not in {'whole', 'center'}
-        if directional and self.frame is None:
-            raise ValueError('placement_direction_requires_frame')
+        if directional and self.frame != 'camera_3':
+            raise ValueError('placement_direction_requires_head_camera')
         return self

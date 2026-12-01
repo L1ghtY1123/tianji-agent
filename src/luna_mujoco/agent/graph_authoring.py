@@ -12,7 +12,7 @@ class RouteGroup(StrictModel):
         description='Exact local source node IDs sharing the same declared routing and traversal limit.')
     outcomes: tuple[str, ...] = Field(min_length=1, max_length=64,
         description='Each listed SOURCE outcome routes to target for EVERY listed source. '
-                    'Group failure and unknown only when both use the same continuation. '
+                    'Group failure and unknown only when both use the same terminal error node. '
                     'Each source/outcome pair must be declared exactly once.')
     target: Identifier
     max_traversals: int = Field(ge=1, strict=True,
@@ -80,21 +80,21 @@ def expand_scope_routes(scope, *, catalog=None):
     return result
 
 
-def expand_subgraph_routes(scopes, *, catalog=None):
+def expand_subgraph_routes(scopes, *, catalog=None, single_transfer=False):
     """Collapse identical repeated definitions while preserving conflicting bodies."""
     if not isinstance(scopes, list):
         raise ValueError('graph_route_invalid:subgraphs_requires_array')  # noqa: TRY004 - authoring validation
     from .subgraph_library import expand_templates
 
     definitions = {}
-    for scope in expand_templates(scopes, catalog=catalog):
+    for scope in expand_templates(scopes, catalog=catalog, single_transfer=single_transfer):
         expanded = expand_scope_routes(scope, catalog=catalog)
         signature = json.dumps(expanded, sort_keys=True, separators=(',', ':'), allow_nan=False)
         definitions.setdefault(signature, expanded)
     return list(definitions.values())
 
 
-def expand_graph_routes(graph, *, catalog=None):
+def expand_graph_routes(graph, *, catalog=None, single_transfer=False):
     result = expand_scope_routes(graph, catalog=catalog)
-    result['subgraphs'] = expand_subgraph_routes(graph.get('subgraphs', []), catalog=catalog)
+    result['subgraphs'] = expand_subgraph_routes(graph.get('subgraphs', []), catalog=catalog, single_transfer=single_transfer)
     return result

@@ -1,6 +1,6 @@
 """Cover every authored camera triangle while preserving other robot spheres.
 
-Input centers/radii come from a reviewed public cuRobo fit. Each camera triangle
+Input centers/radii come from a reviewed public cuRoboV2-Fast fit. Each camera triangle
 is subdivided to at most 10 mm edges before assignment to one sphere; its radius
 covers all three vertices with 0.5 mm reserve. Convexity covers the complete
 surface, without enlarging spheres just to enclose a long triangulation edge.

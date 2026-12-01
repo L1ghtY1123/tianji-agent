@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .core.recovery_coverage import observation_recovery_outcomes
 from .evidence_versions import evidence_digest, implementation_manifest
 
 AUTHORING_CONSTRAINTS = {
@@ -22,21 +21,9 @@ AUTHORING_CONSTRAINTS = {
     'graph_scope_missing_return': 'Every subgraph reaches an explicit end. A final skill does not implicitly return.',
     'unbound_policy_reference': (
         'A result binding must exist on every incoming call path. $product requires a successful product producer. '
-        'Selecting a new input clears previous derived bindings. Separate input and product recoveries when their bindings differ.'),
-    'planning_precondition_not_satisfied': (
-        'Trace requires, success effects and failure effects through every caller and recovery continuation. '
-        'Restore the earliest invalidated prerequisite and all downstream dependencies. A router establishes no facts. '
-        'Shared recovery must accept every incoming failure state, including failures before movement.'),
-    'graph_observation_recovery_missing': (
-        'For every normal-path outcome listed in required_observation_recovery, trace the failure edge and caller returns '
-        'to declared move_to_observe and observe_scene. A single recovery route needs no Decisions selector. Establish their skill prerequisites '
-        'and then restore the failed continuation. Recovery-only retries may stop on a second failure.'),
-    'graph_recovery_reuses_exhausted_success_edge': (
-        'A recovery returning before its failed checkpoint reuses the successful prefix. Budget those success edges '
-        'for the retry only when those operations are repeatable. Share recovery bodies through distinct call nodes '
-        'returning directly to their own continuations. A common resume router exposing earlier and later physical '
-        'phases admits cross-phase replay paths. Separate those calls instead of increasing budgets on completed '
-        'physical effects. Keep recovery-entry edges bounded to one attempt per scope invocation.'),
+        'Selecting a new input clears previous derived bindings.'),
+    'planning_precondition_not_satisfied': 'Trace prerequisites and effects on each normal task path.',
+    'failure_must_terminate': 'Route failure and unknown directly to terminal failure or unknown nodes.',
     'completion_fact_not_established': 'Every root success path must establish task verification and the required final posture.',
     'batch_requires_shared_subgraphs': 'Use shared input/product scopes for all/count tasks and bind each input through select_target.',
     'batch_requires_select_target': 'Select current inputs in a sensing loop. Initial target_refs do not close membership.',
@@ -117,8 +104,6 @@ class CompilationMemory:
             code, _, remainder = message.partition(':')
             code = code.removeprefix('Value error, ')
             node_id = remainder.split(':', 1)[0]
-            if code == 'graph_observation_recovery_missing' and ':' in remainder:
-                node_id = remainder.split(':')[1]
             node = nodes.get(node_id, {})
             example = {'code': code, 'error': message}
             if node.get('type') == 'skill':
@@ -164,20 +149,17 @@ class CompilationMemory:
         for request_hash, observation_id, source_run, encoded in rows:
             for example in json.loads(encoded):
                 code = example['code'].removeprefix('Value error, ')
-                if (code == 'graph_observation_recovery_missing' and example.get('skill') in catalog
-                        and not observation_recovery_outcomes(catalog[example['skill']])):
-                    continue
                 lesson = lessons.setdefault(code, {
                     'error_code': code, 'occurrences': 0,
                     'constraint': AUTHORING_CONSTRAINTS.get(code, 'Satisfy the current graph schema and registered contracts.'),
                     'examples': []})
                 lesson['occurrences'] += 1
                 distinct_requirement = code in {'planning_precondition_not_satisfied',
-                    'unbound_policy_reference', 'graph_observation_recovery_missing'}
+                    'unbound_policy_reference'}
                 counterexample = example.get('counterexample', {})
                 signature = json.dumps({'skill': example.get('skill'),
                     'legacy_condition': (example['error'].split(':', 2)[-1]
-                        if not counterexample and code != 'graph_observation_recovery_missing' else None),
+                        if not counterexample else None),
                     **{key: counterexample.get(key) for key in ('required', 'actual', 'required_bindings')}},
                     sort_keys=True)
                 seen = example_signatures.setdefault(code, set())
@@ -207,9 +189,8 @@ class CompilationMemory:
                 'implementation_sha256': implementation_manifest()['implementation_sha256'],
                 'excluded_other_version_requests': total - matching,
                 'execution_failures': {'matching_runs': len(executions),
-                    'use': 'Historical terminal skill failures. Inspect relevant prerequisites and authored '
-                           'recovery routes. Historical IDs and measurements are not current scene facts. '
-                           'A failure does not prove that any alternative recovery succeeds.',
+                    'use': 'Historical terminal task failures and their prerequisites. Use current observations '
+                           'for instance IDs and measurements.',
                     'lessons': sorted(execution_lessons.values(),
                                       key=lambda row: (-row['occurrences'], row['skill'], row['error_code']))},
                 'use': ('Apply these constraints while composing every scope. Examples are rejected historical '

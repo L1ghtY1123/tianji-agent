@@ -40,59 +40,6 @@ class TopologyValidationError(ValueError):
         super().__init__(' | '.join(self.issues))
 
 
-def recovery_reentry_issues(scope, nodes):
-    """A repaired checkpoint must be reachable without reusing an exhausted prefix."""
-    incoming, outgoing = {key: [] for key in nodes}, {key: [] for key in nodes}
-    for edge in scope['edges']:
-        if edge['source'] not in nodes or edge['target'] not in nodes:
-            return []  # The ordinary topology check reports invalid endpoints.
-        outgoing[edge['source']].append(edge)
-        if edge['on'] == 'success' and nodes[edge['source']]['type'] in {'skill', 'subgraph'}:
-            incoming[edge['target']].append(edge)
-    normal, pending = set(), [scope['entry']]
-    while pending:
-        identifier = pending.pop()
-        if identifier in normal or identifier not in nodes:
-            continue
-        normal.add(identifier)
-        pending.extend(edge['target'] for edge in outgoing[identifier]
-                       if edge['on'] not in {'failure', 'unknown'})
-    issues = {}
-    for checkpoint, node in nodes.items():
-        if node['type'] not in {'skill', 'subgraph'} or checkpoint not in normal:
-            continue
-        rejected = [edge for edge in outgoing[checkpoint] if edge['on'] in {'failure', 'unknown'}]
-        if not rejected:
-            continue
-        prefixes, visited, pending = {}, {checkpoint}, [checkpoint]
-        while pending:
-            for edge in incoming[pending.pop()]:
-                if edge['source'] not in normal:
-                    continue
-                if edge['max_traversals'] == 1:
-                    prefixes[edge['source']] = edge
-                if edge['source'] not in visited:
-                    visited.add(edge['source'])
-                    pending.append(edge['source'])
-        reached, pending = {checkpoint}, [edge['target'] for edge in rejected]
-        while pending:
-            identifier = pending.pop()
-            if identifier in reached:
-                continue
-            reached.add(identifier)
-            if identifier in prefixes:
-                edge = prefixes[identifier]
-                issues.setdefault(edge['id'], 'graph_recovery_reuses_exhausted_success_edge:'
-                    + scope['id'] + ':' + edge['id'] + ':source=' + identifier
-                    + ':failed_checkpoint=' + checkpoint + ':required_minimum=2')
-            source = nodes[identifier]
-            if source['type'] == 'end':
-                continue
-            pending.extend(edge['target'] for edge in outgoing[identifier]
-                if edge['on'] == 'success' or source['type'] == 'router' and edge['on'] != 'unknown')
-    return list(issues.values())
-
-
 def validate_topology(graph):
     scopes = [graph, *graph['subgraphs']]
     scope_ids = [scope['id'] for scope in scopes]
@@ -139,6 +86,10 @@ def validate_topology(graph):
             allowed = {'router': set(source.get('choices') or ('yes', 'no', 'unknown')),
                        'skill': {'success', 'failure', 'unknown', 'empty'},
                        'end': {'unknown'} if source.get('status') == 'success' else set()}.get(source['type'], {'success', 'failure', 'unknown'})
+            if edge['on'] in {'failure', 'unknown'}:
+                target = nodes[edge['target']]
+                if target['type'] != 'end' or target['status'] not in {'failure', 'unknown'}:
+                    issues.append('failure_must_terminate:' + scope['id'] + ':' + edge['id'])
             if edge['on'] not in allowed:
                 issues.append('graph_edge_invalid_outcome:' + scope['id'] + ':' + edge['id']
                               + ':source=' + edge['source'] + ':source_type=' + source['type']
@@ -153,7 +104,6 @@ def validate_topology(graph):
                 pending.extend(adjacency[node_id])
         if reachable != nodes.keys():
             issues.append('graph_unreachable_nodes:' + ','.join(sorted(nodes.keys() - reachable)))
-        issues.extend(recovery_reentry_issues(scope, nodes))
         for node in nodes.values():
             if node['type'] == 'subgraph':
                 if node['subgraph_id'] not in scope_ids[1:]:

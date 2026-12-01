@@ -13,11 +13,11 @@ SURFACE_SUPPORT_DISTANCE_M = .015
 
 
 def placement_frames(capture):
-    """Freeze measured horizontal directions; Decisions still selects the language frame."""
+    """Project the head camera's left and near directions onto the placement surface."""
     source = {'source_observation_id': capture.get('observation_id'), 'generation': capture.get('generation')}
-    frames = {'robot_base': {**source, 'axes_world_xy': {'left': [0., 1.], 'front': [1., 0.]}}}
+    frames = {}
     for camera, view in capture.get('views', {}).items():
-        if 'T_world_camera' not in view:
+        if camera != '3' or 'T_world_camera' not in view:
             continue
         transform = rigid_matrix(view['T_world_camera'])
         axes = {}
@@ -67,7 +67,7 @@ def measured_object_region(observation, identifier):
     return {'id': region_id, 'kind': 'marker', 'parent_entity_id': identifier,
         'source': 'measured_object_surface', 'visual_membership': 'excluded',
         'roles': ['target_region'], 'position': position, 'color': 'unmarked',
-        'placement_reference': {'source': 'measured_object_surface',
+        'placement_reference': {'source': 'measured_object_surface', 'fixed_xy': True,
             'support_entity_id': identifier, 'observation_id': observation['observation_id'],
             'generation': observation['generation'], 'floor_z_m': height, 'position_world_m': position,
             'region_polygon_world_xy_m': polygon,
@@ -79,12 +79,10 @@ def measured_object_region(observation, identifier):
 def _direction(observation, frame, direction, frame_axes=None):
     if frame_axes is not None:
         vector = np.asarray(frame_axes[direction], float)
-    elif frame == 'robot_base':
-        vector = np.array([0., 1.]) if direction == 'left' else np.array([1., 0.])
     else:
         camera = frame.removeprefix('camera_') if frame else None
         view = observation.get('views', {}).get(camera, {})
-        if 'T_world_camera' not in view:
+        if camera != '3' or 'T_world_camera' not in view:
             raise ValueError('placement_frame_calibration_missing')
         rotation = rigid_matrix(view['T_world_camera'])[:3, :3]
         vector = -rotation[:2, 0 if direction == 'left' else 2]
@@ -113,7 +111,7 @@ def perceive_placement_zone(observation, destination_id, intent, *, frame_axes=N
             or not np.isfinite(polygon).all() or not np.isfinite(floor)):
         raise ValueError('placement_support_geometry_missing:' + destination_id)
     # Never downgrade a location requirement to a preference with off-center fallbacks.
-    if intent['zone'] == 'center' and (not reference.get('precise_xy') or not np.allclose(
+    if intent['zone'] == 'center' and not reference.get('fixed_xy') and (not reference.get('precise_xy') or not np.allclose(
             reference['position_world_m'][:2], polygon.mean(0), atol=1e-9, rtol=0)):
         raise ValueError('placement_center_extent_required')
     if frame_axes is None:

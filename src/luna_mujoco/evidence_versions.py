@@ -25,7 +25,7 @@ def implementation_manifest():
         'resources/robot/marvin_gui_dual.yml'))
     files = {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
              for path in sorted(paths) if path.is_file()}
-    for name in ('tianji_curobo', 'tianji_graspgen', 'sam3_service', 'tianji_foundationpose'):
+    for name in ('luna_mujoco.integrations.curobov2fast', 'graspgen_service', 'tianji_sam3', 'foundationpose_service'):
         spec = find_spec(name)
         if spec is None or not spec.submodule_search_locations:
             files['algorithm-services/' + name] = 'unavailable'

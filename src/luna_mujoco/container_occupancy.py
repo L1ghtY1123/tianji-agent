@@ -25,7 +25,81 @@ def published_container_occupancy(entity, container, scene, invalidated_ids=()):
     return {'id': identifier, 'entity_id': identifier, 'container_id': container_id,
         'entry_receipt_id': entry['receipt_id'], 'scene_token': scene.get('scene_token'),
         'generation': scene['generation'], 'observation_id': entry['observation_id'],
-        'layer_name': 'workspace_environment',
+        'layer_name': None if 'declared_geometry_ids' in scene else 'workspace_environment',
         'minimum_world_m': region.get('minimum_world_m'), 'maximum_world_m': region.get('maximum_world_m'),
         'region_source': 'container_bounds_for_identity_scope_only',
-        'geometry_source': 'workspace_tsdf_esdf', 'object_pose_measured': False}
+        'geometry_source': 'delivery_receipt' if 'declared_geometry_ids' in scene else 'workspace_tsdf_esdf', 'object_pose_measured': False}
+
+
+def current_container_receipts(entities, generation):
+    """Only the latest physical release of this ID can protect unseen contents."""
+    from .demo_transfer_verification import valid_container_entry
+    receipts = {}
+    for entity in entities:
+        identifier = entity['id']
+        entry = entity.get('container_entry') or {}
+        transfers = entity.get('transfers') or []
+        motion = entity.get('last_motion_receipt') or {}
+        if (entry.get('source') == 'bound_container_release' and (generation is None or entry.get('generation') == generation)
+                and entity.get('status', 'active') == 'active' and transfers
+                and transfers[-1].get('receipt_id') == entry.get('receipt_id')
+                and transfers[-1].get('release_motion_time_s') == motion.get('feedback_time_s')
+                and motion.get('kind') in {'release_opened', 'release_commanded'}
+                and motion.get('entity_id') == identifier and motion.get('generation') == entry.get('generation')
+                and valid_container_entry(entry, identifier, entry.get('destination_id'), transfers[-1].get('release_feedback_id'))):
+            receipts[identifier] = entry['receipt_id']
+    return receipts
+
+
+def completed_box_entries(entities):
+    """A recorded entry ends identity tracking for the lifetime of the physical ID."""
+    from .demo_transfer_verification import valid_container_entry
+
+    entries = {}
+    for identifier, entity in entities.items():
+        receipt = entity.get('container_entry') or {}
+        if not valid_container_entry(receipt, identifier, receipt.get('destination_id'), receipt.get('release_feedback_id')):
+            receipt = entity.get('box_release_feedback') or {}
+            if (receipt.get('source') != 'measured_open_at_container_goal'
+                    or receipt.get('target_id') != identifier or not receipt.get('destination_id')):
+                continue
+        entries[identifier] = receipt
+    return entries
+
+
+def record_box_opening(runner, context, events):
+    from .demo_placement import release_endpoint_evidence
+    from .memory_contracts import ObjectMotionReceipt, ObjectOperation
+    from .robot_skills.grasp_verification import gripper_feedback_state
+
+    plan = context['place_plan']
+    reference = plan['goal']['release_reference']
+    if reference['release_mode'] != 'container_release':
+        return
+    arm, target, destination = runner.state['arm'], runner.state['target_id'], runner.state['destination_id']
+    for event in events:
+        if event.get('closed') is not False or event.get('phase') != 'place':
+            continue
+        completion, feedback = event['receipt'], event['feedback']
+        if (feedback['generation'] != runner.state['generation'] or not feedback.get('session_id')
+                or completion.get('physical_completion_confirmed') is not True
+                or plan['target_id'] != target or plan['destination_id'] != destination or plan['arm'] != arm):
+            continue
+        key = f"{runner.run_id}:{runner.state['current_step']['invocation_id']}:box_open"
+        opening = gripper_feedback_state({**feedback, 'observation_id': key}, arm)['measured']
+        endpoint = release_endpoint_evidence(plan['goal'], context['holding'], feedback['arms'][arm]['tcp'])
+        if opening.get('position_state') != 'fully_open' or not endpoint['at_release_goal']:
+            continue
+        zone = plan['placement_zone']
+        proof = {'source': 'measured_open_at_container_goal', 'target_id': target, 'destination_id': destination,
+            'generation': feedback['generation'], 'arm': arm, 'release_feedback_time': feedback['time'],
+            'session_id': feedback['session_id'], 'scene_token': plan['scene_token'], 'opening': opening,
+            'placement_region': {'polygon_world_xy_m': zone['polygon_world_xy_m'], 'floor_z_m': zone['floor_z_m']},
+            'container_geometry': deepcopy(reference['rim_provenance']), 'release_endpoint': endpoint,
+            'post_release_metric_pose_measured': False}
+        motion = ObjectMotionReceipt(entity_id=target, kind='release_opened', arm=arm, generation=feedback['generation'],
+                                     feedback_time_s=feedback['time'], evidence={'release_feedback_time': feedback['time']})
+        runner.record_object_operation(context, ObjectOperation(entity_id=target, event_key=key, kind='box_open_at_goal',
+            current_region=destination, confirmed_observation_id=None, observed_support=None, transport_status='confirmed',
+            box_release_feedback=proof, last_motion_receipt=motion, evidence=proof))
+        return

@@ -6,22 +6,28 @@ from ..demo_transfer_verification import released_target_map_is_current
 
 def release_allows_observation_motion(context, *, collision):
     transfer = context.get('pending_transfer')
-    if transfer is None or transfer.get('verified') is True:
+    if transfer is None:
         return True
-    execution = context.get('release_execution_evidence', {})
-    attempt = context.get('release_verification_attempt', {})
-    physical = attempt.get('physical_release', {})
-    visual = context.get('post_place_result', {}).get('visual_evidence', {})
-    target = transfer.get('target_id')
-    scene = collision.scene
-    # A completed open/retreat action is execution evidence, not object identity
-    # or location. Recovery still needs a current post-release obstacle map.
-    return bool(target and target == execution.get('target_id') == attempt.get('target_id') == visual.get('target_id')
-        and transfer.get('destination_id') == execution.get('destination_id') == visual.get('destination_id')
-        and all(physical.get(key) is True for key in ('success', 'release_commanded', 'released', 'execution_completed'))
-        and physical.get('feedback_id') and visual.get('release_feedback_id') == physical['feedback_id']
-        and scene.get('exclusion_state') == 'observation'
-        and released_target_map_is_current(context, target, collision=collision))
+    if transfer.get('verified') is not True:
+        return False
+    receipt = context.get('container_entry_receipt') or {}
+    if receipt.get('source') == 'bound_container_release':
+        target = transfer.get('target_id')
+        scene = collision.scene
+        record = scene.get('object_layers', {}).get('entities', {}).get(target, {})
+        protection = scene.get('collision_layer_bounds', {}).get('layers', {}).get('semantic_instance::' + str(target), {})
+        contained = (not collision.refresh_required and scene.get('coverage', {}).get('objects_complete') is True
+            and scene.get('observation_id') == collision.observation.get('observation_id') == receipt['observation_id']
+            and scene.get('generation') == receipt['generation'] and record.get('status') == 'contained'
+            and protection.get('enabled') is True and protection.get('geometry_source') == 'container_occupancy'
+            and protection.get('object_pose_measured') is False and protection.get('container_id') == receipt['destination_id']
+            and protection.get('entry_receipt_id') == record.get('entry_receipt_id') == receipt['receipt_id']
+            and protection.get('release_binding_id') == receipt['binding_id'])
+        return bool(target and receipt.get('target_id') == target
+            and receipt.get('destination_id') == transfer.get('destination_id')
+            and collision.scene.get('exclusion_state') == 'observation'
+            and (contained or released_target_map_is_current(context, target, collision=collision)))
+    return True
 
 
 def observation_motion_scene_ready(context, *, collision):
@@ -53,9 +59,10 @@ def prepare_empty_hand_motion_scene(context, *, collision):
 
 
 def initial_joint_reference(snapshot):
-    joints = {arm: np.asarray(snapshot['arms'][arm]['joints_rad'], dtype=float) for arm in ('A', 'B')}
-    if any(value.shape != (7,) or not np.isfinite(value).all() for value in joints.values()):
-        raise ValueError('initial_pose_requires_finite_dual_arm_feedback')
+    from ..collision_objects import measured_arm_joints
+
+    joints = {arm: measured_arm_joints(snapshot.get('arms', {}).get(arm, {}).get('joints_rad'),
+                                       arm=arm, sample='task_start') for arm in ('A', 'B')}
     return {'generation': snapshot['generation'], 'feedback_time': snapshot.get('time'),
             'joints_rad': {arm: value.tolist() for arm, value in joints.items()},
             'source': 'task_start_joint_feedback'}

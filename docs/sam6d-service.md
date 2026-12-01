@@ -1,3 +1,5 @@
+> 历史记录：2026-11-17 已改为按算法组织；当前服务、适配和路径以项目根 README.md 为准。
+
 # Luna SAM6D client
 
 The unified implementation is maintained at `C:/project/tianji-algorithms/services/tianji_sam6d` and `/home/guangyu/projects/tianji-algorithms/services/tianji_sam6d`.

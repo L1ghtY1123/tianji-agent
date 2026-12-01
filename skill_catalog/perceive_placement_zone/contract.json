@@ -13,8 +13,7 @@
   "requires": {
     "target_selected": true,
     "destination_selected": true,
-    "observed": true,
-    "recovery_needed": false
+    "observed": true
   },
   "provides": [
     "placement_zone_ready"
@@ -37,10 +36,10 @@
     "placement_horizontal_surface_unobserved",
     "fresh_observation_required_before_judgment",
     "placement_region_semantics_unknown",
-    "cad_support_not_horizontal",
+    "container_opening_not_upward",
     "placement_destination_mismatch"
   ],
   "invalidates_observation": false,
-  "retry_safe": true,
+  "repeatable": true,
   "captures_observation": false
 }

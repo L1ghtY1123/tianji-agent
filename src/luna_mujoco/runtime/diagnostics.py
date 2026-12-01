@@ -3,6 +3,7 @@ import math
 from collections import Counter
 from copy import deepcopy
 
+from ..robot_errors import failure_source
 from .execution_state import PolicyStopped, UnhandledSkillResult
 
 
@@ -19,6 +20,8 @@ def exception_details(error):
         details = {'detail': str(details)[:1000]}
     if not details:
         details['message'] = str(error)[:1000]
+    if notes := getattr(error, '__notes__', None):
+        details['notes'] = [str(note)[:1000] for note in notes]
     return details
 
 
@@ -39,7 +42,7 @@ def skill_error_result(error, state, arguments):
     return {'success': False, 'status': 'unknown' if unknown else 'failure',
         'arm': state.get('arm'), 'generation': state.get('generation'),
         'target_id': details.get('target_id') or arguments.get('target_id') or state.get('target_id'),
-        'reason': code, 'error_code': getattr(error, 'code', None) or code.partition(':')[0],
+        'failure_source': failure_source(error), 'reason': code, 'error_code': getattr(error, 'code', None) or code.partition(':')[0],
         'message': str(error)[:1000], 'details': details,
         'partial_execution': deepcopy(state.get('current_step'))}
 
@@ -84,8 +87,10 @@ def _bounded(value, depth=0):
 
 
 def _component(code, details):
-    if code == 'CUROBO_CUDA_OUT_OF_MEMORY':
-        return 'curobo_resource'
+    if details.get('failure_source') == 'tianji_base':
+        return details.get('component', 'tianji_base')
+    if code == 'CUROBOV2FAST_CUDA_OUT_OF_MEMORY':
+        return 'curobov2fast_resource'
     if code == 'unpacked_object_outside_execution_workspace':
         return 'motion_planning'
     if code == 'unpack_depth_unconfirmed_after_observation':
@@ -209,9 +214,18 @@ def build_failure_report(code, details, state):
                for check in planning_checks):
             known.append('存在扫掠体积缺少有效观测覆盖证据的记录；这不等于已证实发生碰撞。')
             unknown.append('单凭覆盖拒绝不能确定是实际遮挡、视野缺口还是数值边界；需核对坐标、包络与捕获几何。')
-        next_step = '按候选、阶段和拒绝码核查轨迹；覆盖不足时核对首个缺口及数值边界，再选择显式补观测或修正几何检查。'
-    elif component == 'curobo_resource':
-        summary = 'cuRobo GPU 显存不足，本次计算未完成；不能据此判断任务不可达或碰撞无解。'
+        next_step = '按候选、阶段和拒绝码核查轨迹。覆盖不足时核对首个缺口及数值边界。'
+    elif component == 'robot_execution' and details.get('stage') == 'gripper_completion':
+        feedback = [row['actual'] for row in checks if row.get('name') == 'gripper_completion_feedback']
+        labels = [f"{row['arm']} 臂夹爪反馈为{row.get('state_name') or '未知状态'}（{row.get('state_code')}）"
+                  for row in feedback]
+        summary = '等待夹爪完成超时。' + '，'.join(labels)
+        next_step = '核对该段闭合或张开命令、编码器和实物状态。'
+    elif details.get('failure_source') == 'tianji_base':
+        summary = 'tianji_base 通信、设备反馈或命令执行失败。'
+        next_step = '核对 Base 返回的原始错误和设备反馈。'
+    elif component == 'curobov2fast_resource':
+        summary = 'cuRoboV2-Fast GPU 显存不足，本次计算未完成；不能据此判断任务不可达或碰撞无解。'
         if details.get('allocator_message'):
             checks.append({'name': 'cuda_memory_allocator', 'status': 'failed',
                            'actual': details['allocator_message']})
@@ -223,7 +237,7 @@ def build_failure_report(code, details, state):
             if entities:
                 known.append(label + '：' + '、'.join(str(entity) for entity in entities))
         unknown.append('几何缺失本身不能确定是遮挡、分割零候选还是身份未确认；需核对当前采集证据。')
-        next_step = '核对相应实体的三相机 SAM3 候选、Decisions 身份判断和深度证据；由任务图决定补观测或其他恢复动作。'
+        next_step = '核对相应实体的三相机 SAM3 候选、Decisions 身份判断和深度证据。'
     elif component == 'decisions':
         summary = 'Decisions 请求、返回解析或判断验收未通过；具体环节见错误码和检查项。'
         if not unknown:
@@ -249,7 +263,7 @@ def build_failure_report(code, details, state):
         not (row.get('candidate_id') is not None and row.get('candidate_id') == details.get('candidate_id')),
         row.get('required') is False,
         row.get('status') not in {'unknown', 'no', 'fail', 'failed', 'error', 'no_candidates'}))
-    report = {'component': component, 'code': code, 'summary': summary,
+    report = {'failure_source': details.get('failure_source', 'task'), 'component': component, 'code': code, 'summary': summary,
               'skill': (state.get('current_step') or state.get('failed_step') or {}).get('skill'),
               'stage': details.get('stage') or (state.get('current_step') or state.get('failed_step') or {}).get('skill'),
               'target_id': state.get('target_id'), 'arm': state.get('arm') or details.get('arm'),
@@ -266,6 +280,7 @@ def build_failure_report(code, details, state):
 def failure_record(error, state):
     code = getattr(error, 'code', None) or str(error)
     details = exception_details(error)
+    source = failure_source(error)
     record = {}
     if isinstance(error, (PolicyStopped, UnhandledSkillResult)):
         record['policy_failure'] = {'code': code, 'details': deepcopy(details)}
@@ -273,11 +288,13 @@ def failure_record(error, state):
         if result.get('status') in {'failure', 'failed', 'unknown', 'rejected'} or result.get('success') is False:
             code = result.get('error_code') or result.get('reason') or code
             details = result_details(result)
+            source = result.get('failure_source', source)
             if result.get('skill'):
                 state = {**state, 'current_step': {'skill': result['skill']}}
             if result.get('evaluations'):
                 details['diagnostic_checks'] = [{'name': 'arm_reachability', 'actual': result['evaluations']}]
-    record.update(error_code=code, error_details=details,
+    details['failure_source'] = source
+    record.update(failure_source=source, error_code=code, error_details=details,
                   failure_report=build_failure_report(code, details, state))
     return record
 

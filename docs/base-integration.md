@@ -34,13 +34,13 @@ Base 保留彩色机器人。Simulation RGB 和 Agent 机器人显示为灰白�
 下面的机器人地址是当前 Marvin 配置的出厂地址，应与现场控制器地址一致。Base 默认端口为工作站回环 8000。相机由 Base 按实际设备选择 Orbbec / D405 或芯明 provider。
 
 ```bash
-cd ~/projects/tianji_base
-bash scripts/real_web_dev.sh start --dev --robot-ip 192.168.1.190
+cd /home/guangyu/projects/tianji_base
+bash scripts/real_web_dev.sh start --instance guangyu --image jodell-console:0.2.0-guangyu --dev --robot-ip 192.168.1.190
 
-cd ~/projects/tianji-algorithms
+cd /home/guangyu/projects/tianji-algorithms
 bash start.sh
 
-cd ~/projects/tianji-agent
+cd /home/guangyu/projects/tianji-agent
 bash start.sh real
 ```
 
@@ -50,66 +50,70 @@ bash start.sh real
 curl -fsS http://127.0.0.1:8000/api/extensions/jodell.robot-bridge/v1/state
 ```
 
-使用完毕，在 Agent 目录执行 `bash stop.sh`，在 Base 目录执行 `bash scripts/real_web_dev.sh stop`。共享算法可继续供其他客户端使用。
+使用完毕，在 Agent 目录执行 `bash stop.sh`，在 Base 目录执行 `bash scripts/real_web_dev.sh stop --instance guangyu`。共享算法可继续供其他客户端使用。
 
 ### 仿真（Ubuntu / ThinLinc）
 
 ```bash
-cd ~/projects/tianji-simulation
+cd /home/guangyu/projects/tianji-simulation
 bash start.sh
-cd ~/projects/tianji_base
+cd /home/guangyu/projects/tianji_base
 bash start.sh
-cd ~/projects/tianji-algorithms
+cd /home/guangyu/projects/tianji-algorithms
 bash start.sh
-cd ~/projects/tianji-agent
+cd /home/guangyu/projects/tianji-agent
 bash start.sh simulation
 ```
 
-该仿真 Base 位于隔离网络 `172.29.79.2:8000`，Simulation 为 `172.29.79.3`。显式 `real` 选择宿主机 `127.0.0.1:8000`；无参数的 `bash start.sh` 沿用项目 .env。可以用 `TIANJI_REAL_BASE_URL`、`TIANJI_SIM_BASE_URL` 或对应的 `TIANJI_REAL_BASE_PUBLIC_URL`、`TIANJI_SIM_BASE_PUBLIC_URL` 分别指定 Agent 访问 Base 的地址和浏览器嵌入 Base 的地址。后端始终读取所连 Base 的运行身份。切换目标涉及替换运行中的 Agent 容器时，启动入口会等当前任务和录像完成。
+该仿真 Base 位于隔离网络 `172.29.79.2:8000`，Simulation 为 `172.29.79.3`。显式 `real` 选择宿主机 `127.0.0.1:8000`；无参数的 `bash start.sh` 沿用项目 .env。可以用 `TIANJI_REAL_BASE_URL`、`TIANJI_SIM_BASE_URL` 或对应的 `TIANJI_REAL_BASE_PUBLIC_URL`、`TIANJI_SIM_BASE_PUBLIC_URL` 分别指定 Agent 访问 Base 的地址和浏览器嵌入 Base 的地址。后端始终读取所连 Base 的运行身份。启动入口将目标地址发布给 Agent 后端，后端在任务和本进程实验写入均结束时重载；需要替换容器时会等待录像写入完成。
 
-### Windows PowerShell
+### Windows PowerShell 通过 SSH 打开网页
 
-在 PowerShell 设置 `$env:TIANJI_SSH_TARGET` 为自己的 SSH 主机别名或 `用户名@主机`，并选择与 Ubuntu Agent 相同的模式。两个入口分别打开对应网页，并复用或建立 SSH 转发。
+项目和服务都在 Ubuntu 运行。在 Windows 任意目录用系统自带的 `ssh.exe` 建立转发。以下命令使用这台电脑上已有的 SSH 私钥 `codex_tianji_audit`。
 
-```powershell
-# 仿真
-& 'C:\project\tianji_base\open.cmd' simulation
-& 'C:\project\tianji-agent\open.cmd' simulation
-
-# 真机
-& 'C:\project\tianji_base\open.cmd' real
-& 'C:\project\tianji-agent\open.cmd' real
-```
-
-| 本地网页 | Windows 端口 | 从 Ubuntu 转发到 |
-| --- | ---: | --- |
-| 仿真 Base | 8000 | `172.29.79.2:8000` |
-| 真机 Base | 18000 | `127.0.0.1:8000` |
-| Agent（当前模式） | 8350 | `127.0.0.1:8350` |
-
-也可以手动建立这三个 SSH 转发。在端口都空闲时运行以下命令，并保持这个 PowerShell 窗口打开。
+三个端口空闲时，在第一个 PowerShell 窗口执行一次。此命令只做端口转发，访问网页期间保持该窗口打开。三个转发可以同时存在。启动真机 Base 后，同一条连接即可访问真机。
 
 ```powershell
-ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:8000:172.29.79.2:8000 -L 127.0.0.1:18000:127.0.0.1:8000 -L 127.0.0.1:8350:127.0.0.1:8350 $env:TIANJI_SSH_TARGET
+ssh.exe -N -T -o ExitOnForwardFailure=yes -o IdentitiesOnly=yes -i "$env:USERPROFILE\.ssh\codex_tianji_audit" -L 127.0.0.1:8000:172.29.79.2:8000 -L 127.0.0.1:18000:127.0.0.1:8000 -L 127.0.0.1:8350:127.0.0.1:8350 guangyu@192.168.3.4
 ```
 
-在另一个 PowerShell 用 `Start-Process 'http://127.0.0.1:8350/'` 打开 Agent。仿真和真机 Base 分别打开 `http://127.0.0.1:8000/` 或 `http://127.0.0.1:18000/`。Agent 8350 一次连接一个 Base，真机和仿真 Base 的本地端口可以同时保留。Agent 在线、Base 反馈离线时，Agent 入口可打开实验回放。
+在第二个 PowerShell 窗口中，按正在使用的模式打开网页。如果这三个 SSH 转发已经在运行，可以直接执行这一步。
 
-## Base 镜像
+```powershell
+Start-Process 'http://127.0.0.1:8350/'   # Agent，仿真和真机共用
+Start-Process 'http://127.0.0.1:8000/'   # 仿真 Base
+Start-Process 'http://127.0.0.1:18000/'  # 真机 Base，仅在真机服务启动后打开
+```
 
-仿真和真机默认使用共享的 `jodell-console:0.2.0`。仿真可通过 `JODELL_CONSOLE_IMAGE` 指定本地标签，真机可用 `--image` 或 `--tag`。Agent 只配置所选 Base 的地址。
+| 网页 | Windows 监听 | SSH 在 Ubuntu 上连接的地址 |
+| --- | --- | --- |
+| 仿真 Base | `127.0.0.1:8000` | `172.29.79.2:8000` |
+| 真机 Base | `127.0.0.1:18000` | `127.0.0.1:8000` |
+| Agent | `127.0.0.1:8350` | `127.0.0.1:8350` |
+
+Agent 模式由 Ubuntu 上的 `bash start.sh simulation` 或 `bash start.sh real` 选择。SSH 转发和打开浏览器只负责访问网页。
+
+## guangyu 的 Base 镜像
+
+仿真 Base 和真机 guangyu 实例都使用 `jodell-console:0.2.0-guangyu`。该镜像的 Docker ID 为 `sha256:6c6fdda53f703008ccc6beaeb42c19f34bd1d8903901fc475caf7bd106e8325b`。仿真 Compose 和真机 `--dev` 都将 `/home/guangyu/projects/tianji_base` 挂载到 `/opt/jodell`。下面的命令显示正在使用的镜像标签和实际 ID。
+
+```bash
+docker inspect --format '{{.Name}} {{.Config.Image}} {{.Image}}' tianji-base-guangyu
+# 已启动真机时
+docker inspect --format '{{.Name}} {{.Config.Image}} {{.Image}}' jodell-real-singleton
+```
 
 ## 接口、同步与模型
 
 `app.py` 组合 BaseClient 与独立算法客户端并注入 RobotRuntime。运行层依赖 `robot_interface.py` 的 RobotGateway/RobotGeometry，Agent 的服务端适配器通过 WebSocket（`/api/core/v1/ws`）调用 Base 并维护请求身份；独立 SimulationSceneClient 只服务场景管理面板，通过同一 Base 的 WebSocket 调用 Robot Bridge 的 `simulation-scene` 接口读写物理场景。录像通过同一连接调用 Robot Bridge 的 `recording-views`。
 
-相机 1/2/3 对应右腕/左腕/头部，均为 640×480 RGBD；毫米 PNG 深度在 Agent 解码为米。Simulation 从同一冻结物理状态渲染三视角，绑定关节、夹爪、相机位姿、帧组与场景/标定版本。新场景尚未编译或渲染时拒绝旧帧。每组 RGBD 使用渲染该帧的物理场景与标定版本。
+相机 1/2/3 对应右腕/左腕/头部，均为 640×480 RGBD；毫米 PNG 深度在 Agent 解码为米。Simulation 从同一冻结物理状态渲染三视角，绑定关节、夹爪、相机位姿、帧组与场景/标定版本。新场景尚未编译或渲染时拒绝旧帧。Base 孪生场景版本不参与物理 RGBD 版本。
 
-真机任务从三台相机的新鲜 RGBD 缓存选取最新合格组合。六个 RGB 和深度采集时间戳须来自共同 SDK 时钟，最大时差为 20 ms。每个视角绑定当前序列号的标定和曝光附近的机器人反馈。双臂须无轨迹与故障，七个关节的实测速率均不超过 0.2°/s。每路图像稳定至少 0.75 秒，包含至少 5 个不同帧，32×24 灰度图平均绝对变化不超过 0.03。仿真仍核验三路来自同一冻结物理帧。诊断预览仅用于显示。
+真机任务从三台相机的新鲜 RGBD 缓存选取最新合格组合。六个 RGB 和深度采集时间戳须来自共同 SDK 时钟，最大时差为 20 ms。每个视角绑定当前序列号的标定和曝光附近的机器人反馈。双臂须无轨迹与故障，七个关节的实测速率均不超过 0.2°/s。每路图像稳定至少 0.75 秒，包含至少 5 个不同帧，32×24 灰度图平均绝对变化不超过 0.03。建图时保留各相机自己的曝光时间、标定和双臂关节反馈。算法服务复核六个时间戳、采集组身份和静止状态，各次曝光间同一关节的读数差须在 0.05° 以内。仿真仍核验三路来自同一冻结物理帧。诊断预览仅用于显示。
 
-FK 和机器人自身点云剔除使用固定 cuRoboV2-Fast v0.9.0 的公开 Kinematics/RobotSegmenter，SDK 源码只读。运行关节、夹爪与物体信息来自 Base 反馈和 RGBD。夹爪宽度预测与旧放置配置筛查已删除；计划终点检查使用 cuRobo FK 与碰撞验证，不使用模拟器特权信息。
+FK 和机器人自身点云剔除使用固定 cuRoboV2-Fast v0.9.0 的公开 Kinematics/RobotSegmenter，SDK 源码只读，计算通过 HTTP 请求独立算法服务。运行关节、夹爪与物体信息来自 Base 反馈和 RGBD。夹爪宽度预测与旧放置配置筛查已删除；计划终点检查使用 cuRobo FK 与碰撞验证，不使用模拟器特权信息。
 
-真机相机标定由 Base 保存。仿真相机按 Simulation 仓库的 `resources/rgbd/calibration.json` 生成。Base 从设备读取标定，并核对 RGBD 的标定版本。仿真和 Base 各自保存一致的机器人 URDF 与网格。仿真使用独立虚拟 SN 和理想针孔模型。
+仿真读取自身 resources/cameras/calibration.json 和 assets/marvin_urdf。模型/标定作为版本化数据发布并显式同步，不从 Base checkout 动态加载。跨服务校验版本身份，更新数据后只重启使用该数据的服务。
 
 当前 383 个碰撞球、夹爪拟合误差及工作空间证据见 [模型审核](luna-scene-ownership-audit.md)。离线工作空间仅作位置预筛选，不证明目标姿态、另一臂或环境无碰撞。执行仍需完整 cuRobo 检查。
 

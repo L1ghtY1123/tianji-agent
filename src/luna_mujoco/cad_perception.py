@@ -7,9 +7,12 @@ from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial import ConvexHull
+
+from .cameras import reference_camera
 import trimesh
 from PIL import Image
-from tianji_foundationpose.contracts import validate_pose
+from foundationpose_service.contracts import validate_pose
 
 from .cad_paths import cad_resource_root
 from .pose_estimation import CadPoseEstimator
@@ -144,6 +147,19 @@ def point_cloud_fingerprint(points):
     return {'point_count': len(array), 'sha256': hashlib.sha256(array.tobytes()).hexdigest()}
 
 
+def published_seed_continues(seed, motion_context, published, identifier, generation):
+    """Publication can clear initial invalidation without moving the measured object."""
+    if not seed or not published or not motion_context or motion_context.get('geometry_invalidated') is not False:
+        return False
+    if seed.get('motion_context') != {**motion_context, 'geometry_invalidated': True}:
+        return False
+    return (published.get('instance_id') == identifier and published.get('generation') == generation
+            and published.get('observation_id') == seed['observation_id']
+            and published.get('mesh_sha256') == seed['mesh_sha256']
+            and (published.get('pose_validation') or {}).get('accepted') is True
+            and np.array_equal(published.get('T_world_object'), seed['T_world_object']))
+
+
 class CadGeometryResolver:
     def __init__(self, catalog, pose_estimator=None, *, tolerance_m=.015):
         self.catalog, self.pose_estimator = catalog, pose_estimator
@@ -169,40 +185,14 @@ class CadGeometryResolver:
                 'instance_id': identifier, 'generation': generation}
         return result
 
-    def candidate_pose(self, capture, candidate):
-        """Register a model hypothesis before any instance ID exists."""
-        hints = candidate.get('retrieval_hypotheses') or [candidate]
-        records = [row for asset_id, row in self.catalog.records.items()
-            if any(hint.get('color') in self.subject_policy['allowed_subject_colors'].get(asset_id, [])
-                and hint.get('kind') in self.subject_policy['allowed_subject_kinds'].get(asset_id, []) for hint in hints)]
-        declared = {h['asset_id'] for h in hints if h.get('asset_id')
-                    and h.get('scene_quote') == candidate.get('scene_quote')}
+    def matching_models(self, subject):
+        declared = (subject.get('segmentation_query') or {}).get('asset_id')
         if declared:
-            records = [self.catalog.record(code) for code in sorted(declared)]
-        provenance = {'candidate_id': candidate['candidate_id'], 'observation_id': capture['observation_id'],
-            'generation': capture['generation'], 'camera_id': candidate['camera_id'],
-            'calibration_id': candidate['calibration_id'], 'mask_sha256': candidate['mask_sha256'],
-            'usage': 'model_and_pose_hypothesis_not_instance_identity', 'official_pose_score': None}
-        if len(records) != 1 or candidate['depth_evidence']['status'] != 'measured':
-            return {**provenance, 'status': 'unavailable', 'reason': 'eligible_model_and_depth_required'}
-        record = records[0]
-        try:
-            geometry = self.catalog.geometry(record['mesh_key'])
-            estimated, pose, _, validation = self._estimate_view(capture,
-                {'points_world_m': candidate['points']}, candidate, record, geometry)
-            world = geometry['vertices_m'] @ pose[:3, :3].T + pose[:3, 3]
-            candidate['_pose_world_points'] = world
-            from .association_geometry import head_wrist_pair, reproject_surface
-            return {**provenance, 'status': 'estimated', 'asset_id': record['asset_id'],
-                'mesh_sha256': geometry['mesh_sha256'], 'source_sha256': record['source_sha256'],
-                'estimated': estimated, 'validation': validation,
-                'bounds_world_m': [world.min(0).tolist(), world.max(0).tolist()],
-                'projection_by_camera': {camera: reproject_surface(world, view,
-                    candidate['silhouette_mask'] if camera == candidate['camera_id'] else np.zeros_like(view['valid_depth']))
-                    for camera, view in capture['views'].items()
-                    if camera == candidate['camera_id'] or head_wrist_pair(camera, candidate['camera_id'])}}
-        except (ValueError, RuntimeError, OSError) as error:
-            return {**provenance, 'status': 'failed', 'asset_id': record['asset_id'], 'reason': str(error)}
+            return [self.catalog.record(declared)]
+        color = subject.get('color', 'unknown').strip().lower()
+        colors, kinds = self.subject_policy['allowed_subject_colors'], self.subject_policy['allowed_subject_kinds']
+        return [record for asset, record in self.catalog.records.items()
+                if color in colors.get(asset, ()) and subject.get('kind') in kinds.get(asset, ())]
 
     def resolve(self, capture, group, target, *, instruction):
         if not group or any(entry.get('entity_id') != target['id'] for entry in group):
@@ -214,26 +204,19 @@ class CadGeometryResolver:
                 raise ValueError('cad_capture_mismatch')
         generation = capture['generation']
         color = target.get('color', 'unknown').strip().lower()
-        allowed_colors = self.subject_policy['allowed_subject_colors']
-        allowed_kinds = self.subject_policy['allowed_subject_kinds']
-        records = [record for asset_id, record in self.catalog.records.items()
-                   if color in allowed_colors.get(asset_id, [])
-                   and target.get('kind') in allowed_kinds.get(asset_id, [])]
-        declared = (target.get('segmentation_query') or {}).get('asset_id')
-        if declared:
-            records = [self.catalog.record(declared)]
+        records = self.matching_models(target)
         cache_key = (generation, target['id'])
         if not records:
             self.confirmed_models.pop(cache_key, None)
             result = deepcopy(target)
             result.pop('cad', None)
-            result['cad_match'] = {'status': 'not_requested', 'geometry_policy': 'user_declared_tsdf',
+            result['cad_match'] = {'status': 'not_requested', 'geometry_policy': target['obb']['source'],
                 'evidence': {**deepcopy(self.subject_policy), 'instance_id': target['id'],
                             'confirmed_identity_color': color},
                 'observation_id': capture['observation_id'], 'generation': generation}
             return result
         policy = target.get('geometry_policy', {})
-        # Read the former stored policy name while emitting only TSDF provenance.
+        # Read the former stored policy name while emitting the current OBB provenance.
         if policy.get('mode') in {'unknown_tsdf', 'unknown_obb'}:
             quote = policy.get('instruction_quote')
             if (policy.get('source') != 'user_instruction_interpreted_by_responses'
@@ -243,7 +226,7 @@ class CadGeometryResolver:
             if (generation, target['id']) in self.confirmed_models:
                 raise ValueError('geometry_policy_conflicts_with_validated_cad')
             result = deepcopy(target)
-            result['cad_match'] = {'status': 'not_requested', 'geometry_policy': 'explicit_unknown_tsdf',
+            result['cad_match'] = {'status': 'not_requested', 'geometry_policy': 'explicit_unknown_obb',
                 'evidence': deepcopy(policy), 'observation_id': capture['observation_id'],
                 'generation': generation, 'identity_source': target.get('identity_source', 'preconfirmed_group')}
             return result
@@ -276,24 +259,82 @@ class CadGeometryResolver:
             view = capture['views'][entry['camera_id']]
             entry['valid_depth_count'] = int(np.count_nonzero(_identity_silhouette(entry)
                 & view['valid_depth'] & np.isfinite(view['depth_m']) & (view['depth_m'] > 0)))
-        entry = candidates.get('3')
-        if entry is None or entry['valid_depth_count'] <= 32:
-            raise ValueError('cad_pose_head_depth_insufficient')
-        view_estimation = {'policy': 'head_camera_foundationpose',
-            'eligible_camera_ids': [camera for camera, row in candidates.items() if row['valid_depth_count'] > 32],
-            'selected_camera_id': '3', 'attempts': []}
+        counts = {camera: row['valid_depth_count'] for camera, row in candidates.items()}
+        camera = reference_camera(counts, 33)
+        if camera is None:
+            raise ValueError('cad_pose_visible_depth_insufficient')
+        entry = candidates[camera]
+        view_estimation = {'policy': 'measured_reference_camera_foundationpose',
+            'eligible_camera_ids': [key for key, count in counts.items() if count >= 33],
+            'selected_camera_id': camera, 'attempts': []}
         seed = saved.get('pose_seed') if saved else None
         motion_history = capture.get('cad_motion_context')
         motion_context = deepcopy(motion_history.get(target['id'])) if isinstance(motion_history, dict) else None
         tracking_seed = None
+        published_continuity = published_seed_continues(
+            seed, motion_context, capture.get('measured_static_cad'), target['id'], generation)
         if (seed and motion_context is not None
-                and seed.get('motion_context') == motion_context
+                and (seed.get('motion_context') == motion_context or published_continuity)
                 and seed['mesh_sha256'] == geometry['mesh_sha256']
                 and seed['observation_id'] != capture['observation_id']
                 and seed['capture_time'] < capture['time']):
             tracking_seed = {**seed, 'instance_id': target['id'], 'source_sha256': record['source_sha256']}
-        estimated, pose, source_pose, validation = self._estimate_view(
-            capture, target, entry, record, geometry, tracking_seed=tracking_seed)
+        fixed = capture.get('depth_confirmed_published_pose')
+        bin_floor = target.get('kind') == 'bin' and (record.get('placement_support') or {}).get('kind') == 'interior_floor'
+        if bin_floor and fixed and (fixed.get('pose_validation', {}).get('floor_fit') or {}).get('source') != 'same_capture_catalog_floor_and_rim':
+            fixed = None
+        if (fixed and fixed['instance_id'] == target['id'] and fixed['mesh_sha256'] == geometry['mesh_sha256']
+                and fixed['source_sha256'] == record['source_sha256'] and fixed['pose_validation']['accepted']):
+            pose = validate_pose(fixed['T_world_object'])
+            source_pose = validate_pose(fixed['T_world_source'])
+            estimated = {'source': 'published_pose_confirmed_by_head_rgbd', 'camera_id': '3',
+                         'geometry_observation_id': fixed.get('pose_evidence', {}).get('geometry_observation_id',
+                                                                                     fixed['observation_id']),
+                         'capture_id': capture['observation_id']}
+            validation = {**deepcopy(fixed['pose_validation']),
+                          'measurement_observation_id': estimated['geometry_observation_id'],
+                          'current_confirmation': estimated['source'],
+                          'surface': {**fixed['pose_validation'].get('surface', {}),
+                                      'full_point_count': len(target['points_world_m']),
+                                      'full_point_sha256': point_cloud_fingerprint(target['points_world_m'])['sha256']}}
+            view_estimation['policy'] = estimated['source']
+        else:
+            try:
+                estimated, pose, source_pose, validation = self._estimate_view(
+                    capture, target, entry, record, geometry, tracking_seed=tracking_seed)
+            except (ValueError, RuntimeError, OSError) as error:
+                if not (published_continuity and tracking_seed):
+                    raise
+                view_estimation['attempts'].append({'camera_id': camera, 'status': 'tracking_failed', 'reason': str(error)})
+                estimated, pose, source_pose, validation = self._estimate_view(capture, target, entry, record, geometry)
+            if bin_floor:
+                from .bin_pose import align_bin_pose
+                from .cad_placement_region import catalog_bin_interior
+                from .cameras import deproject_view
+
+                sources = {}
+                for camera_id, candidate in candidates.items():
+                    view = capture['views'][camera_id]
+                    masks = [row['mask'] for row in group if row['camera_id'] == camera_id]
+                    points = deproject_view(view, np.logical_or.reduce(masks))
+                    sources[camera_id] = (points, view, _identity_silhouette(candidate))
+                interior = catalog_bin_interior(self.catalog.resource_root, record['asset_id'], record['mesh_key'],
+                                                geometry['mesh_sha256'])
+                fit = align_bin_pose(pose, interior, geometry, sources, capture['observation_id'], tolerance_m, camera)
+                if fit is None:
+                    raise ValueError('bin_pose_floor_and_rim_unobservable:' + str(target['id']))
+                pose, floor_fit = fit
+                source_pose = pose @ np.linalg.inv(geometry['T_source_canonical_m'])
+                estimated = {**estimated, 'foundationpose_raw_transforms': {
+                    key: estimated[key] for key in ('T_world_object', 'T_world_source', 'T_camera_object')},
+                    'T_world_object': pose.tolist(), 'T_world_source': source_pose.tolist(),
+                    'T_camera_object': (np.linalg.inv(capture['views'][camera]['T_world_camera']) @ pose).tolist()}
+                validation = {'status': 'validated', 'accepted': True, 'method': 'foundationpose_with_measured_bin_floor',
+                    'floor_fit': floor_fit, 'post_registration_geometry_check': True,
+                    'surface': {**validation['surface'], 'tolerance_m': tolerance_m},
+                    'limitations': ['hidden_surfaces_are_model_prior']}
+        if published_continuity and estimated.get('tracking_seed'):
+            view_estimation['tracking_basis'] = 'published_pose_with_reciprocal_current_depth'
         view_estimation['attempts'].append({'camera_id': entry['camera_id'],
             'valid_depth_count': entry['valid_depth_count'], 'status': validation['status'],
             'pose_evidence': deepcopy(estimated), 'pose_validation': deepcopy(validation)})
@@ -328,9 +369,13 @@ class CadGeometryResolver:
             'match_evidence': match_evidence, 'pose_validation': validation, 'pose_evidence': estimated,
             'mask_evidence': mask_evidence, 'view_estimation': view_estimation,
             'shape_bounds': {'minimum_world_m': world_vertices.min(axis=0).tolist(),
+                'hull_vertices_world_m': world_vertices[ConvexHull(world_vertices).vertices].tolist(),
+                    'footprint_world_xy_m': world_vertices[ConvexHull(world_vertices[:, :2]).vertices, :2].tolist(),
                 'maximum_world_m': world_vertices.max(axis=0).tolist(),
                 'mesh_sha256': geometry['mesh_sha256'], 'T_world_object': pose.tolist()}}
         result.pop('obb', None)
+        result['position'] = pose[:3, 3].tolist()
+        result['position_source'] = 'registered_cad_pose'
         result.pop('cad_match', None)
         from .cad_placement_region import complete_placement_reference
 

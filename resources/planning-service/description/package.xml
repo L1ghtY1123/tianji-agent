@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>Marvin_M6_RAG100P_description</name>
+  <version>1.0.0</version>
+  <description>
+    Dual-arm Marvin M6 with RAG100 parallel grippers. Exported from the USD asset
+    tianji_rag100_parallel/Marvin_M6_RAG100P.usda (sim_rehearsal.rag100_usd2urdf/v1).
+    Kinematics, joint limits, inertias and geometry come from the composed USD stage;
+    forward kinematics agrees with the USD to 3e-3 mm / 7e-4 deg at the zero pose.
+  </description>
+  <maintainer email="ljc312463566@gmail.com">jason</maintainer>
+  <license>Proprietary</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>urdf</exec_depend>
+  <exec_depend>xacro</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

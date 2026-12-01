@@ -1,334 +1,394 @@
-"""Declared-scene SAM3 retrieval; every mask is a hypothesis without permanent ID."""
+"""Collect measured, camera-local candidates before cross-view association."""
 import hashlib
+from collections import Counter, defaultdict
 from itertools import combinations
 from types import SimpleNamespace
 
 import numpy as np
-from scipy.ndimage import find_objects, label
+from scipy.ndimage import label
 
-from .association_depth import candidate_depth_evidence
-from .association_geometry import CROSS_VIEW_TOLERANCE_M, projected_depth_masks
+from .association_depth import MINIMUM_DEPTH_FRACTION, MINIMUM_DEPTH_POINTS, candidate_depth_evidence, head_wrist_pair, spatial_relation
 from .cameras import deproject_view
-from .core.grounding import CandidateObservation
+from .core.grounding import CandidateObservation, InitialSubjectUnconfirmed, with_declared_color
+from .delivery_tracking import last_delivery
 from .observation_overlap import box_mask_metrics, mask_pair_metrics
-from .visual_identity import mask_box
+from .placement import region_contains_xy
+from .temporal_geometry import dated_measurement, in_release_window, release_search_window, unchanged_mask_rgbd
 
 BOX_MASK_COVERAGE = .5
 BOX_EXTENT_IOU = .5
 MAX_CANDIDATES = 512
+
+REDUNDANT_MASK_IOU = .7
 
 
 def normalized_query(text):
     return ' '.join(text.casefold().split())
 
 
-def release_region_boxes(capture, identifier, entity, dated, quote):
-    """Use the last bound release as a search region for a fresh SAM3 box."""
-    from .demo_transfer_verification import valid_container_entry
-
-    receipt = entity.get('container_entry') or {}
-    destination = receipt.get('destination_id')
-    region = receipt.get('container_geometry') or {}
-    if (not destination or not valid_container_entry(receipt, identifier, destination, receipt.get('release_feedback_id'))
-            or dated.get('observation_id') != receipt.get('pre_release_measurement_observation_id')
-            or region.get('entity_id') != destination):
-        return []
-    lower, upper = (np.asarray(region.get(key), dtype=float) for key in ('minimum_world_m', 'maximum_world_m'))
-    if (lower.shape != (3,) or upper.shape != (3,) or not np.isfinite([lower, upper]).all()
-            or np.any(upper < lower)):
-        return []
-    colors, clouds = [], []
-    for old in dated.get('views', {}).values():
-        if not all(key in old for key in ('rgb', 'mask', 'valid_depth', 'depth_m', 'T_world_camera', 'intrinsics')):
-            continue
-        valid = old['mask'] & old['valid_depth'] & np.isfinite(old['depth_m']) & (old['depth_m'] > 0)
-        if valid.sum() >= 30:
-            colors.append(old['rgb'][valid])
-            clouds.append(deproject_view(old, valid))
-    if not clouds:
-        return []
-    previous = np.vstack(colors).astype(float)
-    color = np.median(previous, axis=0)
-    if np.mean(np.max(np.abs(previous - color), axis=1) <= 24) < .65:
-        return []
-    span = np.linalg.norm(np.ptp(np.quantile(np.vstack(clouds), [.05, .95], axis=0), axis=0))
-    if not np.isfinite(span) or span <= 0:
-        return []
-    low, high = lower - .015, upper + [.015, .015, span]
-    hints = []
-    for camera, view in capture['views'].items():
-        depth = view['depth_m']
-        valid = view['valid_depth'] & np.isfinite(depth) & (depth > 0)
-        valid &= ~np.asarray(view.get('robot_mask', False), dtype=bool)
-        valid &= np.max(np.abs(view['rgb'] - color), axis=2) <= 24
-        points = deproject_view(view, valid)
-        rows, columns = np.nonzero(valid)
-        inside = np.all((points >= low) & (points <= high), axis=1)
-        region_pixels = np.zeros_like(valid)
-        region_pixels[rows[inside], columns[inside]] = True
-        components, _ = label(region_pixels)
-        component_sizes = np.bincount(components[region_pixels])
-        height, width = depth.shape
-        for component, window in enumerate(find_objects(components), 1):
-            if window is None or component_sizes[component] < 30:
-                continue
-            y, x = window
-            member = components[rows, columns] == component
-            size = np.linalg.norm(np.ptp(np.quantile(points[member], [.05, .95], axis=0), axis=0))
-            if min(size, span) < .5 * max(size, span):
-                continue
-            hints.append(SimpleNamespace(scene_quote=quote, camera_id=camera, asset_id=None,
-                bbox=[x.start / width, y.start / height, x.stop / width, y.stop / height],
-                proposal_id=f'release-{identifier}-{camera}-{component}', origin='release_region_measured_appearance'))
-    return hints
-
-
-def dated_box_prompts(capture, declared_objects, reference):
-    """Project dated measurements into current depth to retrieve declared subjects."""
-    allowed = {d.scene_quote for d in declared_objects}
-    hints = []
-    for identifier, dated in reference.get('identity_references', {}).items():
-        entity = reference.get('entities', {}).get(identifier, {})
-        quote = (entity.get('segmentation_query') or {}).get('scene_quote')
-        if quote not in allowed or dated.get('observation_id') == capture['observation_id']:
-            continue
-        hints.extend(release_region_boxes(capture, identifier, entity, dated, quote))
-        for camera, old in dated.get('views', {}).items():
-            if camera not in capture['views'] or not all(k in old for k in
-                    ('mask', 'valid_depth', 'depth_m', 'intrinsics', 'T_world_camera')):
-                continue
-            samples = deproject_view(old, old['mask'] & old['valid_depth'])
-            projected, _, shared, _ = projected_depth_masks(samples, capture['views'][camera])
-            if shared.sum() < 30 or shared.sum() < .5 * projected.sum():
-                continue
-            rows, cols = np.nonzero(shared)
-            h, w = shared.shape
-            box = [cols.min()/w, rows.min()/h, (cols.max()+1)/w, (rows.max()+1)/h]
-            hints.append(SimpleNamespace(scene_quote=quote, camera_id=camera, bbox=[float(v) for v in box], asset_id=None,
-                proposal_id=f'depth-{identifier}-{camera}', origin='dated_depth_projected_to_current_view'))
-    return hints
-
-
-def unchanged_subject_appearance(capture, candidate, reference):
-    """Re-use only the declared class of a visually unchanged measured surface."""
-    camera = candidate['camera_id']
-    view = capture['views'][camera]
-    quotes = {h['scene_quote'] for h in candidate['retrieval_hypotheses']}
-    matches = []
-    for identifier, dated in reference.get('identity_references', {}).items():
-        query = (reference.get('entities', {}).get(identifier) or {}).get('segmentation_query') or {}
-        old = dated.get('views', {}).get(camera, {})
-        if (query.get('scene_quote') not in quotes or 'mask' not in old or 'depth_m' not in old
-                or 'valid_depth' not in old or 'rgb' not in old or old.get('intrinsics') != view['intrinsics']
-                or not np.allclose(old['T_world_camera'], view['T_world_camera'], rtol=0, atol=1e-6)
-                or old['mask'].shape != candidate['silhouette_mask'].shape):
-            continue
-        overlap = mask_pair_metrics(old['mask'], candidate['silhouette_mask'])['mask_iou']
-        shared = candidate['mask'] & old['mask'] & old['valid_depth']
-        if overlap < .75 or shared.sum() < 30:
-            continue
-        depth_agree = np.abs(view['depth_m'][shared] - old['depth_m'][shared]) <= .015
-        rgb_agree = np.max(np.abs(view['rgb'][shared].astype(int) - old['rgb'][shared]), axis=1) <= 12
-        fraction = float(np.mean(depth_agree & rgb_agree))
-        if fraction >= .8:
-            matches.append({'scene_quote': query['scene_quote'], 'reference_entity_id': identifier, 'mask_iou': overlap,
-                'rgb_depth_agreement': fraction, 'reference_observation_id': dated.get('observation_id')})
-    if matches and len({m['scene_quote'] for m in matches}) == 1:
-        return {'stage': 'declared_scene_membership', 'source': 'unchanged_measured_appearance',
-                'scene_quote': matches[0]['scene_quote'], 'comparisons': matches, 'identity_assigned': False}
-    return None
-
-
-def projected_prompt_box(points, view):
-    _, visible, shared, _ = projected_depth_masks(points, view, CROSS_VIEW_TOLERANCE_M)
-    if shared.sum() < 30 or shared.sum() < .55 * visible.sum():
-        return None
-    x0, y0, x1, y1 = mask_box(shared)
-    h, w = shared.shape
-    dx, dy = max(3 / w, .08 * (x1-x0)), max(3 / h, .08 * (y1-y0))
-    return [max(0., x0-dx), max(0., y0-dy), min(1., x1+dx), min(1., y1+dy)], shared
-
-
-def head_projection_prompts(candidates, query, camera, view):
-    for row in candidates:
-        if (row['camera_id'] != '3' or query['hypotheses'][0] not in row['retrieval_hypotheses']
-                or row['depth_evidence']['status'] != 'measured'):
-            continue
-        projected = projected_prompt_box(row['points'], view)
-        if projected is None:
-            continue
-        bbox, shared = projected
-        source = {'origin': 'current_head_depth_projection', 'scene_quote': query['scene_quote'],
-                  'source_candidate': row['candidate_id'], 'target_camera': camera,
-                  'depth_supported_pixels': int(shared.sum())}
-        yield bbox, source, shared
-
-
-def reobserved_proposal_hints(previous, capture, inventory):
-    """Reuse a box only as a SAM prompt when its camera and measured patch still agree."""
-    if (capture['observation_id'] == previous['observation_id'] or capture['generation'] != previous['generation']):
-        return []
-    hints = []
-    for row in inventory:
-        cam, box = row.camera_id, row.bbox
-        if not box or cam not in capture['views'] or cam not in previous['views']:
-            continue
-        old, new = previous['views'][cam], capture['views'][cam]
-        if (old['intrinsics'] != new['intrinsics'] or old.get('calibration_id') != new.get('calibration_id')
-                or not np.allclose(old['T_world_camera'], new['T_world_camera'], rtol=0, atol=.001)):
-            continue
-        h, w = new['depth_m'].shape
-        x0,y0,x1,y1 = np.array(box) * [w,h,w,h]
-        patch = np.s_[int(y0):int(np.ceil(y1)):2, int(x0):int(np.ceil(x1)):2]
-        old_valid = np.asarray(old['valid_depth'][patch], dtype=bool)
-        new_valid = np.asarray(new['valid_depth'][patch], dtype=bool)
-        visible, shared = old_valid | new_valid, old_valid & new_valid
-        if np.count_nonzero(shared) < 30:
-            continue
-        agreement = (np.abs(old['depth_m'][patch][shared] - new['depth_m'][patch][shared]) <= .006)
-        agreement &= np.max(np.abs(old['rgb'][patch][shared].astype(int) - new['rgb'][patch][shared]), axis=1) <= 12
-        if np.count_nonzero(agreement) >= .90 * np.count_nonzero(visible):
-            hints.append(dict(scene_quote=row.scene_quote, camera_id=cam, bbox=box, asset_id=None,
-                proposal_id=row.proposal_id, origin='reobserved_proposal_rgbd'))
-    return hints
-
-
-def collect_candidates(capture, declared_objects, segment_query, *, inventory=(), proposal_observation_id=None,
-                       reference=None, reobserved_hints=()):
-    if set(capture.get('views', {})) != {'1', '2', '3'}:
-        raise ValueError('grounding_requires_synchronized_three_rgbd_views')
-    if not declared_objects:
-        raise ValueError('explicit_scene_declarations_required')
-    queries = {}
-    for subject in declared_objects:
-        hint = {'scene_quote': subject.scene_quote, 'kind': subject.kind, 'color': subject.color,
-                'prompt': subject.segmentation_prompt, 'declared_count': subject.declared_count, 'asset_id': subject.asset_id}
-        queries[subject.scene_quote] = {**hint, 'aliases': [], 'hypotheses': [hint],
-            'sources': [{'origin': 'declared_scene', 'scene_quote': subject.scene_quote}]}
-    candidates, attempts, seen, coverage = [], [], {}, {}
-    current_inventory = (inventory if proposal_observation_id == capture['observation_id']
-                         else dated_box_prompts(capture, declared_objects, reference or {}))
-
-    if reobserved_hints and proposal_observation_id != capture['observation_id']:
-        current_inventory = [*current_inventory, *(SimpleNamespace(**hint) for hint in reobserved_hints
-                             if hint['scene_quote'] in queries)]
-
-    def retrieve(camera, query, *, projected_surface=None):
-        view = capture['views'][camera]
-        proposals, prompt = segment_query(capture, camera, query)
-        attempts.append({'camera_id': camera, 'query': query['prompt'], 'used_prompt': prompt,
-            'bbox': query.get('bbox'), 'sources': query['sources'], 'mask_count': len(proposals),
-            'outside_proposal_count': 0, 'absence_proven': False})
+def mask_candidates(view, valid, camera, hint, rows, segment_query, capture, attempts):
+    found = []
+    for row in rows:
+        box = row.bbox if row else None
+        origin = getattr(row, 'origin', 'responses_box') if row else 'current_frame_text'
+        source = {'origin': origin, 'scene_quote': hint['scene_quote'], 'asset_id': hint['asset_id']}
+        if row:
+            source['proposal_id'] = row.proposal_id
+        proposals, prompt = segment_query(capture, camera, {**hint, 'aliases': [], 'bbox': box, 'sources': [source]})
+        attempt = {'camera_id': camera, 'query': hint['prompt'], 'used_prompt': prompt, 'bbox': box,
+                   'sources': [source], 'mask_count': len(proposals), 'outside_proposal_count': 0,
+                   'absence_proven': False}
+        attempts.append(attempt)
+        matched_masks = []
         for proposal in proposals:
-            raw_mask = np.asarray(proposal['mask'], dtype=bool)
-            if raw_mask.shape != view['depth_m'].shape:
+            raw = np.asarray(proposal['mask'], dtype=bool)
+            if raw.shape != valid.shape:
                 raise ValueError('candidate_mask_image_mismatch')
-            mask = raw_mask.copy()
-            if not mask.any():
+            if not raw.any():
                 continue
-            if query.get('bbox') is not None:
-                metrics = box_mask_metrics(query['bbox'], mask)
-                if ((projected_surface is None and (metrics['mask_coverage'] < BOX_MASK_COVERAGE
-                                                    or metrics['box_iou'] < BOX_EXTENT_IOU))
-                        or (projected_surface is not None and
-                            (projected_surface & mask).sum() < .70 * projected_surface.sum())):
-                    attempts[-1]['outside_proposal_count'] += 1
+            if box is not None:
+                metrics = box_mask_metrics(box, raw)
+                if metrics['mask_coverage'] < BOX_MASK_COVERAGE or metrics['box_iou'] < BOX_EXTENT_IOU:
+                    attempt['outside_proposal_count'] += 1
                     continue
+            matched_masks.append((int(np.count_nonzero(raw)), proposal, raw))
+        if box is not None:
+            attempt['box_matched_mask_count'] = len(matched_masks)
+            if not matched_masks:
+                continue
+            # Pick by the original silhouette before depth or robot masking changes its size.
+            winner = max(matched_masks, key=lambda candidate: candidate[0])
+            attempt['selected_area_px'] = winner[0]
+            matched_masks = [winner]
+        for area_px, proposal, raw in matched_masks:
+            # Keep the SAM silhouette. A prompt box is not an object boundary.
+            mask = raw & ~np.asarray(view.get('robot_mask', False), dtype=bool)
+            depth_mask = valid & mask
+            count = int(depth_mask.sum())
+            if box is not None:
+                attempt.update(non_robot_mask_px=int(mask.sum()), valid_depth_px=count)
+            sparse = count < MINIMUM_DEPTH_FRACTION * mask.sum()
+            # A partially visible unknown object can have a good RGB mask and sparse depth.
+            allow_peer_check = box is not None and hint['kind'] == 'object' and not hint.get('asset_id')
+            if count < MINIMUM_DEPTH_POINTS or (sparse and not allow_peer_check):
+                if box is not None:
+                    attempt['rejection_reason'] = 'insufficient_valid_depth'
+                continue
+            labels, _ = label(mask)
+            largest = np.bincount(labels[mask]).max()
+            if largest < .5 * mask.sum():
+                if box is not None:
+                    attempt['rejection_reason'] = 'disconnected_mask'
+                continue
             score = float(proposal['score'])
             if not np.isfinite(score) or not 0 <= score <= 1:
                 raise ValueError('invalid_sam3_score')
-            stamp = hashlib.sha256(mask.tobytes()).hexdigest()
-            key = (camera, stamp)
-            terms = list(dict.fromkeys([query['prompt'], *query['aliases'], prompt]))
-            hints = query.get('hypotheses', [
-                {'kind': query['kind'], 'color': query['color'], 'prompt': query['prompt']}])
-            if key in seen:
-                existing = candidates[seen[key]]
-                existing['query_prompts'] = list(dict.fromkeys([*existing['query_prompts'], *terms]))
-                existing['retrieval_sources'].extend(query['sources'])
-                for hint in hints:
-                    if hint not in existing['retrieval_hypotheses']:
-                        existing['retrieval_hypotheses'].append(hint)
-                continue
-            if len(candidates) >= MAX_CANDIDATES:
-                raise ValueError('scene_evidence_budget_exceeded')
-            valid = mask & view['valid_depth'] & np.isfinite(view['depth_m']) & (view['depth_m'] > 0)
-            if 'robot_mask' in view:
-                valid &= ~np.asarray(view['robot_mask'], dtype=bool)
-            points = deproject_view(view, valid)
-            candidate = {'candidate_id': capture['observation_id'] + ':' + camera + ':' + stamp[:16],
-                'camera_id': camera, 'observation_id': capture['observation_id'], 'generation': capture['generation'],
-                'calibration_id': view.get('calibration_id'), 'mask': valid, 'silhouette_mask': mask,
-                'raw_identity_mask': mask, 'raw_sam3_mask': raw_mask, 'mask_sha256': stamp, 'points': points,
-                'pixels': view['rgb'][valid], 'pixels_rc': np.column_stack(np.nonzero(valid)), 'view': view,
-                'score': score, 'kind': query['kind'], 'color': query['color'], 'prompt': prompt,
-                'query_prompts': terms, 'retrieval_sources': list(query['sources']), 'retrieval_hypotheses': list(hints)}
-            candidate['depth_evidence'] = candidate_depth_evidence(capture, candidate)
-            for array in (mask, valid, points):
-                array.setflags(write=False)
-            seen[key] = len(candidates)
-            candidates.append(candidate)
+            clipped = any(side.any() for side in (mask[0], mask[-1], mask[:, 0], mask[:, -1]))
+            found.append({'sam3_area_px': area_px, 'mask': depth_mask,
+                'silhouette_mask': mask, 'raw_sam3_mask': raw,
+                'sparse_depth': bool(sparse), 'score': score, 'fraction': count / int(mask.sum()), 'count': count, 'clipped': clipped,
+                'prompt': prompt, 'retrieval_sources': [source]})
+    # Text retrieval and neighboring boxes can return the same instance in this image.
+    distinct = []
+    def priority(row):
+        boxed_area = row['sam3_area_px'] if row['retrieval_sources'][0].get('proposal_id') else 0
+        return boxed_area, row['score'], row['count']
 
-    def retrieve_box(camera, query, bbox, source, shared=None):
-        found = False
-        for row in candidates:
-            if row['camera_id'] != camera or query['hypotheses'][0] not in row['retrieval_hypotheses']:
+    for item in sorted(found, key=priority, reverse=True):
+        duplicate = next((other for other in distinct if
+            mask_pair_metrics(other['silhouette_mask'], item['silhouette_mask'])['mask_iou'] >= REDUNDANT_MASK_IOU), None)
+        if duplicate is None:
+            distinct.append(item)
+        else:
+            for source in item['retrieval_sources']:
+                if source not in duplicate['retrieval_sources']:
+                    duplicate['retrieval_sources'].append(source)
+    return distinct
+
+
+def corroborate_sparse_views(capture, candidates, attempts):
+    """Use sparse returns only where the other camera measured the same masked surface."""
+    from .projection_correspondence import pair_correspondence
+
+    cache = {}
+    matches = defaultdict(list)
+    for i, j in combinations(range(len(candidates)), 2):
+        row, peer = candidates[i], candidates[j]
+        if (not (row.get('sparse_depth') or peer.get('sparse_depth'))
+                or row['scene_quote'] != peer['scene_quote']
+                or not head_wrist_pair(row['camera_id'], peer['camera_id'])):
+            continue
+        same, _, directions = pair_correspondence(row, peer, spatial_relation(
+            row['depth_evidence'], peer['depth_evidence']), cache)
+        if same:
+            matches[i, peer['camera_id']].append((j, directions[-1]))
+            matches[j, row['camera_id']].append((i, directions[-1]))
+
+    retained = []
+    for index, row in enumerate(candidates):
+        if not row.get('sparse_depth'):
+            retained.append(row)
+            continue
+        camera = row['camera_id']
+        measured = np.zeros_like(row['mask'])
+        for peer_camera in capture['views']:
+            options = matches.get((index, peer_camera), ())
+            if len(options) != 1:
                 continue
-            mask = row['silhouette_mask']
-            if shared is not None:
-                matches = np.count_nonzero(shared & mask) >= .70 * shared.sum()
+            peer_index, direction = options[0]
+            if len(matches[peer_index, camera]) != 1:
+                continue
+            peer = candidates[peer_index]
+            src, dst = direction['source_camera_id'], direction['target_camera_id']
+            a, b, _, common = cache[row['observation_id'], row['generation'], src, dst]
+            here, there = (a, b) if src == camera else (b, a)
+            hits = common & row['mask'].ravel()[here] & peer['mask'].ravel()[there]
+            measured.ravel()[here[hits]] = True
+        count = int(measured.sum())
+        for attempt in attempts:
+            if attempt['camera_id'] == camera and any(source in row['retrieval_sources'] for source in attempt['sources']):
+                attempt['cross_view_verified_depth_px'] = count
+                if count < MINIMUM_DEPTH_POINTS:
+                    attempt['rejection_reason'] = 'sparse_depth_without_confirmed_peer'
+        if count < MINIMUM_DEPTH_POINTS:
+            continue
+        row = dict(row)
+        keep = measured[tuple(row['pixels_rc'].T)]
+        row['mask'] = measured
+        for field in ('points', 'pixels', 'pixels_rc'):
+            row[field] = row[field][keep]
+        row['count'] = count
+        row["fraction"] = count / int(row["silhouette_mask"].sum())
+        row["depth_evidence"] = candidate_depth_evidence(capture, row)
+        retained.append(row)
+    return retained
+
+
+def missing_static_regions(capture, reference, hint, camera, found):
+    """Recover missed text detections using a current-verified, same-camera search window."""
+    view = capture['views'][camera]
+    for identifier, dated in reference.get('identity_references', {}).items():
+        entity = reference.get('entities', {}).get(identifier, {})
+        if ((entity.get('segmentation_query') or {}).get('scene_quote') != hint['scene_quote']
+                or (dated.get('generation') != capture['generation'] and
+                    dated.get('observation_id') != (reference.get('stationary_capture') or {}).get('reference_observation_id'))
+                or dated.get('time') is None or dated['time'] >= capture['time']):
+            continue
+        motion = entity.get('last_motion_receipt') or {}
+        if motion and (motion.get('feedback_time_s') is None or motion['feedback_time_s'] >= dated['time']):
+            continue
+        old = dated.get('views', {}).get(camera, {})
+        mask = old.get('mask')
+        if mask is None or old.get('bbox') is None or mask.shape != view['depth_m'].shape:
+            continue
+        if any(mask_pair_metrics(mask, row['silhouette_mask'])['mask_iou'] >= BOX_MASK_COVERAGE for row in found):
+            continue
+        if unchanged_mask_rgbd({'view': view, 'camera_id': camera, 'silhouette_mask': mask}, dated):
+            yield SimpleNamespace(bbox=old['bbox'], proposal_id='dated-' + identifier,
+                                  origin='current_rgbd_verified_region')
+
+
+def release_color_regions(view, old, valid, window):
+    """Bound current depth-supported connected components by measured former appearance."""
+    if old.get('mask') is None or old.get('rgb') is None:
+        return []
+    sample = old['rgb'][old['mask']]
+    if len(sample) < MINIMUM_DEPTH_POINTS:
+        return []
+    low, high = np.quantile(sample, [.1, .9], axis=0)
+    low = np.maximum(0, low - 16).astype(np.uint8)
+    high = np.minimum(255, high + 16).astype(np.uint8)
+    rgb = view['rgb']
+    visible = valid & ~np.asarray(view.get('robot_mask', False), dtype=bool)
+    visible &= np.all((rgb >= low) & (rgb <= high), axis=2)
+    y, x = np.nonzero(visible)
+    if len(y) < MINIMUM_DEPTH_POINTS:
+        return []
+    near = in_release_window(deproject_view(view, visible), window)
+    region = np.zeros_like(visible)
+    region[y[near], x[near]] = True
+    labels, _ = label(region)
+    large = np.flatnonzero(np.bincount(labels.ravel())[1:] >= MINIMUM_DEPTH_POINTS) + 1
+    return [labels == i for i in large[:2]]
+
+
+def missing_release_regions(capture, reference, hint, measured, valid):
+    for identifier, dated in reference.get('identity_references', {}).items():
+        entity = reference.get('entities', {}).get(identifier, {})
+        if (not entity.get('last_motion_receipt') or not dated.get('observation_id')
+                or dated.get('generation') != capture['generation'] or dated.get('time') is None
+                or (entity.get('segmentation_query') or {}).get('scene_quote') != hint['scene_quote']):
+            continue
+        previous = dated_measurement(entity, dated)
+        if previous is None:
+            continue
+        window = release_search_window(capture, identifier, entity, dated, np.linalg.norm(previous[1]))
+        if window is None or any(in_release_window(np.mean(c['depth_evidence']['visible_bounds_world_m'], axis=0),
+                                                    window) for c in measured):
+            continue
+        for camera in sorted(capture['views'], key=lambda camera: camera != '3'):
+            view = capture['views'][camera]
+            regions = release_color_regions(view, dated.get('views', {}).get(camera, {}), valid[camera], window)
+            if len(regions) > 1:
+                break
+            if regions:
+                pixels = regions[0]
+                y, x = np.nonzero(pixels)
+                height, width = pixels.shape
+                bbox = [int(x.min()) / width, int(y.min()) / height,
+                        (int(x.max()) + 1) / width, (int(y.max()) + 1) / height]
+                yield camera, SimpleNamespace(bbox=bbox, proposal_id='release-' + identifier,
+                                              origin='current_rgbd_release_region'), pixels
+                break
+
+
+def append_measured(candidates, overlaps, capture, camera, hint, found, proposals=()):
+    view = capture['views'][camera]
+    quote = hint['scene_quote']
+    for row in found:
+        if len(candidates) >= MAX_CANDIDATES:
+            raise ValueError('scene_evidence_budget_exceeded')
+        mask = row['mask']
+        stamp = hashlib.sha256(row['silhouette_mask'].tobytes()).hexdigest()
+        points = deproject_view(view, mask)
+        candidate = {**row, 'candidate_id': capture['observation_id'] + ':' + camera + ':' + stamp[:16],
+            'camera_id': camera, 'observation_id': capture['observation_id'], 'generation': capture['generation'],
+            'calibration_id': view.get('calibration_id'), 'view': view, 'mask_sha256': stamp, 'points': points,
+            'raw_identity_mask': row['silhouette_mask'], 'pixels': view['rgb'][mask],
+            'pixels_rc': np.column_stack(np.nonzero(mask)), 'query_prompts': [row['prompt']],
+            'kind': hint['kind'], 'color': hint['color'], 'retrieval_hypotheses': [hint], 'scene_quote': quote,
+            'physical_kind': hint['kind'],
+            'physical_kind_evidence': {'source': 'declared_subject_with_measured_sam3_mask', 'scene_quote': quote}}
+        candidate['depth_evidence'] = candidate_depth_evidence(capture, candidate)
+        candidates.append(candidate)
+        for prop in proposals:
+            overlaps.append({'proposal_id': prop.proposal_id, 'candidate_id': candidate['candidate_id'],
+                'camera_id': camera, 'observation_id': capture['observation_id'], 'bbox': prop.bbox,
+                **box_mask_metrics(prop.bbox, row['silhouette_mask'])})
+
+
+def missing_temporal_subjects(observation, subjects, reference, required_ids, *, head_view=None, excluded_ids=(), capture=None):
+    """Ask for boxes only if measured masks cannot account for a required dated subject."""
+    quotes = {i: (reference['entities'][i].get('segmentation_query') or {}).get('scene_quote')
+              for i in reference.get('identity_references', {}) if i in reference.get('entities', {}) and i not in excluded_ids
+              and reference['entities'][i].get('status', 'active') == 'active'}
+    requested = {quotes[i] for i in required_ids if i in quotes}
+    expected = Counter(quotes.values())
+    # Raw view counts are an upper bound. Avoid treating uncertain multi-view
+    # correspondence as a segmentation miss.
+    observed = Counter(row['scene_quote'] for row in observation.candidates)
+    repeated = {q for q in requested if expected[q] > 1 and observed[q] >= expected[q]}
+    if repeated:
+        from .current_instances import group_current_candidates
+        groups, _ = group_current_candidates(observation, head_view, retain_confirmed_views=True)
+        for quote in repeated:
+            observed[quote] = 0
+        for group in groups:
+            q = observation.candidates[group.candidate_indices[0]]['scene_quote']
+            if q in repeated:
+                observed[q] += 1
+    missing = {q for q in requested if observed[q] < expected[q]}
+    if capture is not None:
+        for identifier in required_ids & quotes.keys():
+            quote = quotes[identifier]
+            dated = reference['identity_references'][identifier]
+            entity = reference['entities'][identifier]
+            measurement = dated_measurement(entity, dated)
+            if measurement is None:
+                continue
+            window = release_search_window(capture, identifier, entity, dated, np.linalg.norm(measurement[1]))
+            if window is None:
+                continue
+            delivery = last_delivery(entity)
+            receipt = delivery[1] if delivery else {}
+            polygon = (receipt.get('placement_region') or {}).get('polygon_world_xy_m')
+            for row in observation.candidates:
+                if row['scene_quote'] != quote:
+                    continue
+                points = row['points']
+                plausible = in_release_window(points, window)
+                if receipt.get('source') == 'bound_container_release' and polygon is not None:
+                    # The object can slide to the far side of the measured container.
+                    above_floor = (points[:, 2] >= window[2]) & (points[:, 2] <= window[3])
+                    plausible |= above_floor & region_contains_xy(points[:, :2], polygon)
+                if np.count_nonzero(plausible) >= MINIMUM_DEPTH_POINTS:
+                    break
             else:
-                metrics = box_mask_metrics(bbox, mask)
-                matches = metrics['mask_coverage'] >= BOX_MASK_COVERAGE and metrics['box_iou'] >= BOX_EXTENT_IOU
-            if matches:
-                row['retrieval_sources'].append(source)
-                found = True
-        if not found:
-            retrieve(camera, {**query, 'bbox': bbox, 'sources': [source]}, projected_surface=shared)
+                # This requests retrieval help only. Decisions determines the identity.
+                missing.add(quote)
+    return [s for s in subjects if s.scene_quote in missing]
 
-    for camera in ('3', '2', '1'):
-        if camera == '3':
-            for query in queries.values():
-                retrieve(camera, query)
-        for row in current_inventory:
-            if row.camera_id == camera and row.bbox is not None:
-                query = queries[row.scene_quote]
-                source = {'origin': getattr(row, 'origin', 'responses_box'), 'scene_quote': row.scene_quote,
-                          'proposal_id': row.proposal_id, 'asset_id': query['asset_id']}
-                retrieve_box(camera, query, row.bbox, source)
-        if camera != '3':
-            for query in queries.values():
-                for bbox, source, shared in head_projection_prompts(candidates, query, camera, capture['views'][camera]):
-                    retrieve_box(camera, query, bbox, source, shared)
-    for camera, view in capture['views'].items():
-        valid = view['valid_depth'] & np.isfinite(view['depth_m']) & (view['depth_m'] > 0)
-        if 'robot_mask' in view:
-            valid &= ~view['robot_mask']
-        explained = np.zeros_like(valid)
+
+def eligible_box_candidate(row, reference):
+    """Discard a returned mask of delivered contents before any instance association."""
+    if row['kind'] != 'object':
+        return True
+    points = np.asarray(row['points'])
+    if not len(points):
+        return False
+    center = np.median(points, axis=0)
+    for receipt in reference['completed_box_regions']:
+        region = receipt.get('placement_region') or {}
+        bounds = receipt.get('container_geometry') or {}
+        if not region.get('polygon_world_xy_m') or not bounds.get('minimum_world_m') or not bounds.get('maximum_world_m'):
+            continue
+        height = (receipt.get('release_endpoint') or {}).get('object_height_m', 0.)
+        if (center[2] < bounds['minimum_world_m'][2] or center[2] > bounds['maximum_world_m'][2] + height
+                or not region_contains_xy([center[:2]], region['polygon_world_xy_m'])[0]):
+            continue
+        return False
+    return True
+
+
+def collect_candidates(capture, declared_objects, segment_query, *, inventory=(), proposal_observation_id=None,
+                       reference=None, initial_probe_quotes=(), current_inventory=None):
+    views = capture['views']
+    if not views or not declared_objects and not (reference or {}).get('geometry_only'):
+        raise ValueError('declared_subjects_and_rgbd_views_required')
+    first = capture['observation_id'] == proposal_observation_id
+    proposals = inventory if first else current_inventory or ()
+    valid = {c: v['valid_depth'] & np.isfinite(v['depth_m']) & (v['depth_m'] > 0) for c, v in views.items()}
+    attempts, candidates, overlaps = [], [], []
+    if not first and declared_objects:
+        provenance = reference or {}
+        if (provenance.get('temporal_box_frame') != (capture['generation'], capture['observation_id'])
+                or not {s.scene_quote for s in declared_objects} <= set(provenance.get('temporal_box_quotes', ()))):
+            raise ValueError('temporal_responses_boxes_required_for_this_frame')
+    for subject in declared_objects:
+        quote = subject.scene_quote
+        hint = {'scene_quote': quote, 'kind': subject.kind, 'color': subject.color, 'asset_id': subject.asset_id,
+                'prompt': with_declared_color(subject.segmentation_prompt, subject.color),
+                'declared_count': subject.declared_count if first else None}
+        boxes = {c: [p for p in proposals if p.camera_id == c and p.scene_quote == quote and p.bbox] for c in views}
+        before = len(candidates)
+        for camera, view in views.items():
+            if subject.kind == 'table' and camera != '3':
+                continue
+            if first and not boxes[camera] and quote not in initial_probe_quotes:
+                continue
+            prompts = boxes[camera]
+            if first and not prompts and quote in initial_probe_quotes:
+                prompts = [None]
+            found = mask_candidates(view, valid[camera], camera, hint, prompts, segment_query, capture, attempts)
+            append_measured(candidates, overlaps, capture, camera, hint, found, boxes[camera])
+        if any(row.get('sparse_depth') for row in candidates[before:]):
+            candidates[before:] = corroborate_sparse_views(capture, candidates[before:], attempts)
+            ids = {row['candidate_id'] for row in candidates}
+            overlaps = [item for item in overlaps if item['candidate_id'] in ids]
+        if first and len(candidates) == before and quote in initial_probe_quotes:
+            raise InitialSubjectUnconfirmed(quote)
+    if (reference or {}).get('completed_box_regions'):
+        candidates = [row for row in candidates if eligible_box_candidate(row, reference)]
+        kept = {row['candidate_id'] for row in candidates}
+        overlaps = [overlap for overlap in overlaps if overlap['candidate_id'] in kept]
+    candidates.sort(key=lambda row: row['candidate_id'])
+    coverage = {}
+    for c in views:
+        explained = np.zeros_like(valid[c])
         for row in candidates:
-            if row['camera_id'] == camera:
+            if row['camera_id'] == c:
                 explained |= row['silhouette_mask']
-        coverage[camera] = {'valid_depth_pixels': int(valid.sum()), 'unexplained_depth_pixels': int((valid & ~explained).sum()),
-            'absence_proven': False, 'occluded_space': 'unobserved', 'anonymous_geometry': 'retained_in_capture_depth'}
-    candidates.sort(key=lambda row: (('3', '2', '1').index(row['camera_id']), row['candidate_id']))
-    for candidate in candidates:
-        evidence = unchanged_subject_appearance(capture, candidate, reference or {})
-        if evidence:
-            candidate['scope_measurement'] = evidence
-    overlaps = []
-    for row in current_inventory:
-        for candidate in candidates:
-            if row.camera_id == candidate['camera_id'] and row.bbox is not None:
-                overlaps.append(dict(proposal_id=row.proposal_id, candidate_id=candidate['candidate_id'],
-                    camera_id=row.camera_id, observation_id=capture['observation_id'], bbox=row.bbox,
-                    **box_mask_metrics(row.bbox, candidate['silhouette_mask'])))
-    pairs = []
-    for left, right in combinations(candidates, 2):
-        if left['camera_id'] == right['camera_id']:
-            metrics = mask_pair_metrics(left['silhouette_mask'], right['silhouette_mask'])
-            if metrics['mask_iou'] > 0:
-                pairs.append(dict(left=left['candidate_id'], right=right['candidate_id'],
-                    camera_id=left['camera_id'], observation_id=capture['observation_id'], **metrics,
-                    automatically_merged=False))
+        coverage[c] = {'valid_depth_pixels': int(valid[c].sum()), 'unexplained_depth_pixels': int((valid[c] & ~explained).sum()),
+                       'absence_proven': False, 'occluded_space': 'unobserved'}
     return CandidateObservation(capture['observation_id'], capture['generation'], tuple(candidates),
-        tuple(attempts), tuple(overlaps), tuple(pairs), coverage)
+                                tuple(attempts), tuple(overlaps), (), coverage)

@@ -2,7 +2,7 @@
 
 Each existing box cell is split in half in all three axes. Its eight smaller
 spheres lie entirely in the parent sphere (distance + radius <= parent radius).
-The complete authored box remains covered. No cuRobo algorithm is modified.
+The complete authored box remains covered. No cuRoboV2-Fast algorithm is modified.
 """
 import copy
 import itertools

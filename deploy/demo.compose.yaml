@@ -1,50 +1,7 @@
 name: tianji-agent-${TIANJI_AGENT_INSTANCE:-default}
-include:
-- path: ../../tianji-algorithms/deploy/luna-algorithms.compose.yaml
 services:
-  curobo:
-    cpus: 1
-    image: tianji-algorithm-curobo
-    pull_policy: never
-    container_name: tianji-luna-curobo-${TIANJI_AGENT_INSTANCE:-default}
-    gpus: all
-    init: true
-    shm_size: 2gb
-    restart: unless-stopped
-    ports:
-    - 8352:8310
-    volumes:
-    - ../:/opt/jev:ro
-    - ../../CAD:/opt/cad:ro
-    - demo-curobo-cache:/var/cache/jodell-curobo
-    - ../../tianji-algorithms/services:/opt/tianji-algorithms/services:ro
-    - ../../tianji-algorithms/manifests:/opt/tianji-algorithms/manifests:ro
-    environment:
-      OMP_NUM_THREADS: '1'
-      MKL_NUM_THREADS: '1'
-      OPENBLAS_NUM_THREADS: '1'
-      PYTHONPATH: /opt/jev/src:/opt/tianji-algorithms/services
-      LUNA_CUROBO_PORT: '8310'
-      LUNA_CAD_ROOT: /opt/cad
-      LUNA_ROBOT_URDF: /opt/jev/assets/marvin_urdf/marvin_with_grippers.urdf
-      LUNA_MARVIN_MESHES: /opt/jev/assets/marvin_urdf/meshes
-      LUNA_RAG_MESHES: /opt/jev/assets/marvin_urdf/rag100_050/meshes
-      TIANJI_ALGORITHMS_ROOT: /opt/tianji-algorithms
-    entrypoint:
-    - python3
-    - -m
-    - luna_mujoco.geometry_service
-    healthcheck:
-      test:
-      - CMD
-      - python3
-      - -c
-      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8310/health',timeout=5)
-      interval: 10s
-      timeout: 10s
-      start_period: 180s
   web:
-    cpus: 1.5
+    cpus: 3
     image: ${TIANJI_AGENT_IMAGE:-tianji-agent:0.8.1}
     pull_policy: never
     container_name: tianji-agent-web-${TIANJI_AGENT_INSTANCE:-default}
@@ -64,14 +21,13 @@ services:
       LUNA_EXPERIMENT_DIR: /opt/jev/data/experiments
       LUNA_BASE_URL: ${LUNA_BASE_URL:-ws://127.0.0.1:8000}
       LUNA_BASE_PUBLIC_URL: ${LUNA_BASE_PUBLIC_URL:-http://127.0.0.1:8000}
-      LUNA_CUROBO_URL: http://127.0.0.1:8352
-      LUNA_GRASPGEN_URL: http://127.0.0.1:8363
-      LUNA_SAM3_URL: http://127.0.0.1:8362
-      LUNA_FOUNDATIONPOSE_URL: http://127.0.0.1:8365
+      LUNA_CUROBOV2FAST_URL: ${LUNA_CUROBOV2FAST_URL:-http://127.0.0.1:8352}
+      LUNA_GRASPGEN_URL: ${LUNA_GRASPGEN_URL:-http://127.0.0.1:8363}
+      LUNA_SAM3_URL: ${LUNA_SAM3_URL:-http://127.0.0.1:8362}
+      LUNA_FOUNDATIONPOSE_URL: ${LUNA_FOUNDATIONPOSE_URL:-http://127.0.0.1:8365}
+      PYTHONPATH: /opt/jev/src
       LUNA_GEOMETRY_MODE: cad_esdf
       LUNA_CAD_ROOT: /opt/cad
-      PYTHONPATH: /opt/jev/src:/opt/tianji-algorithms/services
-      TIANJI_ALGORITHMS_ROOT: /opt/tianji-algorithms
     tmpfs:
     - /opt/jev/web/node_modules:rw,exec,size=512m,uid=${LUNA_UID:-1000},gid=${LUNA_GID:-1000},mode=0755
     - /opt/jev/web/dist:rw,size=32m,uid=${LUNA_UID:-1000},gid=${LUNA_GID:-1000},mode=0755
@@ -86,7 +42,6 @@ services:
     - ../../CAD:/opt/cad:ro
     - ../web:/opt/jev/web:ro
     - ./run-demo.sh:/opt/jev/deploy/run-demo.sh:ro
-    - ../../tianji-algorithms/services:/opt/tianji-algorithms/services:ro
     command:
     - bash
     - /opt/jev/deploy/run-demo.sh
@@ -102,7 +57,3 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.web
-      additional_contexts:
-        algorithm-services: ../../tianji-algorithms/services
-volumes:
-  demo-curobo-cache: null

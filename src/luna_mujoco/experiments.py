@@ -3,11 +3,13 @@ import base64
 import copy
 import hashlib
 import json
+import math
 import queue
 import re
 import tempfile
 import threading
 import time
+from dataclasses import fields, is_dataclass
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from io import BytesIO
@@ -28,11 +30,12 @@ class ExperimentOptions(BaseModel):
     save_mode: Literal["auto", "ask", "none"] = "auto"
 
 
-def write_json(path, value):
+def write_json(path, value, *, compact=False):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    options = {"separators": (",", ":")} if compact else {"indent": 2}
+    temporary.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False, **options), encoding="utf-8")
     temporary.replace(path)
 
 
@@ -43,10 +46,17 @@ def archive_value(directory, name, value):
                      'points_world_m', 'points_local_m', 'goal_matrices_world',
                      'completed_geometry_points_world_m'}
 
+    arrays = {}
+
     def array_reference(item):
+        original = item
+        cached = arrays.get(id(original))
+        if cached is not None and cached[0] is original:
+            return cached[1]
         item = np.asarray(item, order='C')
         digest = hashlib.sha256(json.dumps([item.dtype.descr, item.shape]).encode())
-        digest.update(item.tobytes())
+        if item.size and item.dtype.itemsize:
+            digest.update(item.reshape(-1).view(np.uint8))
         relative = 'arrays/' + digest.hexdigest() + '.npz'
         destination = directory / relative
         if not destination.exists():
@@ -61,11 +71,16 @@ def archive_value(directory, name, value):
                 temporary.replace(destination)
             finally:
                 temporary.unlink(missing_ok=True)
-        return {'type': 'ndarray', 'path': relative, 'key': 'data',
-                'dtype': str(item.dtype), 'shape': list(item.shape)}
+        ref = {'type': 'ndarray', 'path': relative, 'key': 'data',
+               'dtype': str(item.dtype), 'shape': list(item.shape)}
+        arrays[id(original)] = (original, ref)
+        return ref
 
     def convert(item):
-        from dataclasses import fields, is_dataclass
+        if type(item) in (str, int, bool) or item is None:
+            return item
+        if type(item) is float:
+            return item if math.isfinite(item) else {"type": "nonfinite", "value": str(item)}
         if is_dataclass(item) and not isinstance(item, type):
             return convert({field.name: getattr(item, field.name) for field in fields(item)})
         if isinstance(item, BaseModel):
@@ -104,14 +119,15 @@ def archive_value(directory, name, value):
     converted = convert(value)
     path = directory / (name + ".json")
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(path, converted)
+    write_json(path, converted, compact=True)
     return name + ".json"
 
 
 def decode_visual_archive_image(value):
     """Validate the declared image format while preserving exact transmitted bytes."""
     formats = {'data:image/jpeg;base64': ('JPEG', 'image/jpeg', '.jpg'),
-               'data:image/png;base64': ('PNG', 'image/png', '.png')}
+               'data:image/png;base64': ('PNG', 'image/png', '.png'),
+               'data:image/webp;base64': ('WEBP', 'image/webp', '.webp')}
     if not isinstance(value, str) or ',' not in value:
         raise ValueError('unsupported_visual_archive_image')
     prefix, data = value.split(',', 1)
@@ -477,23 +493,37 @@ class ExperimentStore:
                             continue
             return sorted(result, key=lambda item: item["created_at"], reverse=True)
 
-    def events(self, identifier):
-        with self._lock:
-            result = []
+    def activity(self, identifier):
+        """Cheap poll token for a growing event log and the independent video finalizer."""
+        with self.read_archive(identifier):
+            directory = self._directory(identifier)
+            session = self.sessions.get(identifier)
+            manifest = session.manifest if session else json.loads((directory / 'manifest.json').read_bytes())
+            path = directory / 'events.jsonl'
+            return {key: manifest.get(key) for key in ('status', 'finalized', 'video_status', 'name', 'retention')} | {
+                'busy': bool(session and session.busy), 'events_bytes': path.stat().st_size if path.is_file() else 0}
+
+    def event_snapshot(self, identifier):
+        with self.read_archive(identifier):
             try:
-                content = self.file(identifier, "events.jsonl").read_text(encoding="utf-8")
+                with self.file(identifier, "events.jsonl").open('rb') as stream:
+                    content = stream.read()
             except FileNotFoundError:
-                manifest = self.get(identifier)
-                if manifest.get("finalized") and manifest["status"] == "failed":
-                    return result
+                manifest = self.activity(identifier)
+                if manifest["status"] in ("running", "failed") or not manifest.get("finalized"):
+                    return [], 0
                 raise
-            for line in content.splitlines():
-                try:
-                    result.append(json.loads(line))
-                except json.JSONDecodeError:
-                    # An active writer may have an incomplete final line.
-                    continue
-            return result
+        # Parse outside the store lock. A partial line gets retried when it grows.
+        events = []
+        for line in content.splitlines():
+            try:
+                events.append(json.loads(line))
+            except (ValueError, UnicodeDecodeError):
+                continue
+        return events, len(content)
+
+    def events(self, identifier):
+        return self.event_snapshot(identifier)[0]
 
     def _require_finished(self, identifier):
         if (session := self.sessions.get(identifier)) is not None and session.busy:

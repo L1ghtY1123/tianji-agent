@@ -1,0 +1,1686 @@
+{
+  "baseline_sha256": "2810a255669a4f61bef796c910b59f5136a6c4b1da06f8bb2fadf76716748a48",
+  "robot_config_sha256": "196f42d0542c9327fc96b0048ac175a2948ca3f372d5aedbe3365c285752ba85",
+  "baseline_spheres": 383,
+  "spheres": 370,
+  "rigid_body_link_count": 38,
+  "unchanged_exact": 275,
+  "official_or_official_plus_declared_margin": 95,
+  "upstream": "https://github.com/NVlabs/curobo/tree/42498cf4e7d0d6fbd4ef9fbcec1243c00c888a83",
+  "public_entry": "curobo.sphere_fit.fit_spheres_to_mesh",
+  "fit_type": "MORPHIT",
+  "evidence_directory": "/home/guangyu/projects/tianji-agent/data/acceptance/official-spheres-vision-xppo670x",
+  "jaw_angle_range_rad": [
+    0,
+    0.8
+  ],
+  "jaw_angles": 401,
+  "contact_measurement": {
+    "gripL_Link3_L": {
+      "live": {
+        "n": 18,
+        "opening_intrusion_max_mm": 0.15519897662028687,
+        "opening_intrusion_p95_mm": 0.155198976620273,
+        "contact_gap_p95_mm": 0.33721544394052017,
+        "contact_gap_max_mm": 1.2670286377262763,
+        "body_gap_max_mm": 2.338609058006216,
+        "worst_driver_rad": 0.728,
+        "roi_samples": 3508,
+        "front_protrusion_max_mm": 7.9583741775947905
+      },
+      "quality-fit": {
+        "n": 18,
+        "opening_intrusion_max_mm": 0.15519897662028687,
+        "opening_intrusion_p95_mm": 0.155198976620273,
+        "contact_gap_p95_mm": 0.33721544394052017,
+        "contact_gap_max_mm": 1.2670286377262763,
+        "body_gap_max_mm": 2.338609058006216,
+        "worst_driver_rad": 0.728,
+        "roi_samples": 3508,
+        "front_protrusion_max_mm": 7.9583741775947905
+      }
+    },
+    "gripL_Link4_L": {
+      "live": {
+        "n": 14,
+        "opening_intrusion_max_mm": 2.9937137993631504,
+        "opening_intrusion_p95_mm": 2.876568286760205,
+        "contact_gap_p95_mm": 0.0,
+        "contact_gap_max_mm": 0.0,
+        "body_gap_max_mm": 1.1436966645513043,
+        "worst_driver_rad": 0.8,
+        "roi_samples": 3052,
+        "front_protrusion_max_mm": 3.9677213599124337
+      },
+      "quality-fit": {
+        "n": 13,
+        "opening_intrusion_max_mm": 2.9937137993631504,
+        "opening_intrusion_p95_mm": 2.876568286760205,
+        "contact_gap_p95_mm": 0.0,
+        "contact_gap_max_mm": 0.0,
+        "body_gap_max_mm": 1.1436966645513043,
+        "worst_driver_rad": 0.8,
+        "roi_samples": 3052,
+        "front_protrusion_max_mm": 3.6803344847647255
+      }
+    },
+    "gripL_Link3_R": {
+      "live": {
+        "n": 18,
+        "opening_intrusion_max_mm": 0.12842208976630853,
+        "opening_intrusion_p95_mm": 0.12842208976630853,
+        "contact_gap_p95_mm": 0.40233103708531726,
+        "contact_gap_max_mm": 1.3409479467893175,
+        "body_gap_max_mm": 2.478096794058613,
+        "worst_driver_rad": 0.276,
+        "roi_samples": 3508,
+        "front_protrusion_max_mm": 7.00055385391473
+      },
+      "quality-fit": {
+        "n": 18,
+        "opening_intrusion_max_mm": 0.12842208976630853,
+        "opening_intrusion_p95_mm": 0.12842208976630853,
+        "contact_gap_p95_mm": 0.40233103708531726,
+        "contact_gap_max_mm": 1.3409479467893175,
+        "body_gap_max_mm": 2.478096794058613,
+        "worst_driver_rad": 0.276,
+        "roi_samples": 3508,
+        "front_protrusion_max_mm": 7.00055385391473
+      }
+    },
+    "gripL_Link4_R": {
+      "live": {
+        "n": 14,
+        "opening_intrusion_max_mm": 3.46875312099682,
+        "opening_intrusion_p95_mm": 3.388943484272291,
+        "contact_gap_p95_mm": 0.0,
+        "contact_gap_max_mm": 0.0,
+        "body_gap_max_mm": 0.8786951179020515,
+        "worst_driver_rad": 0.8,
+        "roi_samples": 3028,
+        "front_protrusion_max_mm": 3.79535857413768
+      },
+      "quality-fit": {
+        "n": 13,
+        "opening_intrusion_max_mm": 3.46875312099682,
+        "opening_intrusion_p95_mm": 3.388943484272291,
+        "contact_gap_p95_mm": 0.0,
+        "contact_gap_max_mm": 0.05722589718107525,
+        "body_gap_max_mm": 0.8099965551731804,
+        "worst_driver_rad": 0.8,
+        "roi_samples": 3028,
+        "front_protrusion_max_mm": 2.5174237031302766
+      }
+    },
+    "gripR_Link3_L": {
+      "live": {
+        "n": 18,
+        "opening_intrusion_max_mm": 0.15520829270240788,
+        "opening_intrusion_p95_mm": 0.15520829270240094,
+        "contact_gap_p95_mm": 0.33722269746499917,
+        "contact_gap_max_mm": 1.2670289554841447,
+        "body_gap_max_mm": 2.3386122586763376,
+        "worst_driver_rad": 0.34400000000000003,
+        "roi_samples": 3508,
+        "front_protrusion_max_mm": 7.958370480025824
+      },
+      "quality-fit": {
+        "n": 18,
+        "opening_intrusion_max_mm": 0.15520829270240788,
+        "opening_intrusion_p95_mm": 0.15520829270240094,
+        "contact_gap_p95_mm": 0.33722269746499917,
+        "contact_gap_max_mm": 1.2670289554841447,
+        "body_gap_max_mm": 2.3386122586763376,
+        "worst_driver_rad": 0.34400000000000003,
+        "roi_samples": 3508,
+        "front_protrusion_max_mm": 7.958370480025824
+      }
+    },
+    "gripR_Link4_L": {
+      "live": {
+        "n": 14,
+        "opening_intrusion_max_mm": 2.993674468979137,
+        "opening_intrusion_p95_mm": 2.8765289563761915,
+        "contact_gap_p95_mm": 0.0,
+        "contact_gap_max_mm": 0.0,
+        "body_gap_max_mm": 1.1437158272361252,
+        "worst_driver_rad": 0.8,
+        "roi_samples": 3052,
+        "front_protrusion_max_mm": 3.9677213599124337
+      },
+      "quality-fit": {
+        "n": 13,
+        "opening_intrusion_max_mm": 2.993674468979137,
+        "opening_intrusion_p95_mm": 2.8765289563761915,
+        "contact_gap_p95_mm": 0.0,
+        "contact_gap_max_mm": 0.0,
+        "body_gap_max_mm": 1.1437158272361252,
+        "worst_driver_rad": 0.8,
+        "roi_samples": 3052,
+        "front_protrusion_max_mm": 3.6803344847647255
+      }
+    },
+    "gripR_Link3_R": {
+      "live": {
+        "n": 18,
+        "opening_intrusion_max_mm": 0.12848278894070364,
+        "opening_intrusion_p95_mm": 0.1284827889406967,
+        "contact_gap_p95_mm": 0.40227976296380946,
+        "contact_gap_max_mm": 1.3408958195883762,
+        "body_gap_max_mm": 2.4780476702590883,
+        "worst_driver_rad": 0.292,
+        "roi_samples": 3508,
+        "front_protrusion_max_mm": 7.000556100535772
+      },
+      "quality-fit": {
+        "n": 18,
+        "opening_intrusion_max_mm": 0.12848278894070364,
+        "opening_intrusion_p95_mm": 0.1284827889406967,
+        "contact_gap_p95_mm": 0.40227976296380946,
+        "contact_gap_max_mm": 1.3408958195883762,
+        "body_gap_max_mm": 2.4780476702590883,
+        "worst_driver_rad": 0.292,
+        "roi_samples": 3508,
+        "front_protrusion_max_mm": 7.000556100535772
+      }
+    },
+    "gripR_Link4_R": {
+      "live": {
+        "n": 14,
+        "opening_intrusion_max_mm": 3.46875312099682,
+        "opening_intrusion_p95_mm": 3.3889434842722874,
+        "contact_gap_p95_mm": 0.0,
+        "contact_gap_max_mm": 0.0,
+        "body_gap_max_mm": 0.8787252576172127,
+        "worst_driver_rad": 0.8,
+        "roi_samples": 3028,
+        "front_protrusion_max_mm": 3.79535857413768
+      },
+      "quality-fit": {
+        "n": 13,
+        "opening_intrusion_max_mm": 3.46875312099682,
+        "opening_intrusion_p95_mm": 3.3889434842722874,
+        "contact_gap_p95_mm": 0.0,
+        "contact_gap_max_mm": 0.05722589718107525,
+        "body_gap_max_mm": 0.810029099926347,
+        "worst_driver_rad": 0.8,
+        "roi_samples": 3028,
+        "front_protrusion_max_mm": 2.5174237031302766
+      }
+    }
+  },
+  "selection_note": "The robot-level count was not fixed for final selection. The program compares source fits under measured coverage, intrusion and collision requirements. No global optimality claim.",
+  "links": {
+    "Base_L": [
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "Base_L",
+        "source_index": 0,
+        "radius_addition_mm": 0.3
+      }
+    ],
+    "Base_R": [
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "Base_R",
+        "source_index": 0,
+        "radius_addition_mm": 0.3
+      }
+    ],
+    "Link1_L": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      }
+    ],
+    "Link1_R": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      }
+    ],
+    "Link2_L": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      },
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 4
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 6
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "existing_index": 14
+      },
+      {
+        "existing_index": 15
+      },
+      {
+        "existing_index": 16
+      }
+    ],
+    "Link2_R": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      },
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 4
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 6
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "existing_index": 14
+      },
+      {
+        "existing_index": 15
+      },
+      {
+        "existing_index": 16
+      }
+    ],
+    "Link3_L": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      },
+      {
+        "existing_index": 3
+      }
+    ],
+    "Link3_R": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      },
+      {
+        "existing_index": 3
+      }
+    ],
+    "Link4_L": [
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link4_L",
+        "source_index": 0,
+        "radius_addition_mm": 6.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link4_L",
+        "source_index": 1,
+        "radius_addition_mm": 6.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link4_L",
+        "source_index": 2,
+        "radius_addition_mm": 6.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link4_L",
+        "source_index": 3,
+        "radius_addition_mm": 6.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link4_L",
+        "source_index": 4,
+        "radius_addition_mm": 6.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link4_L",
+        "source_index": 5,
+        "radius_addition_mm": 6.4
+      }
+    ],
+    "Link4_R": [
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link4_R",
+        "source_index": 0,
+        "radius_addition_mm": 6.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link4_R",
+        "source_index": 1,
+        "radius_addition_mm": 6.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link4_R",
+        "source_index": 2,
+        "radius_addition_mm": 6.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link4_R",
+        "source_index": 3,
+        "radius_addition_mm": 6.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link4_R",
+        "source_index": 4,
+        "radius_addition_mm": 6.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link4_R",
+        "source_index": 5,
+        "radius_addition_mm": 6.4
+      }
+    ],
+    "Link5_L": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      },
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 4
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 6
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "existing_index": 14
+      },
+      {
+        "existing_index": 15
+      },
+      {
+        "existing_index": 16
+      },
+      {
+        "existing_index": 17
+      },
+      {
+        "existing_index": 18
+      },
+      {
+        "existing_index": 19
+      },
+      {
+        "existing_index": 20
+      }
+    ],
+    "Link5_R": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      },
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 4
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 6
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "existing_index": 14
+      },
+      {
+        "existing_index": 15
+      },
+      {
+        "existing_index": 16
+      },
+      {
+        "existing_index": 17
+      },
+      {
+        "existing_index": 18
+      },
+      {
+        "existing_index": 19
+      },
+      {
+        "existing_index": 20
+      }
+    ],
+    "Link6_L": [
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "Link6_L",
+        "source_index": 0,
+        "radius_addition_mm": 1.8
+      }
+    ],
+    "Link6_R": [
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "Link6_R",
+        "source_index": 0,
+        "radius_addition_mm": 1.8
+      }
+    ],
+    "Link7_L": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      },
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 4
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 6
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "existing_index": 14
+      },
+      {
+        "existing_index": 15
+      },
+      {
+        "existing_index": 16
+      },
+      {
+        "existing_index": 17
+      },
+      {
+        "existing_index": 18
+      },
+      {
+        "existing_index": 19
+      },
+      {
+        "existing_index": 20
+      },
+      {
+        "existing_index": 21
+      }
+    ],
+    "Link7_R": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      },
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 4
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 6
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "existing_index": 14
+      },
+      {
+        "existing_index": 15
+      },
+      {
+        "existing_index": 16
+      },
+      {
+        "existing_index": 17
+      },
+      {
+        "existing_index": 18
+      },
+      {
+        "existing_index": 19
+      },
+      {
+        "existing_index": 20
+      },
+      {
+        "existing_index": 21
+      }
+    ],
+    "TCP_Link_L": [
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_L",
+        "source_index": 0,
+        "radius_addition_mm": 9.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_L",
+        "source_index": 1,
+        "radius_addition_mm": 9.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_L",
+        "source_index": 2,
+        "radius_addition_mm": 9.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_L",
+        "source_index": 3,
+        "radius_addition_mm": 9.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_L",
+        "source_index": 4,
+        "radius_addition_mm": 9.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_L",
+        "source_index": 5,
+        "radius_addition_mm": 9.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_L",
+        "source_index": 6,
+        "radius_addition_mm": 9.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_L",
+        "source_index": 7,
+        "radius_addition_mm": 9.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_L",
+        "source_index": 8,
+        "radius_addition_mm": 9.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_L",
+        "source_index": 9,
+        "radius_addition_mm": 9.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_L",
+        "source_index": 10,
+        "radius_addition_mm": 9.4
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_L",
+        "source_index": 11,
+        "radius_addition_mm": 9.4
+      }
+    ],
+    "TCP_Link_R": [
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_R",
+        "source_index": 0,
+        "radius_addition_mm": 8.8
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_R",
+        "source_index": 1,
+        "radius_addition_mm": 8.8
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_R",
+        "source_index": 2,
+        "radius_addition_mm": 8.8
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_R",
+        "source_index": 3,
+        "radius_addition_mm": 8.8
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_R",
+        "source_index": 4,
+        "radius_addition_mm": 8.8
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_R",
+        "source_index": 5,
+        "radius_addition_mm": 8.8
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_R",
+        "source_index": 6,
+        "radius_addition_mm": 8.8
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_R",
+        "source_index": 8,
+        "radius_addition_mm": 8.8
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_R",
+        "source_index": 9,
+        "radius_addition_mm": 8.8
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_R",
+        "source_index": 10,
+        "radius_addition_mm": 8.8
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "TCP_Link_R",
+        "source_index": 11,
+        "radius_addition_mm": 8.8
+      }
+    ],
+    "Link_Base": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      },
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 4
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 6
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "existing_index": 14
+      },
+      {
+        "existing_index": 15
+      },
+      {
+        "existing_index": 16
+      },
+      {
+        "existing_index": 17
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "Link_Base",
+        "source_index": 2,
+        "radius_addition_mm": 0.0
+      },
+      {
+        "official_output": "segmented/fit-manifest.json",
+        "source_group": "Link_Base",
+        "source_index": 2,
+        "radius_addition_mm": 0.0
+      }
+    ],
+    "Link_Stand": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      },
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 4
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 6
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "existing_index": 14
+      },
+      {
+        "existing_index": 15
+      },
+      {
+        "existing_index": 16
+      },
+      {
+        "existing_index": 17
+      },
+      {
+        "existing_index": 18
+      }
+    ],
+    "gripL_Base": [
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "gripL_Base",
+        "source_index": 0,
+        "radius_addition_mm": 9.6
+      },
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "gripL_Base",
+        "source_index": 1,
+        "radius_addition_mm": 9.6
+      },
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "gripL_Base",
+        "source_index": 2,
+        "radius_addition_mm": 9.6
+      }
+    ],
+    "gripL_Link1_L": [
+      {
+        "official_output": "dense/fit-manifest.json",
+        "source_group": "gripL_Link1_L",
+        "source_index": 0,
+        "radius_addition_mm": 1.5
+      },
+      {
+        "official_output": "dense/fit-manifest.json",
+        "source_group": "gripL_Link1_L",
+        "source_index": 1,
+        "radius_addition_mm": 1.5
+      },
+      {
+        "official_output": "dense/fit-manifest.json",
+        "source_group": "gripL_Link1_L",
+        "source_index": 2,
+        "radius_addition_mm": 1.5
+      }
+    ],
+    "gripL_Link1_R": [
+      {
+        "official_output": "dense/fit-manifest.json",
+        "source_group": "gripL_Link1_R",
+        "source_index": 1,
+        "radius_addition_mm": 1.7
+      },
+      {
+        "official_output": "dense/fit-manifest.json",
+        "source_group": "gripL_Link1_R",
+        "source_index": 2,
+        "radius_addition_mm": 1.7
+      }
+    ],
+    "gripL_Link2_L": [
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripL_Link2_L",
+        "source_index": 0,
+        "radius_addition_mm": 3.0
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripL_Link2_L",
+        "source_index": 1,
+        "radius_addition_mm": 3.0
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripL_Link2_L",
+        "source_index": 2,
+        "radius_addition_mm": 3.0
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripL_Link2_L",
+        "source_index": 3,
+        "radius_addition_mm": 3.0
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripL_Link2_L",
+        "source_index": 4,
+        "radius_addition_mm": 3.0
+      }
+    ],
+    "gripL_Link2_R": [
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripL_Link2_R",
+        "source_index": 0,
+        "radius_addition_mm": 2.9
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripL_Link2_R",
+        "source_index": 1,
+        "radius_addition_mm": 2.9
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripL_Link2_R",
+        "source_index": 2,
+        "radius_addition_mm": 2.9
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripL_Link2_R",
+        "source_index": 3,
+        "radius_addition_mm": 2.9
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripL_Link2_R",
+        "source_index": 4,
+        "radius_addition_mm": 2.9
+      }
+    ],
+    "gripL_Link3_L": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 4
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 6
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "existing_index": 14
+      },
+      {
+        "existing_index": 15
+      },
+      {
+        "existing_index": 16
+      },
+      {
+        "existing_index": 17
+      },
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "gripL_Link3_L",
+        "source_index": 0,
+        "radius_addition_mm": 0.6
+      }
+    ],
+    "gripL_Link3_R": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      },
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 4
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 6
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "existing_index": 14
+      },
+      {
+        "existing_index": 15
+      },
+      {
+        "existing_index": 16
+      },
+      {
+        "existing_index": 17
+      }
+    ],
+    "gripL_Link4_L": [
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "gripL_Link4_L",
+        "source_index": 4,
+        "radius_addition_mm": 0.0
+      },
+      {
+        "official_output": "segmented/fit-manifest.json",
+        "source_group": "gripL_Link4_L",
+        "source_index": 5,
+        "radius_addition_mm": 0.6
+      },
+      {
+        "official_output": "contact-official.json",
+        "source_group": "gripL_Link4_L/5",
+        "source_index": 7,
+        "radius_addition_mm": 0.6
+      },
+      {
+        "official_output": "contact-official.json",
+        "source_group": "gripL_Link4_L/6",
+        "source_index": 16,
+        "radius_addition_mm": 0.6
+      }
+    ],
+    "gripL_Link4_R": [
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripL_Link4_R",
+        "source_index": 0,
+        "radius_addition_mm": 0.6
+      },
+      {
+        "official_output": "segmented/fit-manifest.json",
+        "source_group": "gripL_Link4_R",
+        "source_index": 2,
+        "radius_addition_mm": 0.6
+      },
+      {
+        "official_output": "contact-official.json",
+        "source_group": "gripL_Link4_R/3",
+        "source_index": 7,
+        "radius_addition_mm": 0.0
+      },
+      {
+        "official_output": "contact-official.json",
+        "source_group": "gripL_Link4_R/5",
+        "source_index": 0,
+        "radius_addition_mm": 0.6
+      }
+    ],
+    "gripR_Base": [
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "gripR_Base",
+        "source_index": 0,
+        "radius_addition_mm": 9.6
+      },
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "gripR_Base",
+        "source_index": 1,
+        "radius_addition_mm": 9.6
+      },
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "gripR_Base",
+        "source_index": 2,
+        "radius_addition_mm": 9.6
+      }
+    ],
+    "gripR_Link1_L": [
+      {
+        "official_output": "dense/fit-manifest.json",
+        "source_group": "gripR_Link1_L",
+        "source_index": 0,
+        "radius_addition_mm": 1.5
+      },
+      {
+        "official_output": "dense/fit-manifest.json",
+        "source_group": "gripR_Link1_L",
+        "source_index": 1,
+        "radius_addition_mm": 1.5
+      },
+      {
+        "official_output": "dense/fit-manifest.json",
+        "source_group": "gripR_Link1_L",
+        "source_index": 2,
+        "radius_addition_mm": 1.5
+      }
+    ],
+    "gripR_Link1_R": [
+      {
+        "official_output": "dense/fit-manifest.json",
+        "source_group": "gripR_Link1_R",
+        "source_index": 1,
+        "radius_addition_mm": 1.7
+      },
+      {
+        "official_output": "dense/fit-manifest.json",
+        "source_group": "gripR_Link1_R",
+        "source_index": 2,
+        "radius_addition_mm": 1.7
+      }
+    ],
+    "gripR_Link2_L": [
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripR_Link2_L",
+        "source_index": 0,
+        "radius_addition_mm": 3.0
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripR_Link2_L",
+        "source_index": 1,
+        "radius_addition_mm": 3.0
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripR_Link2_L",
+        "source_index": 2,
+        "radius_addition_mm": 3.0
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripR_Link2_L",
+        "source_index": 3,
+        "radius_addition_mm": 3.0
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripR_Link2_L",
+        "source_index": 4,
+        "radius_addition_mm": 3.0
+      }
+    ],
+    "gripR_Link2_R": [
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripR_Link2_R",
+        "source_index": 0,
+        "radius_addition_mm": 2.9
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripR_Link2_R",
+        "source_index": 1,
+        "radius_addition_mm": 2.9
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripR_Link2_R",
+        "source_index": 2,
+        "radius_addition_mm": 2.9
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripR_Link2_R",
+        "source_index": 3,
+        "radius_addition_mm": 2.9
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripR_Link2_R",
+        "source_index": 4,
+        "radius_addition_mm": 2.9
+      }
+    ],
+    "gripR_Link3_L": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 4
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 6
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "existing_index": 14
+      },
+      {
+        "existing_index": 15
+      },
+      {
+        "existing_index": 16
+      },
+      {
+        "existing_index": 17
+      },
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "gripR_Link3_L",
+        "source_index": 0,
+        "radius_addition_mm": 0.6
+      }
+    ],
+    "gripR_Link3_R": [
+      {
+        "existing_index": 0
+      },
+      {
+        "existing_index": 1
+      },
+      {
+        "existing_index": 2
+      },
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 4
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 6
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "existing_index": 14
+      },
+      {
+        "existing_index": 15
+      },
+      {
+        "existing_index": 16
+      },
+      {
+        "existing_index": 17
+      }
+    ],
+    "gripR_Link4_L": [
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "official_output": "fit-manifest.json",
+        "source_group": "gripR_Link4_L",
+        "source_index": 4,
+        "radius_addition_mm": 0.0
+      },
+      {
+        "official_output": "segmented/fit-manifest.json",
+        "source_group": "gripR_Link4_L",
+        "source_index": 5,
+        "radius_addition_mm": 0.6
+      },
+      {
+        "official_output": "contact-official.json",
+        "source_group": "gripL_Link4_L/5",
+        "source_index": 7,
+        "radius_addition_mm": 0.6
+      },
+      {
+        "official_output": "contact-official.json",
+        "source_group": "gripL_Link4_L/6",
+        "source_index": 16,
+        "radius_addition_mm": 0.6
+      }
+    ],
+    "gripR_Link4_R": [
+      {
+        "existing_index": 3
+      },
+      {
+        "existing_index": 5
+      },
+      {
+        "existing_index": 7
+      },
+      {
+        "existing_index": 8
+      },
+      {
+        "existing_index": 9
+      },
+      {
+        "existing_index": 10
+      },
+      {
+        "existing_index": 11
+      },
+      {
+        "existing_index": 12
+      },
+      {
+        "existing_index": 13
+      },
+      {
+        "official_output": "parts/fit-manifest.json",
+        "source_group": "gripR_Link4_R",
+        "source_index": 0,
+        "radius_addition_mm": 0.6
+      },
+      {
+        "official_output": "segmented/fit-manifest.json",
+        "source_group": "gripR_Link4_R",
+        "source_index": 2,
+        "radius_addition_mm": 0.6
+      },
+      {
+        "official_output": "contact-official.json",
+        "source_group": "gripL_Link4_R/3",
+        "source_index": 7,
+        "radius_addition_mm": 0.0
+      },
+      {
+        "official_output": "contact-official.json",
+        "source_group": "gripL_Link4_R/5",
+        "source_index": 0,
+        "radius_addition_mm": 0.6
+      }
+    ]
+  }
+}

@@ -10,7 +10,9 @@ from ..runtime.diagnostics import DiagnosticError
 def _valid_model_container_bounds(layer, scene, identifier, name):
     if (layer.get('kind'), layer.get('source'), layer.get('geometry_source')) not in {
             ('mesh', 'published_cad_mesh_bounds', 'registered_cad'),
-            ('cuboid', 'published_cuboid_bounds', 'observed_obb')}:
+            ('cuboid', 'published_cuboid_bounds', 'observed_obb'),
+            ('cuboid', 'published_cuboid_bounds', 'single_view_depth_obb'),
+            ('cuboid', 'published_cuboid_bounds', 'multiview_depth_obb')}:
         return False
     record = scene.get('object_layers', {}).get('entities', {}).get(identifier, {})
     if (layer.get('instance_id') != identifier or type(layer.get('generation')) is not int

@@ -23,15 +23,18 @@ def declared_destination_binding(controller, observation, target, destination_id
     root = record.get('root_input_id', target)
     coverage = observation.get('visual_identity', {}).get('identity_coverage', {})
     destination = observed_object(observation, destination_id)
-    role = ('final_destination' if destination_id == local_task.get('destination_ref') else
-            'declared_work_area' if destination_id == local_task.get('work_area_ref') else
-            'permitted_intermediate' if destination_id in local_task.get('allowed_intermediate_refs', []) else None)
-    if (role is None or root not in controller.task_progress.input_ids
-            or record.get('destination_ref') != destination_id):
+    physical_destination = destination.get('parent_entity_id', destination_id)
+    bound = record.get('destination_ref')
+    if bound not in {destination_id, physical_destination} or root not in controller.task_progress.input_ids:
         return None
-    if destination.get('kind') not in {'table', 'marker'} and (
+    role = ('final_destination' if bound == local_task.get('destination_ref') else
+            'declared_work_area' if bound == local_task.get('work_area_ref') else
+            'permitted_intermediate' if bound in local_task.get('allowed_intermediate_refs', []) else None)
+    if role is None:
+        return None
+    if (destination.get('source') == 'measured_object_surface' or destination.get('kind') not in {'table', 'marker'}) and (
             coverage.get('observation_id') != observation.get('observation_id')
-            or destination_id not in coverage.get('accepted_entity_ids', [])):
+            or physical_destination not in coverage.get('accepted_entity_ids', [])):
         return None
     # Confirmed products inherit their input's destination, but not an unperformed
     # processing requirement. Walk the ledger rather than trusting a root ID alone.
@@ -68,7 +71,8 @@ async def perceive_for_controller(controller, context):
     if destination['kind'] == 'bin' and record['release_mode'] == 'container_release':
         from ..container_release import configure_release_region
 
-        configure_release_region(destination, context['planning_settings'])
+        configure_release_region(destination, context['planning_settings'],
+                                 position=(record.get('placement_goal') or {}).get('position'))
     try:
         # This is the measured destination's physical mode, not a language parse.
         zone = perceive_placement_zone(observation, destination_id,

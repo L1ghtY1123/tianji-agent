@@ -7,10 +7,10 @@ from scipy.spatial import ConvexHull, QhullError
 
 from .carrying import require_measured_carrying_provenance
 from .geometry import rigid_matrix
-from .observation_geometry import SOURCE_BIN_MIN_XY_FRACTION
+from .observation_geometry import MIN_SUPPORT_VOLUME_FRACTION, SOURCE_BIN_MIN_XY_FRACTION, above_support_floor
 
 OBJECT_FIELDS = ("id", "kind", "color", "position", "visible_centroid_world",
-                 "confidence", "coverage", "coverage_fraction", "uncertainty_m",
+                 "obb", "confidence", "coverage", "coverage_fraction", "uncertainty_m",
                  "estimated", "source", "color_evidence")
 PLACEMENT_REFERENCE_FIELDS = ("position_world_m", "floor_z_m", "region_polygon_world_xy_m", "source",
                               "measurement_sources", "observation_id", "generation", "observed_floor_hull_world_xy_m")
@@ -51,7 +51,7 @@ def _public_sources(sources):
 def public_relationships(relationships):
     return [{key: deepcopy(value) for key, value in item.items()
              if key in {"relation", "object_id", "visible_xy_fraction", "floor_z_m",
-                        "visible_source_lowest_z_m", "source", "complete_containment_verified"}}
+                        "visible_source_lowest_z_m", "visible_above_floor_fraction", "source", "complete_containment_verified"}}
             for item in relationships if isinstance(item, dict)]
 
 
@@ -152,6 +152,11 @@ def measured_source_relationships(source, objects):
     points = np.asarray(source.get("points_world_m"), dtype=float)
     if points.ndim != 2 or points.shape[1] != 3 or not len(points) or not np.isfinite(points).all():
         return []
+    evidence_source = 'registered_rgbd_visible_samples'
+    if source.get('obb') and not source.get('cad'):
+        box = source['obb']
+        points = box_corners(box['T_world_obb'], box['dimensions_m'])
+        evidence_source = 'single_view_obb_footprint_and_height'
     lowest = float(np.min(points[:, 2]))
     relationships = []
     for obj in objects:
@@ -160,16 +165,18 @@ def measured_source_relationships(source, objects):
         if obj.get("kind") not in {"bin", "marker"} or polygon is None or "floor_z_m" not in reference:
             continue
         fraction = float(np.mean(region_contains_xy(points[:, :2], polygon)))
-        if fraction > 0 and lowest >= reference["floor_z_m"] - .01:
+        above_fraction = float(np.mean(above_support_floor(points[:, 2], reference["floor_z_m"])))
+        if fraction > 0 and above_fraction >= MIN_SUPPORT_VOLUME_FRACTION:
             relationships.append({"relation": "above_observed_bin_floor" if obj["kind"] == "bin" else "above_observed_marker",
                 "object_id": obj["id"], "visible_xy_fraction": fraction, "floor_z_m": reference["floor_z_m"],
-                "visible_source_lowest_z_m": lowest, "source": "registered_rgbd_visible_samples",
+                "visible_source_lowest_z_m": lowest, "visible_above_floor_fraction": above_fraction,
+                "source": evidence_source,
                 'complete_containment_verified': False})
     return relationships
 
 
-def grasp_support_reference(observation, target_id, tcp, *, source_reference=None, scene_token=None):
-    """Record measured table/bin support; visible point minima are not hidden bottoms."""
+def measured_grasp_support(observation, target_id, *, source_reference=None, scene_token=None):
+    """Identify the measured source support before the object leaves it."""
     target = observed_object(observation, target_id)
     points = np.asarray(target.get("points_world_m"), dtype=float)
     if points.ndim != 2 or points.shape[1] != 3 or not len(points) or not np.isfinite(points).all():
@@ -177,7 +184,23 @@ def grasp_support_reference(observation, target_id, tcp, *, source_reference=Non
     semantic = target.get("visual_semantics", {})
     inside_id = semantic.get("inside_id") if not semantic.get("ambiguous") else None
     bound_source = source_reference is not None
-    table_source = False
+    entities = observation.get('object_memory_snapshot', {}).get('entities', {})
+    record = entities.get(target_id, {})
+    current_support = record.get('observed_support')
+    confirmed_id = None
+    if (current_support and current_support.get('source') == 'measured_rgbd_geometry' and current_support.get('status') == 'yes'
+            and current_support.get('observation_id') == observation.get('observation_id')
+            and current_support.get('generation') == observation.get('generation')
+            and current_support.get('measurement_digest') and current_support.get('target_id') == target_id):
+        confirmed_id = current_support.get('support_entity_id')
+    confirmed_kind = entities.get(confirmed_id, {}).get('kind')
+    direct_object = bool(confirmed_id and confirmed_kind != 'table'
+                         and current_support.get('relation') == 'on')
+    table_source = confirmed_kind == 'table'
+    if table_source:
+        inside_id = None
+    elif confirmed_kind == 'bin' and current_support.get('relation') == 'in':
+        inside_id = confirmed_id
     if bound_source:
         if (not isinstance(source_reference, dict)
                 or source_reference.get('target_id') != target_id
@@ -195,71 +218,145 @@ def grasp_support_reference(observation, target_id, tcp, *, source_reference=Non
         inside_id = source_reference.get('source_container_id')
         if (table_source and inside_id is not None) or (not table_source and not inside_id):
             raise PlacementError('source_support_evidence_invalid', {'source_reference': deepcopy(source_reference)})
+        if table_source and confirmed_kind == 'bin' and current_support.get('relation') == 'in':
+            raise PlacementError('source_support_binding_unconfirmed', {
+                'target_id': target_id, 'confirmed_source_id': confirmed_id, 'planned_support_kind': 'table'})
         if not table_source:
-            objects = observation.get('object_memory_snapshot', {})
-            current_support = objects.get('entities', {}).get(target_id, {}).get('observed_support')
-            confirmed_id = None
-            if current_support is not None:
-                if (current_support.get('source') in {'openai_decisions', 'measured_rgbd_geometry'}
-                        and current_support.get('observation_id') == observation.get('observation_id')
-                        and current_support.get('request_hash')):
-                    confirmed_id = current_support.get('support_entity_id')
-            else:
-                record = objects.get('entities', {}).get(target_id, {})
-                transfers = record.get('transfers', [])
-                if transfers:
-                    latest = transfers[-1]
-                    if latest.get('observation_id') and latest.get('release_feedback_id'):
-                        confirmed_id = latest.get('destination_id')
-            if confirmed_id != inside_id:
-                raise PlacementError('source_support_binding_unconfirmed', {
-                    'target_id': target_id, 'planned_source_id': inside_id,
-                    'confirmed_source_id': confirmed_id})
+            # A lift planned through a box needs current containment, even when
+            # the instruction gave no original source (or this is a later pickup).
+            from .support_geometry import measured_relation
+            bound_inside = confirmed_id == inside_id and current_support.get('relation') == 'in'
+            if not bound_inside:
+                containment = measured_relation(observation, target_id, inside_id, 'in')
+                if containment['status'] != 'yes':
+                    raise PlacementError('source_support_binding_unconfirmed', {
+                        'target_id': target_id, 'planned_source_id': inside_id, 'measured_relation': containment})
     lowest = float(np.min(points[:, 2]))
     supports = []
     for obj in observation.get("objects", []):
         if table_source or obj.get("kind") != "bin" or (inside_id and obj["id"] != inside_id):
             continue
-        reference = obj.get("placement_reference", {})
-        polygon = reference.get("region_polygon_world_xy_m")
-        if polygon is None or "floor_z_m" not in reference:
-            continue
-        if bound_source and reference.get('observation_id') != observation.get('observation_id'):
-            raise PlacementError('source_support_measurement_stale', {'support_id': obj['id'],
-                'observation_id': observation.get('observation_id'),
-                'measurement_observation_id': reference.get('observation_id')})
-        # The current lift plan already binds the source using its published
-        # obstacle bounds. A visible floor patch is not the whole container.
-        if ((bound_source or np.mean(region_contains_xy(points[:, :2], polygon)) >= SOURCE_BIN_MIN_XY_FRACTION)
-                and lowest >= reference["floor_z_m"] - .01):
-            supports.append(obj)
+        reference = obj.get("placement_reference") or {}
+        floor_source = 'rgbd_measured_bin_floor_and_joint_feedback'
+        if inside_id and obj.get('cad'):
+            from .support_geometry import bin_floor_coordinates, current_bin_interior
+
+            interior = current_bin_interior(observation, obj)
+        else:
+            interior = None
+        if interior is not None:
+            frame, polygon, _ = interior
+            local, floor_heights = bin_floor_coordinates(points, frame)
+            xy = local[:, :2]
+            height = float(np.median(floor_heights))
+            fraction = float(np.mean(above_support_floor(local[:, 2], 0.)))
+            floor_source = 'registered_cad_floor_and_joint_feedback'
+        else:
+            polygon = reference.get("region_polygon_world_xy_m")
+            if polygon is None or "floor_z_m" not in reference:
+                continue
+            if bound_source and reference.get('observation_id') != observation.get('observation_id'):
+                raise PlacementError('source_support_measurement_stale', {'support_id': obj['id'],
+                    'observation_id': observation.get('observation_id'),
+                    'measurement_observation_id': reference.get('observation_id')})
+            xy, height = points[:, :2], float(reference['floor_z_m'])
+            fraction = float(np.mean(above_support_floor(points[:, 2], height)))
+            if reference.get('source') == 'validated_cad_support_plane':
+                floor_source = 'registered_cad_floor_and_joint_feedback'
+        if ((bound_source or np.mean(region_contains_xy(xy, polygon)) >= SOURCE_BIN_MIN_XY_FRACTION)
+                and fraction >= MIN_SUPPORT_VOLUME_FRACTION):
+            supports.append((obj['id'], height, floor_source, fraction))
     if len(supports) > 1:
         raise ValueError("source_support_ambiguous")
     if inside_id and not supports:
         raise ValueError("source_support_unobservable")
-    if supports:
-        support = supports[0]
-        height = float(support["placement_reference"]["floor_z_m"])
-        source = "rgbd_measured_bin_floor_and_joint_feedback"
-        if support['placement_reference'].get('source') == 'validated_cad_support_plane':
-            source = 'registered_cad_floor_and_joint_feedback'
+    above_fraction = None
+    if direct_object:
+        height = float(current_support['surface_height_m'])
+        source = 'measured_object_top_and_joint_feedback'
+    elif supports:
+        _, height, source, above_fraction = supports[0]
     else:
         height = float(observation["table"]["surface_height_m"])
+        table_cache = observation.get('demo_tables', {})
+        table_id = confirmed_id if confirmed_kind == 'table' else table_cache.get('primary_table_id')
+        if table_id is not None and (table_id in table_cache.get('tables', {}) or confirmed_kind == 'table'):
+            from .robot_skills.placement_region import measured_table_region
+
+            reference = measured_table_region(observation, table_id)['placement_reference']
+            height = float(reference['floor_z_m'])
+            if np.mean(region_contains_xy(points[:, :2], reference['region_polygon_world_xy_m'])) < SOURCE_BIN_MIN_XY_FRACTION:
+                raise ValueError("source_support_unobservable")
         source = "rgbd_table_and_joint_feedback"
-    if not np.isfinite(height) or lowest < height - .01:
+    if above_fraction is None:
+        above_fraction = float(np.mean(above_support_floor(points[:, 2], height)))
+    if not np.isfinite(height) or above_fraction < MIN_SUPPORT_VOLUME_FRACTION:
         raise ValueError("source_support_unobservable")
-    return {"T_world_tcp_at_grasp": rigid_matrix(tcp).tolist(), "support_height_m": height,
+    return {"support_height_m": height,
             "table_height_m": height, "source": source,
-            "support_container_id": supports[0]["id"] if supports else None,
+            "support_container_id": supports[0][0] if supports else None,
             **({'source_binding': deepcopy(source_reference)} if bound_source else {}),
-            "visible_source_lowest_z_m": lowest,
-            "assumptions": ["source_supported_by_registered_cad_surface"
-                if source == 'registered_cad_floor_and_joint_feedback' else "source_supported_by_measured_horizontal_surface",
-                "visible_minimum_is_not_object_bottom"]}
+            "visible_source_lowest_z_m": lowest, "visible_above_floor_fraction": above_fraction,
+            "assumptions": ["container_floor_is_a_lift_reference" if supports and not direct_object
+                            else "measured_support_surface", "visible_minimum_is_not_object_bottom"]}
+
+
+def grasp_support_reference(observation, target_id, tcp, *, source_reference=None, scene_token=None):
+    support = measured_grasp_support(observation, target_id, source_reference=source_reference, scene_token=scene_token)
+    return {**support, "T_world_tcp_at_grasp": rigid_matrix(tcp).tolist()}
+
+
+def measured_object_height(observation, target_id, *, source_support=None):
+    """Measure vertical extent in the robot base frame using the pre-grasp observation."""
+    target = observed_object(observation, target_id)
+    provenance = target.get('observation_provenance', {})
+    if (not observation.get('observation_id') or observation.get('generation') is None
+            or any(provenance.get(k) != observation[k] for k in ('observation_id', 'generation'))):
+        raise ValueError('release_object_height_observation_mismatch')
+    result = {'instance_id': target_id, 'observation_id': observation['observation_id'],
+              'generation': observation['generation'], 'frame': 'world'}
+    if target.get('cad') is not None:
+        from .support_geometry import registered_cad_bounds
+
+        model = registered_cad_bounds(target['cad'], target_id, observation)
+        if not model:
+            raise ValueError('release_object_height_requires_current_cad_bounds')
+        lower, upper = model['bounds_world_m']
+        bottom, top = lower[2], upper[2]
+        result.update(source='registered_cad_world_z_extent', mesh_sha256=model['mesh_sha256'])
+    else:
+        if target.get('obb') is not None:
+            from .object_obb import current_object_obb
+
+            box = current_object_obb(observation, target)
+            corners = box_corners(box['T_world_obb'], box['dimensions_m'])
+            bottom, top = corners[:, 2].min(), corners[:, 2].max()
+            return {**result, 'source': box['source'], 'bottom_z_m': float(bottom),
+                    'top_z_m': float(top), 'height_m': float(top - bottom)}
+        points = measured_object_geometry(target)
+        bottom, top = float(points[:, 2].min()), float(points[:, 2].max())
+        result['source'] = 'measured_visible_depth_extent'
+    if not np.isfinite([bottom, top]).all() or top <= bottom:
+        raise ValueError('release_object_height_unobservable')
+    return {**result, 'bottom_z_m': float(bottom), 'top_z_m': float(top), 'height_m': float(top - bottom)}
+
+
+def held_height_observation(observation, target_id):
+    """Keep the bound target geometry needed by held_object_height through release."""
+    return {'observation_id': observation['observation_id'], 'generation': observation['generation'],
+            'objects': deepcopy([obj for obj in observation.get('objects', ()) if obj['id'] == target_id])}
+
+
+def held_object_height(holding):
+    observation = holding['observation']
+    if any(observation.get(k) != holding.get(k) for k in ('observation_id', 'generation')):
+        raise ValueError('release_object_height_observation_mismatch')
+    return measured_object_height(observation, holding['instance_id'],
+                                  source_support=holding['grasp_support_reference'])
 
 
 def carrying_binding(observation, identifier, arm, scene_token, *, owner_id, state="held"):
-    from .object_tsdf import tsdf_voxel_corners
+    from .object_obb import current_object_obb
 
     target = observed_object(observation, identifier)
     if target.get('cad') is not None:
@@ -267,7 +364,8 @@ def carrying_binding(observation, identifier, arm, scene_token, *, owner_id, sta
         if len(points) < 16:
             raise ValueError("holding_requires_observed_object_points")
     else:
-        points = tsdf_voxel_corners(observation, target)
+        box = current_object_obb(observation, target)
+        points = box_corners(box['T_world_obb'], box['dimensions_m'])
     tcp = rigid_matrix(observation["arms"][arm]["tcp"])
     inverse = np.linalg.inv(tcp)
     local = points @ inverse[:3, :3].T + inverse[:3, 3]
@@ -275,11 +373,11 @@ def carrying_binding(observation, identifier, arm, scene_token, *, owner_id, sta
                   "reference_observation_id": observation["observation_id"],
                   "instance_id": identifier, "point_count": len(local)}
     if target.get('cad') is None:
-        provenance.update(source='curobo_tsdf_surface_voxels',
-            reference_generation=observation['generation'],
-            tsdf_voxel_size_m=target['tsdf_surface']['tsdf_voxel_size_m'],
-            surface_voxel_count=len(points) // 8,
-            geometry_coverage='observed_tsdf_surface_voxels')
+        reference = local.mean(axis=0)
+        provenance.update(source=box['source'], reference_generation=observation['generation'],
+            camera_id=box['camera_id'], camera_ids=box.get('camera_ids', [box['camera_id']]),
+            measured_point_count=box['surface_point_count'],
+            measured_reference_tool_m=reference.tolist())
     result = {"arm": arm, "owner_id": owner_id, "observation_id": observation["observation_id"],
             "generation": observation["generation"], "scene_token": scene_token,
             "instance_id": identifier, "frame": "gripper_front", "state": state,

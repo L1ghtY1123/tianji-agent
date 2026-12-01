@@ -13,7 +13,6 @@ def choice(name, instructions, values):
     meanings = {
         'new_instance': 'A distinct physical object whose permanent identity has not yet been registered.',
         'reject': 'Not a distinct valid instance: background, robot, mixed objects, an isolated fragment, or a duplicate group.',
-        'unknown': 'The supplied evidence cannot determine the answer.',
     }
     return {'type': 'choice', 'name': name, 'instructions': instructions,
             'choices': [deepcopy(value) if isinstance(value, dict) else {

@@ -303,7 +303,7 @@ def audit(baseline_path, config_path, urdf_path, *, poses_path=None, fixture_pat
             "New old-path collisions require reviewing real geometry; neither automatic rejection nor approval.",
             "Only the recorded table is checked as a world obstacle; other scene objects are not included.",
             "Target-channel queries use the locked open gripper and discrete linear approach, not grasp contact.",
-            "This CPU audit does not establish cuRobo planning success or physical execution safety.",
+            "This CPU audit does not establish cuRoboV2-Fast planning success or physical execution safety.",
         ],
     }
     if poses_path:

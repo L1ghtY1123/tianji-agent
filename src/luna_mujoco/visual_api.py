@@ -8,6 +8,7 @@ import time
 from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
+from threading import Lock
 
 import httpx
 
@@ -130,6 +131,13 @@ class VisualAPI:
             raise ValueError('visual_decisions_invalid_timeout')
         self.api_key, self.client, self.timeout_s, self.audit = api_key, client, timeout_s, audit
         self.cache = OrderedDict()
+        self._cache_lock = Lock()
+
+    def _remember(self, key, value):
+        with self._cache_lock:
+            self.cache[key] = value
+            while len(self.cache) > 256:
+                self.cache.popitem(last=False)
 
     def request(self, payload, capture, purpose, parse, *, model_call=None):
         if self.endpoint == '/v1/decisions' and len(payload.get('questions', [])) > 1:
@@ -175,8 +183,9 @@ class VisualAPI:
             from .core.decisions import WireDecisionQuestion
             WireDecisionQuestion.model_validate(payload['questions'][0])
         key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
-        if key in self.cache:
-            result = self.cache[key]
+        with self._cache_lock:
+            result = self.cache.get(key)
+        if result is not None:
             if isinstance(result, VisualDecisionError):
                 raise result
             return parse(deepcopy(result['body']), deepcopy(result['evidence']))
@@ -208,9 +217,13 @@ class VisualAPI:
                 event['text_char_count'] = sum(len(part.get('text', ''))
                     for message in payload['input'] for part in message['content']) + len(
                         json.dumps(payload['questions'], ensure_ascii=False))
-            response = (self.client or httpx).post('https://api.openai.com' + self.endpoint,
-                headers={'Authorization': 'Bearer ' + self.api_key}, json=payload,
-                timeout=self.timeout_s, follow_redirects=False)
+            event['http_started_monotonic_s'] = time.monotonic()
+            try:
+                response = (self.client or httpx).post('https://api.openai.com' + self.endpoint,
+                    headers={'Authorization': 'Bearer ' + self.api_key}, json=payload,
+                    timeout=self.timeout_s, follow_redirects=False)
+            finally:
+                event['http_finished_monotonic_s'] = time.monotonic()
             event['http_status'] = response.status_code
             event['elapsed_s'] = round(time.monotonic() - started, 3)
             event['response_headers'] = {name: response.headers[name]
@@ -246,7 +259,7 @@ class VisualAPI:
                 event['diagnostic_checks'] = diagnostic_evidence(
                     parsed_evidence.get('diagnostic_checks', evidence.get('diagnostic_checks', [])), self.api_key)
             event['response'] = audit_response(body, self.api_key, bounded=False)
-            self.cache[key] = {'body': deepcopy(body), 'evidence': deepcopy(evidence)}
+            self._remember(key, {'body': deepcopy(body), 'evidence': deepcopy(evidence)})
         except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as error:
             if isinstance(error, httpx.HTTPError):
                 evidence.update(transport_error_type=type(error).__name__, configured_timeout_s=self.timeout_s)
@@ -267,16 +280,14 @@ class VisualAPI:
             if not (self.endpoint == '/v1/decisions' and (
                     evidence.get('http_status') in {429, 502, 503, 504}
                     or str(error) == self.error_prefix + '_transport_error')):
-                self.cache[key] = error
+                self._remember(key, error)
             raise error from None
         finally:
-            while len(self.cache) > 256:
-                self.cache.popitem(last=False)
             if event is not None and self.audit is not None:
                 try:
                     self.audit(event)
                 except (OSError, ValueError, TypeError, RuntimeError):
                     error = VisualDecisionError('visual_decisions_audit_failed', evidence=evidence)
-                    self.cache[key] = error
+                    self._remember(key, error)
                     raise error from None
         return result

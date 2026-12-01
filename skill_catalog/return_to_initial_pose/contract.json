@@ -32,6 +32,6 @@
     "observation_pose_ready": null,
     "grasp_view_ready": null
   },
-  "retry_safe": true,
+  "repeatable": true,
   "captures_observation": false
 }

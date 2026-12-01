@@ -5,12 +5,13 @@ import copy
 import json
 import os
 import time
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 
+import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -21,6 +22,7 @@ from .experiment_api import experiment_router
 from .experiments import ExperimentOptions, ExperimentStore
 from .planning_settings import PlanningSettings, load_settings, save_settings
 from .runner import public_summary
+from .robot_errors import failure_source
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -47,7 +49,7 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
     load_dotenv(ROOT / ".env", override=False)
     base_url = os.getenv('LUNA_BASE_URL', 'ws://127.0.0.1:8000')
     if simulation is None:
-        from tianji_curobo.robot_geometry import robot_geometry_client
+        from luna_mujoco.integrations.curobov2fast.robot_geometry import robot_geometry_client
         from .base_client import BaseClient
         from .robot_runtime import RobotRuntime
         gateway = BaseClient(base_url, public_url=os.getenv('LUNA_BASE_PUBLIC_URL', base_url))
@@ -93,23 +95,39 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
 
     @asynccontextmanager
     async def lifespan(app):
-        simulation.start()
-        yield
-        await runner.cancel()
-        scene_gateway.close()
-        if runner.planning_worker is not None:
-            await asyncio.gather(asyncio.shield(runner.planning_worker), return_exceptions=True)
-        if runner.algorithm_cleanup_worker is not None:
-            await asyncio.shield(runner.algorithm_cleanup_worker)
-        if callable(getattr(algorithms, 'close', None)):
-            await asyncio.to_thread(algorithms.close)
-        await asyncio.to_thread(experiments.close)
-        await asyncio.to_thread(simulation.close)
+        from .visual_api import VisualAPI
 
-    app = FastAPI(title="Tianji Luna", lifespan=lifespan)
+        with ExitStack() as resources:
+            clients = [api for api in (runner.compiler, runner.judgments, runner.visual_identity)
+                       if isinstance(api, VisualAPI) and api.client is None]
+            if clients:
+                # Each call still carries its own credentials, timeout, audit and observation.
+                transport = resources.enter_context(httpx.Client(limits=httpx.Limits(keepalive_expiry=120.)))
+                for api in clients:
+                    api.client = transport
+                    resources.callback(setattr, api, 'client', None)
+            simulation.start()
+            try:
+                yield
+            finally:
+                await runner.cancel()
+                scene_gateway.close()
+                if runner.planning_worker is not None:
+                    await asyncio.gather(asyncio.shield(runner.planning_worker), return_exceptions=True)
+                if runner.algorithm_cleanup_worker is not None:
+                    await asyncio.shield(runner.algorithm_cleanup_worker)
+                if callable(getattr(algorithms, 'close', None)):
+                    await asyncio.to_thread(algorithms.close)
+                # Offline video rendering reads only frozen files. It may outlive the controller by minutes.
+                try:
+                    await asyncio.to_thread(simulation.close)
+                finally:
+                    await asyncio.to_thread(experiments.close)
+
+    app = FastAPI(title="Tianji Agent", lifespan=lifespan)
     app.state.runner = runner
     app.state.experiments = experiments
-    app.include_router(experiment_router(experiments))
+    app.include_router(experiment_router(experiments, runner.instance_directory))
     app.include_router(scene_editor_router(scene_editor, operations=operations, runner=runner))
 
     @app.get('/api/objects')
@@ -131,7 +149,7 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
         except ValueError as error:
             raise HTTPException(404, str(error)) from error
 
-    def state(event_start=0):
+    def state(event_start=0, event_stop=None):
         run = {**copy.deepcopy(runner.state), "algorithm_pending": runner.algorithm_pending,
                "algorithm_cleanup_error": runner.algorithm_cleanup_error}
         # Failure archives keep complete solver inputs; live JSON uses the same
@@ -148,7 +166,7 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
                 "verification", "last_visual_evidence", "attachment_evidence", "attachment_detach_pending")
             if key in holding})
         return {"simulation": simulation.snapshot(), "run": run,
-                "events": copy.deepcopy(runner.events[event_start:]), "server_time": time.time(),
+                "events": copy.deepcopy(runner.events[event_start:event_stop]), "server_time": time.time(),
                 "server_instance_id": server_instance_id,
                 "planning_settings": settings_state()}
 
@@ -205,7 +223,7 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
             preview_frames.pop(next(iter(preview_frames)))
         labels = {"2": "左腕", "3": "头部", "1": "右腕"}
         return {"preview_frame_id": identifier, "generation": capture["generation"], "time": capture["time"],
-                "source": capture.get('source'), "is_task_observation": False, "errors": capture.get('errors', {}),
+                "source": capture.get('source'), "gateway": "tianji_base", "is_task_observation": False, "errors": capture.get('errors', {}),
                 "cameras": [{"id": c, "label": labels[c], "frame_id": identifier,
                              "rgb_url": f"/api/camera-preview/{c}/rgb?frame_id={encoded_identifier}"}
                             for c in ("2", "3", "1") if c in capture['views']]}
@@ -272,16 +290,6 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
         return Response(await asyncio.to_thread(encode), media_type="image/png",
                         headers={"Cache-Control": "no-store"})
 
-    @app.get("/api/perception-preview")
-    async def perception_preview():
-        try:
-            preview = await asyncio.to_thread(algorithms.request, "/perception/preview")
-        except (RuntimeError, ValueError, OSError) as error:
-            raise HTTPException(503, "perception_preview_unavailable") from error
-        if preview.get("generation") != simulation.robot_snapshot(include_tcp=False)["generation"]:
-            raise HTTPException(409, "perception_preview_generation_changed")
-        return preview
-
     @app.get("/api/collision-spheres")
     async def collision_spheres():
         return await asyncio.to_thread(simulation.collision_snapshot)
@@ -323,21 +331,23 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
                 raise HTTPException(409, 'run_active')
             try:
                 return await asyncio.to_thread(simulation.prepare)
-            except (ValueError, RuntimeError, OSError) as error:
-                raise HTTPException(503, str(error)) from error
+            except (ValueError, RuntimeError, OSError, httpx.HTTPError) as error:
+                raise HTTPException(503, str(error), headers={'X-Failure-Source': failure_source(error)}) from error
 
     @app.post("/api/start")
     async def start(request: StartRequest):
         async with operations:
             if (request.settings_revision is not None
                     and request.settings_revision != runner.planning_settings.revision()):
-                raise HTTPException(409, "planning_settings_changed")
-            if request.generation is not None and request.generation != simulation.snapshot()["generation"]:
-                raise HTTPException(409, "stale_start_after_reset")
+                raise HTTPException(409, "planning_settings_changed", headers={'X-Failure-Source': 'task'})
             try:
+                if request.generation is not None and request.generation != simulation.snapshot()["generation"]:
+                    raise ValueError("stale_start_after_reset")
                 return await runner.start(request.instruction, experiment=request.experiment)
-            except ValueError as error:
-                raise HTTPException(409, str(error)) from error
+            except (ValueError, RuntimeError, OSError, httpx.HTTPError) as error:
+                source = failure_source(error)
+                raise HTTPException(503 if source == 'tianji_base' else 409, str(error),
+                                    headers={'X-Failure-Source': source}) from error
 
     @app.post('/api/stop')
     async def stop():
@@ -372,16 +382,32 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
         await socket.accept()
         last_event = 0
         last_run = None
+        previous_task = None
+        task_view = socket.query_params.get('view') == 'task'
+        if (task_view and runner.run_id and socket.query_params.get('server') == server_instance_id
+                and socket.query_params.get('run') == runner.run_id):
+            cursor = socket.query_params.get('after', '')
+            if cursor.isascii() and cursor.isdecimal() and len(cursor) <= 9 and int(cursor) <= len(runner.events):
+                last_run, last_event = runner.run_id, int(cursor)
         try:
             while True:
                 if last_run != runner.run_id:
                     last_event = 0
                     last_run = runner.run_id
-                packet = state(last_event)
+                    previous_task = None
+                packet = state(last_event, last_event + 24 if task_view else None)
                 packet["events_mode"] = "append" if last_event else "replace"
                 last_event += len(packet["events"])
+                if task_view:
+                    packet['events_pending'] = last_event < len(runner.events)
+                    if previous_task is not None and packet['run'] == previous_task:
+                        del packet['run']
+                        packet['run_unchanged'] = True
+                    else:
+                        previous_task = packet['run']
                 await socket.send_json(packet)
-                await asyncio.sleep(1 / 15)
+                interval = 1 if task_view and not packet['events_pending'] else 1 / 15
+                await asyncio.sleep(interval)
         except (WebSocketDisconnect, RuntimeError):
             return
 
@@ -397,7 +423,7 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
         path = web / "index.html"
         if not path.exists():
             raise HTTPException(503, "frontend_not_built: cd web && npm install && npm run build")
-        return FileResponse(path)
+        return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
     return app
 

@@ -1,9 +1,8 @@
 {
   "id": "identify_target",
-  "description": "Bind the selected permanent instance with current associated geometry. Reuse verified current support or a uniquely measured numerical support. If support remains unresolved, ask one original-RGB/separate-mask choice among the current supports; do not run a predicate followed by another choice. Return unknown or rejected explicitly. New observation invalidates current support proof until re-established. No motion or capture.",
+  "description": "Bind the selected permanent ID to the current observation. Check any required original source against current registered geometry. Use measured table or object contact for on, and the registered CAD floor polygon and rim height in box coordinates for in. Source containment and grasp floor height use the measured box tilt. The destination floor center is transformed with the registered CAD pose. Evidence missing or ambiguous yields unknown for bounded graph observation. An unspecified source adds no unique-parent prerequisite. Motion planning checks lift clearance independently.",
   "requires": {
     "observed": true,
-    "recovery_needed": false,
     "grasp_held": false,
     "task_grounded": true
   },
@@ -29,7 +28,7 @@
     "missing_measurement_or_evidence",
     "service_or_execution_failure",
     "observed_support_unknown",
-    "observed_support_rejected",
+    "task_source_conflict",
     "observed_support_current_geometry_required",
     "observed_instance_missing_or_ambiguous"
   ],
@@ -62,7 +61,7 @@
     "placement_zone_ready": false,
     "same_arm_transfer_ready": false
   },
-  "retry_safe": true,
+  "repeatable": true,
   "result_bindings": {
     "$current": "target_id"
   },

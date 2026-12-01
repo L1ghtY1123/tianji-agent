@@ -1,3 +1,4 @@
+import { failureSourceLabel } from './api.js';
 import { archivedEntityLabels, displayEntityName, SKILL_LABELS } from './replay-labels.js';
 import { graphEvidence, scopeVisits, policyView, statusLabel, statusColor, recoveryEpisodes } from './replay-graph-evidence.js';
 import { layoutGraph, NODE_WIDTH } from './replay-graph-layout.js';
@@ -46,6 +47,7 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
   const buttons = new Map();
   function showScope(id) {
     selectedScope = id;
+    container.dispatchEvent(new CustomEvent('replay-scope', {bubbles:true, detail:id}));
     for (const section of container.querySelectorAll('.graph-scope')) section.hidden = id !== 'all' && section.dataset.scopeId !== id;
     for (const [key, button] of buttons) button.setAttribute('aria-pressed', String(key === id));
     for (const canvas of container.querySelectorAll('.graph-scope:not([hidden]) .policy-canvas'))
@@ -54,14 +56,14 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
   if (selectedScope !== 'all' && !panels.some(panel => panel.id === selectedScope)) selectedScope = graph.id;
   const counts = {nodes:scopes.reduce((sum, scope) => sum + scope.nodes.length, 0),
     edges:scopes.reduce((sum, scope) => sum + scope.edges.length, 0)};
-  container.append(html('p', `完整编排：${counts.nodes} 节点 / ${counts.edges} 条边 / ${graph.subgraphs.length} 个子图，包含未执行的失败恢复。`, 'graph-view-note'));
-  const expandAll = html('button', '完整图：展开全部子图与失败恢复', 'button');
+  container.append(html('p', `完整编排：${counts.nodes} 节点 / ${counts.edges} 条边 / ${graph.subgraphs.length} 个子图。`, 'graph-view-note'));
+  const expandAll = html('button', '展开全部子图', 'button');
   expandAll.addEventListener('click', () => showScope('all')); container.append(expandAll);
   const final = evidence.runEnd;
   container.append(html('p', final ? `任务最终结果：${final.status === 'succeeded' ? '已完成' : '未完成 / 已停止'}`
     : events?.length ? '尚无任务结束记录。节点结果不代表整个任务结果。' : '编排预览：尚未执行。', 'graph-run-result'));
   if (final?.error) {
-    const detail = html('details'); detail.append(html('summary', '停止原因'), html('p', final.error)); container.append(detail);
+    const detail = html('details'); detail.append(html('summary', '停止原因'), html('p', [failureSourceLabel(final.failure_source), final.error].filter(Boolean).join(' · '))); container.append(detail);
   }
   const recoveries = recoveryEpisodes(graph, evidence, panels);
   const recoverySummary = html('section', '', 'graph-recovery-summary');
@@ -70,11 +72,14 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
   const definitions = new Map(scopes.flatMap(scope => scope.nodes.map(node => [`${scope.id}:${node.id}`, node])));
   function visitButton(visit, prefix = '') {
     const node = definitions.get(`${visit.scopeId}:${visit.nodeId}`);
-    const button = html('button', `${prefix}${nodeName(node)} · ${statusLabel(visit.status)}`, 'graph-recovery-step');
+    const panel = node && panels.find(item => item.scopeId === visit.scopeId && item.nodes.some(value => value.id === visit.nodeId));
+    const label = node ? nodeName(node) : `${visit.scopeId} / ${visit.nodeId}（归档事件）`;
+    const button = html('button', `${prefix}${label} · ${statusLabel(visit.status)}`, 'graph-recovery-step');
+    button.disabled = !panel;
     button.style.borderColor = statusColor(visit.status);
     button.title = `${visit.scopeId} / ${visit.nodeId} · 实际次序 #${visit.order}`;
     button.addEventListener('click', () => {
-      const panel = panels.find(item => item.scopeId === visit.scopeId && item.nodes.some(value => value.id === visit.nodeId));
+      if (!panel) return;
       renderExecutableGraph(container, graph, events, skills, panel.id,
         {...callSelections, [visit.scopeId]: visit.scopeCallId ?? 'all'}, templates);
       const section = container.querySelector('.graph-scope:not([hidden])');
@@ -106,8 +111,8 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
     if (episode.returnVisit?.status === 'failure') card.append(html('p', '恢复路径已执行并返回；返回后的节点失败。', 'graph-recovery-reason'));
     recoverySummary.append(card);
   }
-  container.append(recoverySummary);
-  container.append(html('p', '主图、任务子图、失败处理分别查看。每个框是一个原始节点；虚线表示正常路线，跨视图连接可点击进入恢复或返回主线。灰色节点尚未执行，仍完整保留。', 'graph-legend'));
+  if (recoveries.length || panels.some(panel => panel.category === 'recovery')) container.append(recoverySummary);
+  container.append(html('p', '每个框代表一个节点。虚线表示正常路线，灰色节点尚未执行。', 'graph-legend'));
   const legend = html('div', '', 'graph-key');
   for (const [title, entries] of [
     ['最近一次节点结果', [['成功 / yes', 'success'], ['本次失败', 'failure'], ['证据不足 / 中断', 'unknown'], ['执行中', 'running'], ['判断 no', 'no'], ['未执行', 'pending']]],
@@ -121,7 +126,7 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
     }
     legend.append(row);
   }
-  container.append(legend, html('p', '节点失败或缺证，可以进入恢复后继续。子图调用框只报告该次子图的返回结果；任务最终结果单独显示。选择节点查看问题、参数、历史与全部出入边。', 'graph-view-note'));
+  container.append(legend, html('p', '选择节点可查看当时的问题、参数、执行记录和出入边。', 'graph-view-note'));
 
   const navigation = html('nav', '', 'graph-scope-navigation');
   navigation.setAttribute('aria-label', '任务图层级');
@@ -129,6 +134,7 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
     const group = html('div', '', `graph-navigation-group graph-navigation-${category}`);
     group.append(html('h4', title));
     const matches = panels.filter(panel => panel.category === category);
+    if (category === 'recovery' && !matches.length) continue;
     const options = html('div', '', 'graph-navigation-options'); group.append(options);
     for (const panel of matches) {
       const button = html('button', '', 'graph-scope-button');
@@ -160,7 +166,7 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
     section.append(html('h3', `${panel.title} · 本视图 ${view.nodes.length} 节点 · ${call ? `第 ${call.number} 次调用` : '累计记录'}`));
     if (templates[scope.id]) section.append(html('p', `固定模板：${templates[scope.id].template} · 输入：${JSON.stringify(templates[scope.id].arguments)}`, 'graph-view-note'));
     section.append(html('p', `所属 ${scope.id === graph.id ? '主图' : 'subgraph'}：${scope.id}，共 ${scope.nodes.length} 节点 / ${scope.edges.length} 条边。`
-      + (panel.category === 'recovery' ? '这里展示失败或缺证后的处理；成功返回主线的连接保留，恢复失败后的终止也保留。' : '失败处理放在独立视图中，通过节点下的连接进入。')
+      + (panel.category === 'recovery' ? '此归档保留了当时编排的失败处理。' : '')
       + (panel.sharedWithRecovery ? '此子图也被恢复路径复用。' : ''), 'graph-view-note'));
     if (calls.length > 1) {
       const picker = html('select'); picker.setAttribute('aria-label', '子图调用记录');
@@ -172,7 +178,7 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
         {...callSelections, [scope.id]: picker.value}, templates)); section.append(picker);
     }
     if (!visits.length) section.append(html('p', '暂无执行记录；以下保留完整编排。', 'graph-view-note'));
-    const lastOperation = visits.findLast(visit => byId.get(visit.nodeId)?.type !== 'end');
+    const lastOperation = visits.findLast(visit => positions.has(visit.nodeId) && byId.has(visit.nodeId) && byId.get(visit.nodeId).type !== 'end');
     if (lastOperation) {
       const latestNode = byId.get(lastOperation.nodeId), next = lastOperation.edge?.target;
       section.append(html('p', `本图最近执行：${positions.get(lastOperation.nodeId).number} · ${nodeName(latestNode)} · ${statusLabel(lastOperation.status)}。`
@@ -233,7 +239,7 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
       }
       else if (node.type === 'skill') information.append(html('p', '此历史实验未单独归档 skill 契约。'));
       const edges = scope.edges.filter(edge => edge.target === node.id || edge.source === node.id);
-      information.append(html('p', `关联 edges：${edges.length} 条。以下是完整 graph 的真实记录，包含未走过的恢复分支。`));
+      information.append(html('p', `关联 edges：${edges.length} 条。列表列出每条边的条件和实际执行次数。`));
       const list = html('ul', '', 'graph-edge-list');
       for (const edge of edges) {
         const edgeKey = `${scope.id}:${edge.id}`; const count = evidence.edges.get(edgeKey)?.length ?? 0;

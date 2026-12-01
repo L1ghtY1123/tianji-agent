@@ -90,3 +90,4 @@ class WorkspaceAtlas:
                 'status': 'inside_sampled_workspace' if reachable else 'outside_sampled_workspace',
                 'limitation': 'finite_grid_position_prefilter_not_a_pose_or_path_guarantee'})
         return results
+

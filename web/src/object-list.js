@@ -26,7 +26,7 @@ export function createObjectList(container, {document: ownerDocument = globalThi
         details.open = graphOpen;
         graphDetails = details;
         const title = ownerDocument.createElement('summary');
-        title.textContent = policyGraph.id === 'terminal_failure_return' ? '失败回位收尾图' : '完整任务图（含失败收尾）';
+        title.textContent = '完整任务图';
         const tree = ownerDocument.createElement('div');
         tree.className = 'policy-tree';
         const versionStart = executionEvents.findLastIndex(event => ['skill_program', 'policy_revised'].includes(event.kind));

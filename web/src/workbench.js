@@ -1,5 +1,6 @@
 import './workbench.css';
 import {request} from './api.js';
+import {boundBaseUrl} from './base-view.js';
 
 const modules = {
   scene: async root => (await import('./simulation-scene.js')).mountSimulationScene(root),
@@ -7,10 +8,26 @@ const modules = {
   workspaces: async root => (await import('./workspace-page.js')).mountWorkspaces(root),
   replay: async (root, params) => (await import('./replay.js')).mountReplayPage(root, params),
   base: async root => {
-    const manifest = await request('/api/manifest');
     const frame = root.querySelector('iframe');
-    frame.src = manifest.base_url;
-    return {setActive() {}};
+    let epoch = 0;
+    let active = false;
+    return {async setActive(visible) {
+      if (active === visible) return;
+      active = visible;
+      const current = ++epoch;
+      frame.removeAttribute('src');
+      if (!active) return;
+      try {
+        const manifest = await request('/api/manifest');
+        const url = await boundBaseUrl(manifest, 'console_url');
+        if (active && epoch === current) {
+          root.querySelector('p').textContent = 'Base 设备控制台';
+          frame.src = url.href;
+        }
+      } catch (error) {
+        if (active && epoch === current) root.querySelector('p').textContent = error.message;
+      }
+    }};
   },
 };
 

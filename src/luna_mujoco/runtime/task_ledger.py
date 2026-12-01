@@ -106,13 +106,17 @@ class PolicyTaskProgress(TaskProgress):
             record['confirmed_observation_id'] = observation_id
         transfers.append(transfer)
         record.update(current_region=record.get('destination_ref', record['destination_id']), status='observed')
+        self.refresh_completion(identifier)
+        self.current_id = None
+        self.failure = None
+        self.ledger_revision += 1
+
+    def refresh_completion(self, identifier):
+        record = self.records[identifier]
         if self._entity_goal_satisfied(identifier):
             record['status'] = 'completed'
             if identifier not in self.completed_ids:
                 self.completed_ids.append(identifier)
-        self.current_id = None
-        self.failure = None
-        self.ledger_revision += 1
 
     def confirm_container_transfer(self, identifier, evidence):
         """Record the target container from the bound release receipt."""
@@ -130,21 +134,49 @@ class PolicyTaskProgress(TaskProgress):
                 or release.get('destination_id') != record.get('destination_id')):
             return False
         self.complete(identifier, observation_id=evidence['observation_id'], container_entry=evidence)
-        record['transport_status'] = evidence['placement_outcome']
+        record['transport_status'] = 'confirmed'
         return True
 
-    def _entity_goal_satisfied(self, identifier):
+    def _entity_goal_satisfied(self, identifier, *, require_landing=True):
         if self.task_spec is None:
             return False
         record = self.records[identifier]
+        landing = record.get('observed_landing') or {}
+        if landing.get('status') == 'outside' and landing.get('release_feedback_id') == record.get('release_feedback_id'):
+            return False
         actual = Counter(record.get('processing_history', []))
         task = self.object_tasks.get(record.get('root_input_id', identifier), self.task_spec)
+        from ..named_positions import IN_BOX
+        from ..demo_transfer_verification import valid_container_entry
+        entry = record.get('container_entry') or {}
+        bound_box = valid_container_entry(entry, identifier, record.get('destination_id'), record.get('release_feedback_id'))
+        if task.placement_position == IN_BOX or (not task.placement_position and bound_box):
+            entry = record.get('container_entry') or {}
+            if not valid_container_entry(entry, identifier, record.get('destination_id'), record.get('release_feedback_id')):
+                return False
+        elif require_landing and (task.placement_position or record.get('visual_release', {}).get('source') == 'bound_release_execution'):
+            from ..named_positions import ON_OBJECT, TABLE_NAME
+            proof = landing.get('measured_relation') or {}
+            named = task.placement_position == TABLE_NAME
+            required_source = 'post_release_decisions_rgbd' if named else 'post_release_measured_rgbd'
+            if (landing.get('status') != 'inside' or landing.get('source') != required_source
+                    or landing.get('position_name') != (task.placement_position or ON_OBJECT) or landing.get('target_id') != identifier
+                    or landing.get('destination_id') != record.get('destination_id') or not record.get('release_feedback_id')
+                    or landing.get('release_feedback_id') != record['release_feedback_id']
+                    or proof.get('status') != 'yes' or proof.get('source') != 'measured_rgbd_geometry'
+                    or not proof.get('measurement_digest') or not proof.get('observation_id')
+                    or proof.get('support_entity_id') != landing.get('support_entity_id')
+                    or proof.get('target_id') != identifier
+                    or proof.get('relation') != 'on'
+                    or any(proof.get(k) != landing.get(k) for k in ('observation_id', 'generation'))
+                    or named and (not landing.get('request_hash') or landing.get('selected_choice') != 'inside')):
+                return False
         required = Counter(task.processing)
         return (record.get('current_region') == task.destination_ref
                 and bool(record.get('confirmed_observation_id') or record.get('container_entry'))
                 and all(actual[name] >= count for name, count in required.items()))
 
-    def completed_input_ids(self):
+    def completed_input_ids(self, *, require_landing=True):
         result = set()
         for identifier in self.input_ids:
             current = identifier
@@ -154,9 +186,31 @@ class PolicyTaskProgress(TaskProgress):
                     raise ValueError('cyclic_entity_lineage')
                 visited.add(current)
                 current = self.records[current]['output_entity_id']
-            if current in self.records and self._entity_goal_satisfied(current):
+            if current in self.records and self._entity_goal_satisfied(current, require_landing=require_landing):
                 result.add(identifier)
         return result
+
+    def current_geometry_ids(self, registered_ids):
+        """Select current CAD measurements needed by outstanding transfers and their bound regions."""
+        task = self.task_spec
+        if task is None:
+            return set()
+        completed = self.completed_input_ids()
+        if task.scope == 'ids':
+            pending = set(task.target_refs) - completed
+        elif task.quantity is not None and len(completed) >= task.quantity:
+            return set()
+        else:
+            pending = {i for i in registered_ids if self.membership.get(i) != 'excluded'} - completed
+            pending.update(set(self.input_ids) - completed)
+        required = set(pending)
+        for identifier in pending:
+            spec = self.object_tasks.get(identifier, task)
+            required.update(v for v in (spec.source_ref, spec.destination_ref, spec.work_area_ref) if v)
+        for identifier, record in self.records.items():
+            if record.get('root_input_id') in pending and record.get('input_entity_id'):
+                required.add(identifier)
+        return required
 
     def register_product(self, product):
         identifier, source_id = product['id'], product['input_entity_id']
