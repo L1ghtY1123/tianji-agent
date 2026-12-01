@@ -45,11 +45,11 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
     if decisions_factory is not None:
         raise ValueError("legacy_decisions_factory_not_supported")
     load_dotenv(ROOT / ".env", override=False)
+    base_url = os.getenv('LUNA_BASE_URL', 'ws://127.0.0.1:8000')
     if simulation is None:
         from tianji_curobo.robot_geometry import robot_geometry_client
         from .base_client import BaseClient
         from .robot_runtime import RobotRuntime
-        base_url = os.getenv('LUNA_BASE_URL', 'http://127.0.0.1:8000')
         gateway = BaseClient(base_url, public_url=os.getenv('LUNA_BASE_PUBLIC_URL', base_url))
         simulation = RobotRuntime(gateway, robot_geometry_client())
     if algorithms is None:
@@ -82,7 +82,7 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
     from .simulation_scene_client import SimulationSceneClient
     from .scene_editor import SimulationSceneEditor
     from .scene_editor_api import scene_editor_router
-    scene_gateway = SimulationSceneClient(simulation.snapshot, scene_url=os.getenv('LUNA_SIMULATION_SCENE_URL'))
+    scene_gateway = SimulationSceneClient(simulation.snapshot, base_url=getattr(simulation, 'url', base_url))
     scene_editor = SimulationSceneEditor(scene_gateway)
     health_cache = {"at": 0., "value": {}}
     from .workspace import WorkspaceAtlas

@@ -114,6 +114,9 @@ class RobotRuntime:
     def viewer_asset(self, path):
         return self.gateway.viewer_asset(path)
 
+    def recording_views(self):
+        return self.gateway.recording_views()
+
     def recording_snapshot(self, known_revision=None):
         state = self.robot_snapshot(include_tcp=False)
         scene = self.gateway.viewer_scene()

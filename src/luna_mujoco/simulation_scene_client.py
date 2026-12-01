@@ -1,33 +1,27 @@
-"""Luna's scene configuration channel, separate from robot control and RGBD."""
+"""Manual simulation scene editing through the selected Base WebSocket."""
 import math
 import time
-from ipaddress import ip_address
-from urllib.parse import urlsplit
 
 import httpx
 
+from .base_client import BRIDGE_PATH
+from .base_transport import base_client, base_origin
+
 
 class SimulationSceneClient:
-    def __init__(self, robot_state, *, scene_url=None, transport=None):
+    def __init__(self, robot_state, *, base_url):
         self.robot_state = robot_state
-        self.scene_url = (scene_url or '').rstrip('/')
-        self.client = httpx.Client(timeout=10., trust_env=False, transport=transport)
+        origin = base_origin(base_url)
+        self.url = origin + BRIDGE_PATH + '/simulation-scene'
+        self.client = base_client(origin, BRIDGE_PATH + "/")
 
     def close(self):
         self.client.close()
 
-    def _origin(self, state):
+    @staticmethod
+    def _require_simulation(state):
         if state.get('runtime_mode') != 'simulation' or state.get('error'):
             raise ValueError('手工仿真场景仅可用于身份有效的仿真设备')
-        address = ip_address(state.get('robot_ip') or '')
-        if not self.scene_url:
-            host = f'[{address}]' if address.version == 6 else str(address)
-            return f'http://{host}:8767'
-        url = urlsplit(self.scene_url)
-        if (url.scheme != 'http' or url.username or url.password or url.path or url.query or url.fragment
-                or ip_address(url.hostname or '') != address):
-            raise ValueError('Simulation 场景地址必须指向当前 Base 发布的仿真机器人 IP')
-        return self.scene_url
 
     @staticmethod
     def _identity(state):
@@ -43,18 +37,25 @@ class SimulationSceneClient:
         if state.get('connected') and state.get('enable_state') != {'A': 0, 'B': 0}:
             raise ValueError('请先停止任务并禁用双臂，再修改场景')
 
-    def _request(self, method, url, **kwargs):
+    def _request(self, method, state, path='', **kwargs):
+        self._require_simulation(state)
+        identity = {key: state.get(key) for key in ('bridge_instance_id', 'robot_ip', 'session_id')}
         try:
-            response = self.client.request(method, url, **kwargs)
+            response = self.client.request(method, self.url + path, params=identity, **kwargs)
         except httpx.RequestError as error:
-            raise ValueError('Simulation 场景服务连接失败') from error
-        body = response.json()
+            raise ValueError('无法通过 Base 访问仿真场景') from error
+        try:
+            body = response.json()
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError as error:
+            raise ValueError(f'Base 场景接口返回无效响应（状态码 {response.status_code}）') from error
         if not response.is_success or body.get('ok') is not True:
-            raise ValueError(body.get('message') or body.get('error') or f'Simulation HTTP {response.status_code}')
+            raise ValueError(body.get('message') or body.get('error') or f'Base 场景状态码 {response.status_code}')
         return body
 
-    def _scene(self, origin):
-        scene = self._request('GET', origin + '/v1/scene')
+    def _scene(self, state):
+        scene = self._request('GET', state)
         if scene.get('provider') != 'tianji-simulation' or scene.get('runtime_mode') != 'simulation':
             raise ValueError('场景服务未提供有效的 Simulation 身份')
         return scene
@@ -64,7 +65,7 @@ class SimulationSceneClient:
         if state.get('runtime_mode') != 'simulation' or state.get('error'):
             return dict(ok=True, editable=False, runtime_mode=state.get('runtime_mode') or 'unknown',
                         message='手工场景仅在连接仿真时可用；真机和身份未知时禁用')
-        scene = self._scene(self._origin(state))
+        scene = self._scene(state)
         if self._identity(self.robot_state()) != self._identity(state):
             raise ValueError('设备身份已变化，请重新读取场景')
         try:
@@ -77,22 +78,15 @@ class SimulationSceneClient:
         state = self.robot_state()
         if expected_identity is not None and self._identity(state) != expected_identity:
             raise ValueError('设备身份在复位前已变化')
-        origin = self._origin(state)
         self._require_idle(state)
-        self._scene(origin)
-        current = self.robot_state()
-        if self._origin(current) != origin or self._identity(current) != self._identity(state):
-            raise ValueError('设备身份已变化，请重新读取场景')
-        self._require_idle(current)
-        return self._request('POST', origin + '/v1/scene/' + path, json=payload)
+        return self._request('POST', state, '/' + path, json=payload)
 
     def reset(self, expected_revision=None, *, initial_state=None):
         from .demo_scene import demo_observation_poses
 
         state = self.robot_state() if initial_state is None else initial_state
-        origin = self._origin(state)
         identity = self._identity(state)
-        initial_scene = self._scene(origin)
+        initial_scene = self._scene(state)
         expected = initial_scene['config_revision'] if expected_revision is None else expected_revision
         goals = demo_observation_poses()
         result = self._write('reset', {'expected_revision': expected}, expected_identity=identity)
@@ -102,7 +96,7 @@ class SimulationSceneClient:
             current = self.robot_state()
             if self._identity(current) != identity:
                 raise ValueError('设备身份在确认复位时已变化')
-            scene = self._scene(origin)
+            scene = self._scene(current)
             if scene.get('instance_id') != initial_scene.get('instance_id') or scene['config_revision'] != revision:
                 raise ValueError('等待复位时仿真实例或场景版本已变化')
             if scene.get('apply_error'):

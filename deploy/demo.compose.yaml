@@ -1,4 +1,4 @@
-name: tianji-luna-mujoco-guangyu
+name: tianji-agent-${TIANJI_AGENT_INSTANCE:-default}
 include:
 - path: ../../tianji-algorithms/deploy/luna-algorithms.compose.yaml
 services:
@@ -6,7 +6,7 @@ services:
     cpus: 1
     image: tianji-algorithm-curobo
     pull_policy: never
-    container_name: tianji-luna-curobo-guangyu
+    container_name: tianji-luna-curobo-${TIANJI_AGENT_INSTANCE:-default}
     gpus: all
     init: true
     shm_size: 2gb
@@ -45,9 +45,11 @@ services:
       start_period: 180s
   web:
     cpus: 1.5
-    image: tianji-luna:0.8.1-guangyu
+    image: ${TIANJI_AGENT_IMAGE:-tianji-agent:0.8.1}
     pull_policy: never
-    container_name: tianji-luna-web-guangyu
+    container_name: tianji-agent-web-${TIANJI_AGENT_INSTANCE:-default}
+    labels:
+      tianji.agent.web-revision: ${TIANJI_AGENT_WEB_REVISION:-unspecified}
     init: true
     restart: unless-stopped
     network_mode: host
@@ -60,9 +62,8 @@ services:
       LUNA_DECISIONS_CONFIG_FILE: /opt/jev/openai-config/decisions.json
       LUNA_DECISIONS_TIMEOUT_S: ${LUNA_DECISIONS_TIMEOUT_S:-90}
       LUNA_EXPERIMENT_DIR: /opt/jev/data/experiments
-      LUNA_BASE_URL: ${LUNA_BASE_URL:-http://127.0.0.1:8000}
+      LUNA_BASE_URL: ${LUNA_BASE_URL:-ws://127.0.0.1:8000}
       LUNA_BASE_PUBLIC_URL: ${LUNA_BASE_PUBLIC_URL:-http://127.0.0.1:8000}
-      LUNA_SIMULATION_SCENE_URL: ${LUNA_SIMULATION_SCENE_URL:-}
       LUNA_CUROBO_URL: http://127.0.0.1:8352
       LUNA_GRASPGEN_URL: http://127.0.0.1:8363
       LUNA_SAM3_URL: http://127.0.0.1:8362
@@ -73,8 +74,9 @@ services:
       TIANJI_ALGORITHMS_ROOT: /opt/tianji-algorithms
     tmpfs:
     - /opt/jev/web/node_modules:rw,exec,size=512m,uid=${LUNA_UID:-1000},gid=${LUNA_GID:-1000},mode=0755
+    - /opt/jev/web/dist:rw,size=32m,uid=${LUNA_UID:-1000},gid=${LUNA_GID:-1000},mode=0755
     volumes:
-    - ${OPENAI_CONFIG_DIR:-/home/guangyu/.config/openai-client}:/opt/jev/openai-config:ro
+    - ${OPENAI_CONFIG_DIR:-${HOME}/.config/openai-client}:/opt/jev/openai-config:ro
     - ../.env:/opt/jev/.env:ro
     - ../data:/opt/jev/data
     - ../src:/opt/jev/src:ro

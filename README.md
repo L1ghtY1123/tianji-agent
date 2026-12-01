@@ -1,14 +1,16 @@
-# Tianji Luna
+# Tianji Agent
+
+工作台支持真机与仿真。选择真机用 `bash start.sh real`，选择当前隔离仿真用 `bash start.sh simulation`。Base 和算法独立启动。完整命令见 [启动与连接](docs/base-integration.md)。
 
 只有双臂及三相机采集时的实测关节均在配置观测位姿 1° 范围内，才建立全局碰撞场景。其他位姿更新局部场景。局部更新关联同一实验、同一代次的上一版地图，补入当前可见的障碍和空间体素。未见且无移动记录的物体沿用原碰撞层。操作或观测已使位置失效的物体保留旧障碍并等待重测。首次局部观测只初始化部分地图。
 
 每次实验使用独立的 SQLite 实例库，第一个实例 ID 为 1，历史回放按运行 UUID 区分。
 
-机器人控制与 RGBD 采集统一经过 `tianji_base`，Luna 不再运行 MuJoCo。日常任务、录像和手工仿真场景看 Luna；设备与标定在 Base 配置。Luna 内嵌 Base 实测数字孪生，保留三相机、任务图、记忆和录像。FK 与自身点云过滤使用 cuRoboV2-Fast 0.9.0。启动步骤、同步门槛、当前验证与限制见 [Base 接入说明](docs/base-integration.md)。
+机器人控制与 RGBD 采集统一通过 WebSocket 访问 `tianji_base`，Agent 不再运行 MuJoCo。日常任务、录像和手工仿真场景看 Agent；真机标定在 Base 配置，仿真标定由 Simulation 提供。Agent 内嵌 Base 实测数字孪生，保留三相机、任务图、记忆和录像。FK 与自身点云过滤使用 cuRoboV2-Fast 0.9.0。启动步骤、同步门槛、当前验证与限制见 [Base 接入说明](docs/base-integration.md)。
 
-按真机/Simulation → Base → Luna 在各自项目手动分别启动，没有联合启动入口。Luna 根据配置的 Base 地址自动识别模式；真机模式禁止手工仿真场景。Luna 的独立场景适配器直接连接 Simulation，支持常见形状、CAD、多实例、颜色及逐物体重力；Base 不转发场景，其场景页仅编辑自己的数字孪生。当前启动命令与共享镜像来源见 [Base 接入说明](docs/base-integration.md)。
+按真机/Simulation → Base → Agent 在各自项目手动分别启动，没有联合启动入口。Agent 根据配置的 Base 地址自动识别模式；真机模式禁止手工仿真场景。Agent 的场景适配器通过所选 Base 编辑仿真，支持常见形状、CAD、多实例、颜色及逐物体重力。Simulation 保存物理场景，Base 提供实测机器人视图。当前启动命令与共享镜像来源见 [Base 接入说明](docs/base-integration.md)。
 
-所有 Luna 功能在同一工作台面板内使用，不另开 HTML。碰撞球和工作空间显示 Base 机器人本体；仿真每次启动默认 `observe`，Base 固定位姿和 Luna 观测目标一致。入口、启动命令与验收见 [工作台与 observe](docs/workbench-observe.md)。
+所有 Agent 功能在同一工作台面板内使用，不另开 HTML。碰撞球和工作空间显示 Base 机器人本体；仿真每次启动默认 `observe`，Base 固定位姿和 Agent 观测目标一致。入口、启动命令与验收见 [工作台与 observe](docs/workbench-observe.md)。
 
 迁移前的任务验收范围为同臂覆盖来源与固定目的地、固定 CAD 和放置配置；这些历史结果不代表新接入已通过完整任务验收。GraspGen 已取消额外 30 mm 伸入，按 A/B 夹爪前端 TCP 分别转换。实现、证据版本和关联修正见 [有限任务可靠性](docs/scoped-reliability-20261115.md)。
 
@@ -119,49 +121,21 @@ Luna 的 `data/` 只保留 `experiments/`（实验回放）、`runs/`（运行�
 
 ## 启动与关闭
 
-Ubuntu 日常入口固定为 `bash start.sh` 和 `bash stop.sh`，只管理 Luna 及其四个算法服务；启动命令会等待所选服务健康就绪。Simulation 和 Base 在各自项目手动启动，命令见 [Base 接入说明](docs/base-integration.md)。
+Ubuntu 依次启动选用的 Simulation 或真机 Base、算法服务和 Agent。仿真时在 Simulation 启动后单独启动仿真 Base。在 Agent 目录执行 `bash start.sh simulation` 或 `bash start.sh real`。`bash stop.sh` 关闭 Agent 网页服务。仿真与真机的完整命令、SSH 转发和停止命令见 [Base 接入说明](docs/base-integration.md)。
 
-```bash
-cd /home/guangyu/projects/tianji-luna-mujoco
-bash start.sh
-```
-
-网页与算法服务也可以分别管理。网页服务包括前端、API、Base 客户端与录像编码，算法服务包括 cuRobo、SAM3、GraspGen 和 FoundationPose。下面三种关闭方式按需选择；关闭整个 Luna 时只执行 `bash stop.sh`，不必把三条依次执行。
-
-```bash
-# 关闭网页服务
-bash scripts/web-service.sh stop
-
-# 关闭四个算法服务
-bash scripts/algorithms-service.sh stop
-
-# 关闭全部五个服务
-bash stop.sh
-```
-
-单独启动和查询状态使用同一入口。
-
-```bash
-bash scripts/web-service.sh start
-bash scripts/algorithms-service.sh start
-bash scripts/web-service.sh status
-bash scripts/algorithms-service.sh status
-```
-
-两个分组脚本都支持 `start|stop|status|logs`，共享 `scripts/demo-service.sh` 的执行逻辑，并显式指定各自的 Compose 服务集合。
-
-Windows 在本地项目目录打开工作台：
+在本机 PowerShell 按 Ubuntu 选择的模式打开网页。
 
 ```powershell
-cd C:\project\tianji-luna-mujoco
-.\open.cmd
+# 仿真
+& 'C:\project\tianji-agent\open.cmd' simulation
+& 'C:\project\tianji_base\open.cmd' simulation
+
+# 真机
+& 'C:\project\tianji-agent\open.cmd' real
+& 'C:\project\tianji_base\open.cmd' real
 ```
 
-也可以双击根目录 `open.cmd`。它自动复用或建立当前 guangyu 仿真所需的 SSH 转发，
-确认服务后打开 `http://127.0.0.1:8350`，同时准备内嵌 Base 使用的本机 8000 通道。
-Base 本地项目也提供同名 `open.cmd`。这些入口只处理浏览器访问，不启动或重启服务器服务；
-服务器仍按 Simulation → Base → Luna 分别执行 `bash start.sh`。
-工作台端口为 8350，cuRobo 服务端口为 8352。五个容器当前 CPU 配额总计 4 核。
+Agent 在本机 8350，仿真 Base 在 8000，真机 Base 在 18000。脚本负责建立和复用 SSH 转发。Agent 容器启动时从挂载的前端源码构建回放资源。后端与技能源码有变动时，等当前任务和实验归档完成再热更新。
 
 ## 开发与验证
 
@@ -327,7 +301,7 @@ verify_place 使用本次搬运已绑定的物体 ID 和目的地 ID。释放时
 ## 2026-11-10 RGBD 操作证据
 
 
-实验归档保存 graph、视频、观测图、时间记忆数据库、空间记忆和原始输入输出。RGBD、掩码、点云及轨迹数组按内容哈希共享，模型请求图片按原始字节共享。事件索引引用已有观测、模型调用和空间快照。机器人反馈随观测与执行数据保存，两路视频成功编码后清理中间帧。
+实验归档保存 graph、观测图、时间记忆数据库、空间记忆和原始输入输出。RGBD、掩码、点云及轨迹数组按内容哈希共享，模型请求图片按原始字节共享。事件索引引用已有观测、模型调用和空间快照。机器人反馈随观测与执行数据保存。真机关闭录像，在 Agent 控制台勾选「录制四视角视频」后，MuJoCo 提供同一时刻的外部、头部、左腕、右腕画面，Agent 分别保存为四个 MP4，成功编码后清理中间帧。
 
 二值事实判断按较大概率输出结果，P(true)>0.5 为 true，P(true)<0.5 为 false。概率仅作为审计证据，精确平分、拒答或无有效响应保留 unknown。
 

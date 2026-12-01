@@ -7,7 +7,7 @@ COPY web/ ./
 RUN pnpm build
 
 FROM python:3.12-slim@sha256:64695412729fbe8cf054511723820c82bbe5a077d4a6b4070cd4a7225d3422ce AS runtime
-LABEL org.opencontainers.image.title="tianji-luna-mujoco-guangyu"
+LABEL org.opencontainers.image.title="tianji-agent"
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/jev/src:/opt/tianji-algorithms/services TIANJI_ALGORITHMS_ROOT=/opt/tianji-algorithms HOME=/tmp PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 WORKDIR /opt/jev
 RUN apt-get update && apt-get install --no-install-recommends -y ffmpeg && rm -rf /var/lib/apt/lists/*
@@ -23,7 +23,7 @@ RUN node --version
 COPY assets/ ./assets/
 COPY resources/ ./resources/
 COPY skill_catalog/ ./skill_catalog/
-COPY --from=frontend /build/web/dist ./web/dist
+COPY --chown=1000:1000 --from=frontend /build/web/dist ./web/dist
 COPY --from=frontend /build/web/node_modules ./.web-node_modules
 COPY deploy/run-web.sh deploy/run-demo.sh ./deploy/
 RUN mkdir -p data && chown 1000:1000 data

@@ -1,6 +1,9 @@
-"""Record Base display snapshots and RGB previews without replaying robot actions."""
+"""Record synchronized views from Base and encode experiment videos."""
 
+import base64
+from functools import partial
 import gzip
+from io import BytesIO
 import json
 import math
 import os
@@ -11,12 +14,15 @@ import threading
 import time
 from pathlib import Path
 
+import httpx
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
+
+from .video_scheduling import offline_encoder
 
 SCENE_FPS = 15
-CAMERA_FPS = 2
-CAMERA_ORDER = ("2", "3", "1")
+CAMERA_FPS = 2  # Archived three-camera composites.
+RECORDING_VIEWS = ("overview", "head", "left_wrist", "right_wrist")
 
 
 def _write_json(path, value):
@@ -51,25 +57,6 @@ def resample_frames(packets, duration_s, fps):
         yield timestamp, previous
 
 
-def stitch_cameras(views):
-    """Left wrist 2, head 3, right wrist 1; preserve aspect with black padding."""
-    strip = Image.new("RGB", (1920, 480))
-    for index, camera_id in enumerate(CAMERA_ORDER):
-        if camera_id not in views:
-            continue
-        rgb = np.asarray(views[camera_id]["rgb"])
-        if rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.dtype != np.uint8:
-            raise ValueError(f"camera {camera_id} must supply uint8 RGB pixels")
-        tile = ImageOps.contain(Image.fromarray(rgb), (640, 480), Image.Resampling.LANCZOS)
-        strip.paste(tile, (index * 640 + (640 - tile.width) // 2, (480 - tile.height) // 2))
-    draw = ImageDraw.Draw(strip)
-    font = ImageFont.load_default(size=22)
-    for index, label in enumerate(("LEFT WRIST / 2", "HEAD / 3", "RIGHT WRIST / 1")):
-        draw.rectangle((index * 640, 0, (index + 1) * 640, 34), fill="black")
-        draw.text((index * 640 + 16, 5), label, font=font, fill="white")
-    return strip
-
-
 def _elapsed_overlay(image, timestamp):
     image = image.copy()
     draw = ImageDraw.Draw(image)
@@ -80,7 +67,7 @@ def _elapsed_overlay(image, timestamp):
 
 
 class VideoRecorder:
-    """A run owns its files, two sampling threads, and a blocking finish boundary."""
+    """Sample four RGB views of the same frozen simulation frame."""
 
     def __init__(self, directory: Path, simulation, started_at: float, generation: int):
         self.directory = Path(directory)
@@ -88,7 +75,7 @@ class VideoRecorder:
         self.started_at = started_at
         self.generation = generation
         self._stop = threading.Event()
-        self._threads = []
+        self._thread = None
         self._lock = threading.Lock()
         self._finish_lock = threading.Lock()
         self._errors = []
@@ -96,8 +83,8 @@ class VideoRecorder:
         self._result = None
         self._recording = None
         self._started = False
-        self._stats = {kind: {"sample_count": 0, "first_t_s": None, "last_t_s": None, "max_gap_s": 0.}
-                       for kind in ("scene", "cameras")}
+        self._stats = {view: {"sample_count": 0, "first_t_s": None, "last_t_s": None, "max_gap_s": 0.}
+                       for view in RECORDING_VIEWS}
 
     def _error(self, stage, error):
         with self._lock:
@@ -108,30 +95,16 @@ class VideoRecorder:
             raise RuntimeError("video recorder has already started")
         self._started = True
         try:
-            (self.directory / "videos" / "camera_frames").mkdir(parents=True, exist_ok=True)
-            snapshot = self.simulation.recording_snapshot()
-            self._check_generation(snapshot)
-            from .base_recording import freeze_renderer
-            renderer = freeze_renderer(self.simulation, self.directory, snapshot['base_scene'])
-            self._recording = {'schema_version': 4, 'source': 'tianji_base', 'generation': self.generation,
-                'geometry_manifest': {'revision': snapshot['manifest_revision'], 'geometries': [], 'meshes': {}},
-                'geometry_revisions': {}, 'geometry_updates': [], 'base_renderer': renderer,
-                'camera_order': list(CAMERA_ORDER), 'clock': 'monotonic_seconds_since_run_start',
-                'scene_resampling': 'previous_measured_frame_hold', 'camera_resampling': 'previous_frame_hold',
-                'before_first_capture': 'black', 'after_last_capture': 'last_frame_hold',
-                'geometry_target_fps': SCENE_FPS, 'camera_max_fps': CAMERA_FPS}
+            (self.directory / "videos" / "recording_frames").mkdir(parents=True, exist_ok=True)
+            self._recording = {"schema_version": 5, "source": "simulation_recording_views",
+                               "generation": self.generation, "sizes": {}, "fps": SCENE_FPS,
+                               "clock": "monotonic_seconds_since_run_start"}
             _write_json(self.directory / "videos" / "recording.json", self._recording)
-            for name, target in (("geometry", self._sample_geometry), ("preview", self._sample_preview)):
-                thread = threading.Thread(target=target, name=f"experiment-{name}", daemon=True)
-                thread.start()
-                self._threads.append(thread)
-        except Exception as error:  # noqa: BLE001 - recording failures must not stop the task.
+            self._thread = threading.Thread(target=self._sample_views, name="experiment-recording-views", daemon=True)
+            self._thread.start()
+        except Exception as error:
             self._error("start recording", error)
             self.stop()
-
-    def _check_generation(self, snapshot):
-        if snapshot["generation"] != self.generation:
-            raise RuntimeError("Base robot session changed during recording")
 
     def _observe_time(self, kind, timestamp):
         stats = self._stats[kind]
@@ -142,60 +115,65 @@ class VideoRecorder:
         stats["last_t_s"] = timestamp
         stats["sample_count"] += 1
 
-    def _sample_geometry(self):
-        try:
-            revision = self._recording["geometry_manifest"]["revision"]
-            with gzip.open(self.directory / "frames.jsonl.gz", "wt", encoding="utf-8", compresslevel=1) as output:
-                deadline = time.monotonic()
-                while not self._stop.is_set():
-                    snapshot = self.simulation.recording_snapshot(revision)
-                    captured_at = time.monotonic()
-                    if self._stop.is_set():
-                        break
-                    self._check_generation(snapshot)
-                    timestamp = max(0., captured_at - self.started_at)
-                    if snapshot['manifest_revision'] != revision:
-                        raise RuntimeError('base_geometry_changed_during_recording')
-                    packet = {'t_s': timestamp, 'sim_time': snapshot['time'], 'generation': self.generation,
-                              'manifest_revision': revision, 'geometry_poses': [], 'arms': snapshot['arms'],
-                              'base_scene': snapshot['base_scene']}
-                    output.write(json.dumps(packet, separators=(",", ":")) + "\n")
-                    output.flush()
-                    self._observe_time("scene", timestamp)
-                    deadline = max(deadline + 1 / SCENE_FPS, time.monotonic())
-                    self._stop.wait(max(0., deadline - time.monotonic()))
-        except Exception as error:  # noqa: BLE001 - thread failures are reported in the run manifest.
-            self._error("geometry sampling", error)
+    def _save_views(self, group, index):
+        sizes = self._recording["sizes"]
+        for view in RECORDING_VIEWS:
+            raw = base64.b64decode(group["views"][view], validate=True)
+            with Image.open(BytesIO(raw)) as image:
+                if image.format != "JPEG" or not raw.endswith(b"\xff\xd9"):
+                    raise ValueError("Invalid JPEG recording frame for " + view)
+                size = list(image.size)
+            if view in sizes and sizes[view] != size:
+                raise ValueError("Recording resolution changed for " + view)
+            sizes[view] = size
+            path = self.directory / "videos" / "recording_frames" / f"{index}-{view}.jpg"
+            path.write_bytes(raw)
 
-    def _sample_preview(self):
+    def _sample_views(self):
+        identity = None
+        first_capture = last_capture = last_sequence = None
+        first_time = 0.
         try:
-            with (self.directory / "videos" / "camera_frames.jsonl").open("w", encoding="utf-8") as output:
-                previous_id = None
+            with (self.directory / "videos" / "recording_frames.jsonl").open("x", encoding="utf-8") as output:
                 while not self._stop.is_set():
-                    requested_at = time.monotonic()
-                    preview = self.simulation.preview_rgb()
+                    deadline = time.monotonic() + 1 / SCENE_FPS
+                    try:
+                        group = self.simulation.recording_views()
+                    except httpx.HTTPStatusError as error:
+                        if error.response.status_code not in (502, 503, 504):
+                            raise
+                        self._stop.wait(.1)
+                        continue
+                    except httpx.TransportError:
+                        self._stop.wait(.1)
+                        continue
                     if self._stop.is_set():
                         break
-                    if preview is not None and preview["preview_frame_id"] != previous_id:
-                        self._check_generation(preview)
-                        timestamp = preview["captured_monotonic_s"] - self.started_at
-                        # The shared cache can still contain a frame from before this run.
-                        if timestamp >= 0:
-                            index = self._stats["cameras"]["sample_count"]
-                            path = f"videos/camera_frames/{index:08d}.jpg"
-                            stitch_cameras(preview["views"]).save(self.directory / path, quality=90)
-                            packet = {"t_s": timestamp, "sim_time": preview["time"],
-                                      "received_t_s": time.monotonic() - self.started_at,
-                                      "generation": self.generation, "frame_id": preview["preview_frame_id"],
-                                      "manifest_revision": preview.get("manifest_revision"),
-                                      "path": path, "camera_order": list(CAMERA_ORDER)}
-                            output.write(json.dumps(packet, separators=(",", ":")) + "\n")
-                            output.flush()
-                            self._observe_time("cameras", timestamp)
-                        previous_id = preview["preview_frame_id"]
-                    self._stop.wait(max(0., requested_at + 1 / CAMERA_FPS - time.monotonic()))
-        except Exception as error:  # noqa: BLE001 - thread failures are reported in the run manifest.
-            self._error("preview sampling", error)
+                    received = time.monotonic()
+                    source = (group["bridge_instance_id"], group["simulation_instance_id"])
+                    stamp, sequence = group["capture_us"], group["sequence"]
+                    if identity is None:
+                        first_time = received - self.started_at - group["age_ms"] / 1000.
+                        if first_time < 0:
+                            self._stop.wait(.05)
+                            continue
+                        first_capture, identity = stamp, source
+                        self._recording.update(bridge_instance_id=source[0], simulation_instance_id=source[1])
+                    if source != identity:
+                        raise RuntimeError("Recording device changed")
+                    if sequence != last_sequence:
+                        if last_capture is not None and (stamp <= last_capture or sequence < last_sequence):
+                            raise ValueError("Recording frame order regressed")
+                        timestamp = first_time + (stamp - first_capture) / 1e6
+                        self._save_views(group, sequence)
+                        output.write(json.dumps({"t_s": timestamp, "sequence": sequence, "capture_us": stamp}) + "\n")
+                        output.flush()
+                        for view in RECORDING_VIEWS:
+                            self._observe_time(view, timestamp)
+                        last_sequence, last_capture = sequence, stamp
+                    self._stop.wait(max(0., deadline - time.monotonic()))
+        except Exception as error:
+            self._error("recording views", error)
 
     def stop(self):
         """Freeze the run end time and signal sampling without waiting for GL or disk."""
@@ -210,16 +188,16 @@ class VideoRecorder:
             if self._result is not None:
                 return self._result
             self.stop()
-            for thread in self._threads:
-                thread.join()
+            if self._thread is not None and self._thread.ident is not None:
+                self._thread.join()
             duration = max(0., self._ended_at - self.started_at)
-            for kind, limit in (("scene", 1.), ("cameras", 5.)):
-                stats = self._stats[kind]
-                if stats["sample_count"]:
-                    gap = max(stats["max_gap_s"], stats["first_t_s"], duration - stats["last_t_s"])
-                    stats["max_unobserved_s"] = gap
-                    if gap > limit:
-                        self._errors.append(f"{kind} capture gap of {gap:.2f}s exceeded {limit:.1f}s")
+            stats = self._stats["overview"]
+            if stats["sample_count"]:
+                gap = max(stats["max_gap_s"], stats["first_t_s"], duration - stats["last_t_s"])
+                for stream in self._stats.values():
+                    stream["max_unobserved_s"] = gap
+                if gap > 1.:
+                    self._errors.append(f"recording capture gap of {gap:.2f}s exceeded 1.0s")
             encoded = {"video_status": "failed", "errors": []}
             try:
                 if self._recording is None:
@@ -235,7 +213,7 @@ class VideoRecorder:
                 status = "partial"
             self._result = {**encoded, "video_status": status, "errors": errors,
                             "duration_s": duration, "streams": self._stats}
-            if all(kind in encoded.get('videos', {}) for kind in ('scene', 'cameras')):
+            if set(encoded.get('videos', {})) == set(RECORDING_VIEWS):
                 try:
                     self._discard_encoding_inputs()
                 except OSError as error:
@@ -243,17 +221,17 @@ class VideoRecorder:
             return self._result
 
     def _discard_encoding_inputs(self):
-        """Keep completed videos and their metadata after both encodes succeed."""
+        """Remove temporary inputs after successful encoding."""
         root = self.directory.resolve()
-        frames = root / 'videos' / 'camera_frames'
+        frames = root / 'videos' / 'recording_frames'
         if not frames.is_symlink() and frames.is_dir() and frames.resolve().is_relative_to(root):
             for path in frames.glob('*.jpg'):
                 path.unlink()
             if not any(frames.iterdir()):
                 frames.rmdir()
-        for name in ('frames.jsonl.gz', 'videos/camera_frames.jsonl', 'videos/recording.json',
-                     'videos/result.json', 'videos/encoding.log', 'videos/scene.ffmpeg.log',
-                     'videos/cameras.ffmpeg.log'):
+        names = ["videos/recording_frames.jsonl", "videos/recording.json", "videos/result.json", "videos/encoding.log"]
+        names.extend(f"videos/{view}.ffmpeg.log" for view in RECORDING_VIEWS)
+        for name in names:
             path = root / name
             if path.resolve().is_relative_to(root) and not path.is_symlink():
                 path.unlink(missing_ok=True)
@@ -280,7 +258,7 @@ def encode_videos(directory):
     return json.loads((directory / "videos" / "result.json").read_text(encoding="utf-8"))
 
 
-def _encode_rgb(frames, destination, fps, size, ffmpeg):
+def _encode_rgb(frames, destination, fps, size, ffmpeg, *, wait_for_idle=None):
     temporary = destination.with_suffix(".mp4.tmp")
     log_path = destination.with_suffix(".ffmpeg.log")
     command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo",
@@ -292,12 +270,16 @@ def _encode_rgb(frames, destination, fps, size, ffmpeg):
         with log_path.open("wb") as log:
             process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
             try:
+                if wait_for_idle is not None:
+                    wait_for_idle()
                 for rgb in frames:
                     pixels = np.asarray(rgb, dtype=np.uint8)
                     if pixels.shape != (size[1], size[0], 3):
                         raise ValueError("RGB frame dimensions do not match encoder dimensions")
                     process.stdin.write(pixels.tobytes())
                     count += 1
+                    if wait_for_idle is not None:
+                        wait_for_idle()
                 process.stdin.close()
                 if process.wait() != 0:
                     raise RuntimeError(f"ffmpeg failed; see {log_path.name}")
@@ -315,6 +297,17 @@ def _encode_rgb(frames, destination, fps, size, ffmpeg):
 
 
 def _scene_images(directory, recording):
+    if recording.get("source") == "mujoco_overview":
+        image = Image.new("RGB", tuple(recording["scene_size"]))
+        previous = None
+        packets = _read_packets(directory / "videos/scene_frames/frames.jsonl")
+        for timestamp, packet in resample_frames(packets, recording["duration_s"], SCENE_FPS):
+            if packet is not None and packet is not previous:
+                with Image.open(directory / packet["path"]) as frame:
+                    image = frame.convert("RGB")
+                previous = packet
+            yield _elapsed_overlay(image, timestamp)
+        return
     from .base_recording import render_recorded_scenes
 
     if recording.get('source') != 'tianji_base':
@@ -337,12 +330,35 @@ def _camera_images(directory, recording):
         yield _elapsed_overlay(image, timestamp)
 
 
-def _encode_recording(directory, ffmpeg):
+def _recorded_view_images(directory, recording, *, view):
+    packets = _read_packets(directory / "videos" / "recording_frames.jsonl")
+    width, height = recording["sizes"][view]
+    size = (width + width % 2, height + height % 2)
+    image = Image.new("RGB", size)
+    last_sequence = None
+    for timestamp, packet in resample_frames(packets, recording["duration_s"], recording["fps"]):
+        if packet is not None and packet["sequence"] != last_sequence:
+            last_sequence = packet["sequence"]
+            path = directory / "videos" / "recording_frames" / f"{last_sequence}-{view}.jpg"
+            with Image.open(path) as frame:
+                image.paste(frame.convert("RGB"), (0, 0))
+        yield _elapsed_overlay(image, timestamp)
+
+
+def _encode_recording(directory, ffmpeg, wait_for_idle=None):
     recording = json.loads((directory / "videos" / "recording.json").read_text(encoding="utf-8"))
     errors = []
     videos = {}
-    for kind, size, fps, factory in (("scene", (1280, 720), SCENE_FPS, _scene_images),
-                                     ("cameras", (1920, 480), CAMERA_FPS, _camera_images)):
+    tracks = [("scene", tuple(recording.get("scene_size", (1280, 720))), SCENE_FPS, _scene_images)]
+    if recording.get("source") == "simulation_recording_views":
+        tracks = []
+        for view in RECORDING_VIEWS:
+            width, height = recording["sizes"].get(view, (0, 0))
+            size = (width + width % 2, height + height % 2)
+            tracks.append((view, size, recording["fps"], partial(_recorded_view_images, view=view)))
+    elif "cameras" in recording["streams"]:
+        tracks.append(("cameras", (1920, 480), CAMERA_FPS, _camera_images))
+    for kind, size, fps, factory in tracks:
         try:
             stats = recording["streams"][kind]
             if not stats["sample_count"]:
@@ -352,17 +368,18 @@ def _encode_recording(directory, ffmpeg):
                 raise RuntimeError(f"no captured {kind} sample reaches the video timeline")
             frames = factory(directory, recording)
             try:
-                count = _encode_rgb(frames, directory / "videos" / f"{kind}.mp4", fps, size, ffmpeg)
+                count = _encode_rgb(frames, directory / "videos" / f"{kind}.mp4", fps, size, ffmpeg, wait_for_idle=wait_for_idle)
             finally:
                 frames.close()
-            videos[kind] = {"path": f"videos/{kind}.mp4", "fps": fps, "width": size[0], "height": size[1],
+            videos[kind] = {"source": "camera_frames" if kind == "cameras" else recording.get("source"),
+                            "path": f"videos/{kind}.mp4", "fps": fps, "width": size[0], "height": size[1],
                             "frame_count": count, "duration_s": count / fps,
                             "initial_blank_s": math.ceil(stats["first_t_s"] * fps) / fps,
                             "last_frame_hold_s": max(0., recording["duration_s"] - stats["last_t_s"]),
                             "end_padding_s": max(0., count / fps - recording["duration_s"])}
         except Exception as error:  # noqa: BLE001 - preserve the other independently encoded video.
             errors.append(f"{kind} encoding: {type(error).__name__}: {error}")
-    status = "ready" if len(videos) == 2 else "partial" if videos else "failed"
+    status = "ready" if len(videos) == len(tracks) else "partial" if videos else "failed"
     return {"video_status": status, "errors": errors, "videos": videos}
 
 
@@ -372,5 +389,9 @@ if __name__ == "__main__":
     if sys.platform.startswith("linux"):
         # Offline replay must yield CPU to a new live task in this container.
         os.nice(19)
+        # Software-rendered Chromium uses many threads and shares Luna's CPU quota.
+        os.sched_setaffinity(0, {max(os.sched_getaffinity(0))})
     destination = Path(sys.argv[2])
-    _write_json(destination / "videos" / "result.json", _encode_recording(destination, sys.argv[3]))
+    root = destination.parent.parent if destination.parent.name == '.pending' else destination.parent
+    with offline_encoder(root) as wait_for_idle:
+        _write_json(destination / "videos" / "result.json", _encode_recording(destination, sys.argv[3], wait_for_idle))

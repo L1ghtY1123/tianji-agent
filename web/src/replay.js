@@ -111,6 +111,10 @@ export function mountReplayPage(root, parameters) {
     objects: [], objectsId: null,
   };
   const tracks = [
+    { name: 'overview', path: 'videos/overview.mp4', label: '外部视角' },
+    { name: 'head', path: 'videos/head.mp4', label: '头部相机' },
+    { name: 'left_wrist', path: 'videos/left_wrist.mp4', label: '左腕相机' },
+    { name: 'right_wrist', path: 'videos/right_wrist.mp4', label: '右腕相机' },
     { name: 'scene', path: 'videos/scene.mp4', label: '主场景' },
     { name: 'cameras', path: 'videos/cameras.mp4', label: '三相机' },
   ].map(track => ({ ...track, video: byId(`${track.name}-video`), available: false }));
@@ -285,9 +289,14 @@ export function mountReplayPage(root, parameters) {
     const ready = tracks.filter(track => track.available && track.video.readyState > 0 && !track.video.error);
     byId('video-status').textContent = `${label}${manifest.busy ? '；正在写入实验，完成后可保存或导出。' : ''}`;
     byId('play-pause').disabled = ready.length === 0;
+    root.querySelector('.video-grid').classList.toggle('four-views', manifest.video_tracks?.includes('overview') ?? false);
     for (const track of tracks) {
       const message = byId(`${track.name}-video-message`);
       const detail = byId(`${track.name}-video-status`);
+      const enabled = Array.isArray(manifest.video_tracks) ? manifest.video_tracks.includes(track.name)
+        : manifest.record_video !== false && ['scene', 'cameras'].includes(track.name);
+      track.video.closest('figure').hidden = !enabled && !track.available;
+      if (!enabled && !track.available) continue;
       if (!track.available) {
         message.hidden = false;
         message.textContent = manifest.record_video === false ? '未启用视频录制' : ['recording', 'encoding', 'pending'].includes(status) ? '视频正在生成，请稍候…' : '没有此视频文件';

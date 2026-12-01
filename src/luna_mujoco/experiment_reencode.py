@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from .experiment_video import encode_videos
+from .experiment_video import RECORDING_VIEWS, encode_videos
 from .experiments import write_json
 
 
@@ -42,8 +42,8 @@ def reencode_archive(directory):
             ("video-metadata.json", "video-metadata-before.json"),
             ("videos/result.json", "result-before.json"),
             ("videos/encoding.log", "encoding-before.log"),
-            ("videos/scene.ffmpeg.log", "scene-before.ffmpeg.log"),
-            ("videos/cameras.ffmpeg.log", "cameras-before.ffmpeg.log"),
+            *((f"videos/{name}.ffmpeg.log", f"{name}-before.ffmpeg.log")
+              for name in (*RECORDING_VIEWS, "scene", "cameras")),
         ]:
             if (directory / source).is_file():
                 shutil.copyfile(directory / source, audit / backup)

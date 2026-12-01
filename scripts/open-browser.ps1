@@ -1,20 +1,22 @@
+param(
+    [ValidateSet('simulation', 'real')]
+    [string]$Mode = 'simulation',
+    [string]$SshTarget = $env:TIANJI_SSH_TARGET
+)
 $ErrorActionPreference = 'Stop'
 
 function Connect-WebTunnel([int]$Port, [string]$Target) {
     if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
         return
     }
-    $key = Join-Path $env:USERPROFILE '.ssh\codex_tianji_audit'
-    if (-not (Test-Path -LiteralPath $key -PathType Leaf)) {
-        throw "SSH key not found: $key"
+    if ([string]::IsNullOrWhiteSpace($SshTarget) -or $SshTarget -notmatch '^[a-zA-Z0-9_][a-zA-Z0-9_.@:\[\]-]*$') {
+        throw 'Set TIANJI_SSH_TARGET to your SSH host alias or user@host.'
     }
     $forward = '127.0.0.1:{0}:{1}' -f $Port, $Target
-    $sshArguments = @('-N', '-L', $forward, '-i', ('"{0}"' -f $key),
-        '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+    $sshArguments = @('-N', '-L', $forward, '-o', 'BatchMode=yes',
         '-o', 'ExitOnForwardFailure=yes', '-o', 'ConnectTimeout=8',
-        '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3',
-        'guangyu@192.168.3.4')
-    $tunnel = Start-Process -FilePath (Get-Command ssh.exe).Source -ArgumentList $sshArguments -WindowStyle Hidden -PassThru
+        '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', $SshTarget)
+    $tunnel = Start-Process -FilePath (Get-Command ssh.exe).Source -ArgumentList $sshArguments -WindowStyle Hidden -WorkingDirectory $env:SystemRoot -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     while ([DateTime]::UtcNow -lt $deadline) {
         $tunnel.Refresh()
@@ -31,20 +33,35 @@ function Connect-WebTunnel([int]$Port, [string]$Target) {
 }
 
 try {
-    # The embedded Base console needs its own local forwarding as well.
-    Connect-WebTunnel 8000 '172.29.79.2:8000'
     Connect-WebTunnel 8350 '127.0.0.1:8350'
-    $state = Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/extensions/jodell.robot-bridge/v1/state' -TimeoutSec 10
-    if ($state.ok -ne $true -or $state.runtime_mode -ne 'simulation' -or $state.robot_ip -ne '172.29.79.3') {
-        throw 'Local port 8000 is not the configured simulation Base; existing connections were left unchanged.'
+    $agent = 'http://127.0.0.1:8350'
+    $state = Invoke-RestMethod -Uri "$agent/api/state" -TimeoutSec 10
+    if ($state.simulation.runtime_mode -notin @('real', 'simulation')) {
+        Write-Warning "Agent is online. Base has no fresh mode or feedback. Opening experiment replay."
+        Start-Process "$agent/#replay"
+        return
     }
-    $progress = Invoke-RestMethod -Uri 'http://127.0.0.1:8350/api/run-progress' -TimeoutSec 10
-    if ($progress.PSObject.Properties.Name -notcontains 'run' -or $progress.PSObject.Properties.Name -notcontains 'server_time') {
-        throw 'Local port 8350 is not the Luna service; existing connections were left unchanged.'
+    if ($state.simulation.runtime_mode -ne $Mode) {
+        throw "Agent reports '$($state.simulation.runtime_mode)'; requested '$Mode'. Check the Base and Agent startup modes."
     }
-    Start-Process 'http://127.0.0.1:8350'
+    $manifest = Invoke-RestMethod -Uri "$agent/api/manifest" -TimeoutSec 10
+    $public = [Uri]$manifest.base_url
+    if ($public.Scheme -ne 'http' -or -not $public.IsLoopback) {
+        throw "The configured browser Base URL is not local: $public"
+    }
+    $serverBase = [Uri]$state.simulation.base_url
+    if (-not $serverBase.IsAbsoluteUri -or $serverBase.Scheme -ne 'http' -or $serverBase.UserInfo) {
+        throw 'Agent did not return a valid Base endpoint for forwarding.'
+    }
+    $target = '{0}:{1}' -f $serverBase.Host, $serverBase.Port
+    Connect-WebTunnel $public.Port $target
+    $bridge = Invoke-RestMethod -Uri "$($public.GetLeftPart([UriPartial]::Authority))/api/extensions/jodell.robot-bridge/v1/state" -TimeoutSec 10
+    if ($bridge.ok -ne $true -or $bridge.runtime_mode -ne $Mode -or $bridge.robot_ip -ne $state.simulation.robot_ip) {
+        throw "Local port $($public.Port) reaches a different Base. Check the SSH tunnel for that port."
+    }
+    Start-Process $agent
 }
 catch {
-    Write-Error ("Cannot open Luna. Start Simulation, Base and Luna on the server first. " + $_.Exception.Message) -ErrorAction Continue
+    Write-Error ("Cannot open Tianji Agent. " + $_.Exception.Message) -ErrorAction Continue
     exit 1
 }

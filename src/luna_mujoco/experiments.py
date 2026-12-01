@@ -380,12 +380,16 @@ class ExperimentStore:
         self._validate_id(run_id)
         created = datetime.now(UTC).isoformat()
         pending = options.save_mode == "ask"
+        runtime_mode = (config.get('initial_robot_feedback') or {}).get('runtime_mode')
+        from .experiment_video import RECORDING_VIEWS
+        record_scene = options.record_video and runtime_mode == 'simulation'
         directory = self.root / ".pending" / run_id if pending else self.root / run_id
         directory.mkdir(parents=True, exist_ok=False)
         manifest = {"schema_version": 1, "id": run_id, "name": options.name.strip() or instruction,
                     "instruction": instruction, "created_at": created, "status": "running",
-                    "retention": "pending" if pending else "saved", "record_video": options.record_video,
-                    "video_status": "recording" if options.record_video else "disabled", "errors": [],
+                    "retention": "pending" if pending else "saved", "record_video": record_scene,
+                    "video_tracks": list(RECORDING_VIEWS) if record_scene else [], "runtime_mode": runtime_mode,
+                    "video_status": "recording" if record_scene else "disabled", "errors": [],
                     "time_basis": "monotonic_seconds_since_task_start", "recording_complete": False}
         write_json(directory / "manifest.json", manifest)
         try:
@@ -399,7 +403,7 @@ class ExperimentStore:
             archive_value(directory, "config", config)
             session = ExperimentSession(directory, manifest, simulation, self.video_factory)
         except Exception as error:
-            manifest.update(status="failed", finalized=True, video_status="failed" if options.record_video else "disabled")
+            manifest.update(status="failed", finalized=True, video_status="failed" if record_scene else "disabled")
             manifest["errors"].append("experiment_start_failed:" + type(error).__name__)
             write_json(directory / "manifest.json", manifest)
             raise

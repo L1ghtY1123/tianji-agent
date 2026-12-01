@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import httpx
+from .base_transport import base_client, base_origin
 import numpy as np
 from PIL import Image
 
@@ -263,11 +264,10 @@ def add_capture_grippers(arms, measurements, session_id):
 
 
 class BaseClient:
-    def __init__(self, url, *, public_url=None, transport=None, poll_interval=.05, stale_after=.75):
-        self.endpoint = url.rstrip('/')
-        self.public_url = (public_url or url).rstrip('/')
-        self.client = httpx.Client(base_url=url.rstrip("/") + BRIDGE_PATH + "/", transport=transport,
-                                   timeout=httpx.Timeout(10., connect=2.), trust_env=False)
+    def __init__(self, url, *, public_url=None, poll_interval=.05, stale_after=.75):
+        self.endpoint = base_origin(url)
+        self.public_url = base_origin(public_url or url)
+        self.client = base_client(self.endpoint, BRIDGE_PATH + "/")
         self.client_id = "tianji-luna-" + uuid.uuid4().hex
         self.poll_interval, self.stale_after = poll_interval, stale_after
         self._lock = threading.RLock()
@@ -493,6 +493,9 @@ class BaseClient:
     def latest_rgbd(self):
         with self._lock:
             return detached_capture(self._capture)
+
+    def recording_views(self):
+        return self._request("GET", "recording-views")
 
     def preview_rgb(self):
         packet = self._request('GET', 'preview')

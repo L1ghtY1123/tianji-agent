@@ -126,8 +126,10 @@ function renderControls() {
   byId('instruction').disabled = controls.editDisabled;
   for (const id of ['experiment-name', 'record-video', 'experiment-save-mode']) byId(id).disabled = controls.editDisabled;
   const saveDisabled = byId('experiment-save-mode').value === 'none';
-  byId('record-video').disabled = controls.editDisabled || saveDisabled;
-  byId('record-video-label').textContent = saveDisabled ? '不录视频' : '录制视频';
+  const canRecord = state.snapshot?.runtime_mode === 'simulation';
+  byId('record-video').disabled = controls.editDisabled || saveDisabled || !canRecord;
+  byId('record-video').closest('label').hidden = !canRecord;
+  byId('record-video-label').textContent = saveDisabled ? '不录视频' : '录制四视角视频';
   byId('refresh-health').disabled = state.busy;
   const planningLocked = controls.editDisabled || state.planningLoading || Boolean(state.run.algorithm_pending);
   const planningActive = state.run.status === 'running' || Boolean(state.run.algorithm_pending);
@@ -469,7 +471,7 @@ byId('start').addEventListener('click', () => {
   taskClock.onStart();
   renderTaskClock();
   void perform('/api/start', { instruction: byId('instruction').value.trim(), generation: state.snapshot.generation, settings_revision: planningEditor.revision,
-    experiment: { name: byId('experiment-name').value.trim(), record_video: byId('experiment-save-mode').value !== 'none' && byId('record-video').checked, save_mode: byId('experiment-save-mode').value } }, {
+    experiment: { name: byId('experiment-name').value.trim(), record_video: state.snapshot.runtime_mode === 'simulation' && byId('experiment-save-mode').value !== 'none' && byId('record-video').checked, save_mode: byId('experiment-save-mode').value } }, {
     onError: () => { taskClock.cancelPending(); renderTaskClock(); },
   });
 });

@@ -1,4 +1,4 @@
-# Luna 开发约束
+# Agent 开发约束
 
 只有双臂及三相机采集时的实测关节均在配置观测位姿 1° 范围内，才建立全局碰撞场景。已有完整底图时，回到观测位姿也优先局部更新。初次建全图或显式请求完整测量时才核验观测位姿。局部更新关联同一实验的上一版地图。局部图补入当前可见的障碍和空间体素。跨控制代次，只有核对本次实验的停止回执、物理世界和父图身份后，才可复用历史几何。新代次的运动仍需重新发布地图和规划。未见且无移动记录的物体沿用原碰撞层。操作或观测已使位置失效的物体保留旧障碍并等待重测。首次局部观测只初始化部分地图。
 
@@ -6,26 +6,26 @@
 
 ## 工作边界
 
-- 只在 `C:/project/tianji-luna-mujoco` 和 `/home/guangyu/projects/tianji-luna-mujoco` 工作；独立 CAD 库 `/home/guangyu/projects/CAD` 与统一算法库 `/home/guangyu/projects/tianji-algorithms` 已获本任务维护授权。不要创建平行项目或工作树，不使用 sub-agent，不修改其他用户服务。
-- 目录边界：算法客户端、协议、服务适配、SDK 物体记录和注册数据只在 tianji-algorithms 维护，Luna 不保留 vendor/services/算法客户端副本。Luna 的 src 放应用和 Base 接入逻辑，resources/robot 放机器人配置，assets 放静态模型，scripts 放应用维护工具。Luna data 只保留实验、运行日志、回放缓存和应用规划参数；正式入口不得加载其中脚本。
+- 只在 `C:/project/tianji-agent` 和 `$HOME/projects/tianji-agent` 工作；独立 CAD 库 `$HOME/projects/CAD` 与统一算法库 `$HOME/projects/tianji-algorithms` 已获本任务维护授权。不要创建平行项目或工作树，不使用 sub-agent，不修改其他用户服务。
+- 目录边界：算法客户端、协议、服务适配、SDK 物体记录和注册数据只在 tianji-algorithms 维护，Agent 不保留 vendor/services/算法客户端副本。Agent 的 src 放应用和 Base 接入逻辑，resources/robot 放机器人配置，assets 放静态模型，scripts 放应用维护工具。Agent data 只保留实验、运行日志、回放缓存和应用规划参数；正式入口不得加载其中脚本。
 - 官方 SDK、安装包与参考工程只读；算法只通过匹配固定版本的公开接口调用。所有涉及 cuRobo 的技能统一使用 cuRoboV2-Fast v0.9.0，规划工厂启用 官方默认求解器配置。源码基线见 `../tianji-algorithms/manifests/curobo-sdk-files.json`。不能修改 SDK 或省略碰撞检查来提速。
 - 五容器合计最多 4 逻辑核：web 1.5、cuRobo 1、SAM3/GraspGen/FoundationPose 各 0.5。OMP/MKL/OpenBLAS 单线程，web 软件渲染最多 2 线程。本地重检查串行。可增加本项目 RAM/VRAM，以实测收益与不 OOM 为准。
 - 替换功能时同步删除旧入口、实现、专属配置、无效依赖和专属测试；当前仓库按用户要求不保留 `tests/`、`web/tests/` 和测试专属依赖；用静态检查、构建、实际入口及按需完整仿真验证。检查动态注册、前端、部署副本，远端同步包括删除。历史实验留在 data，不能靠历史兼容分支延长旧框架寿命。
 
 ## Base 接入边界
 
-- 机器人、夹爪、RGBD 与加工仅经 tianji_base；Luna 不导入 MuJoCo、不直连控制器。手工仿真场景和 CAD 选择完全归 Luna，独立场景适配器直接向 Simulation 提交通用网格/配置，Simulation 保存和执行物理场景；Base 不转发、不管理物理场景。Base 自己的场景编辑只作用于数字孪生。真机/未知模式禁止物理场景写入，任务算法不接收配置接口或物体真值。启动顺序为真机/Simulation、Base、Luna，三者必须在各自项目手动分别启动，不提供联合启动入口；Luna 从所配置 Base 地址的运行身份自动识别模式。
-- 数值 FK 与机器人自身深度剔除调用固定 cuRoboV2-Fast 的公开 Kinematics/RobotSegmenter。Luna 嵌入 Base 实测 Viewer，录像由 Luna 归档与编码。
-- Luna 只有一个 HTML 工作台，任务、仿真场景、碰撞球、工作空间、回放与嵌入 Base 控制台用 hash 面板切换。功能不得新开页面；面板 DOM/CSS 隔离并在隐藏时暂停预览。碰撞球显示的本体和球必须使用相同关节与开夹爪配置，Base 的只读模型求值仅用于显示。Simulation 启动 observe、Base 内置 observe 与 Luna 观测目标保持一致。
-- 场景感知、建图和拆包对照采集必须三路 RGBD 来自同一次已验证的曝光组，具备标定、绑定反馈并在静止观察时采集；诊断预览不是任务证据。
-- Runtime 依赖 `robot_interface.py` 的 Gateway/Geometry 接口；具体 Base HTTP 与算法客户端仅由 app 组合入口注入。录像通过公开资源接口取材，不访问通信适配器内部。
-- 环境与物体状态仅来自 RGBD 感知；Luna 孪生只接收机器人实测姿态并叠加感知点云/碰撞场景，禁止加载仿真物体真值。夹爪状态来自 Base；删除本地宽度预测和旧放置配置筛查，保留关节轨迹的 cuRobo FK/碰撞校验。
-- Base 保留彩色模型；Simulation/Luna 显示灰白机器人及立柱、黑色夹爪/相机。显示配色不修改模型几何或标定。
-- 算法镜像不加版本、日期或用户后缀；Docker 隐式使用 latest，精确版本和 ID 记录在清单。共享算法为 `tianji-algorithm-<算法>`，不带用户后缀；真机平台固定 `jodell-console:0.2.0`，私有 Luna/仿真允许 `-guangyu`。SAM6D 不部署。镜像 ID 和历史来源见 `deploy/runtime-images.json`；挂载代码变化不新建镜像，不清理其他用户或仍被容器引用的资源。
+- 机器人、夹爪、RGBD 与加工均通过 WebSocket 访问所选 tianji_base；Agent 不导入 MuJoCo、不直连控制器。手工仿真场景和 CAD 选择完全归 Agent，独立场景适配器只调用所选 Base 的场景接口。Base 校验模式和设备身份后转发通用网格/配置，Simulation 保存并执行物理场景。Base 仅展示机器人实测模型。真机/未知模式禁止物理场景写入，任务算法不接收配置接口或物体真值。启动顺序为真机/Simulation、Base、Agent，三者必须在各自项目手动分别启动，不提供联合启动入口；Agent 从所配置 Base 地址的运行身份自动识别模式。
+- 数值 FK 与机器人自身深度剔除调用固定 cuRoboV2-Fast 的公开 Kinematics/RobotSegmenter。Agent 嵌入 Base 实测 Viewer，录像由 Agent 归档与编码。
+- Agent 只有一个 HTML 工作台，任务、仿真场景、碰撞球、工作空间、回放与嵌入 Base 控制台用 hash 面板切换。功能不得新开页面；面板 DOM/CSS 隔离并在隐藏时暂停预览。碰撞球显示的本体和球必须使用相同关节与开夹爪配置，Base 的只读模型求值仅用于显示。Simulation 启动 observe、Base 内置 observe 与 Agent 观测目标保持一致。
+- 场景感知、建图和拆包对照使用具备标定和曝光时刻实测反馈的三路 RGBD。仿真核验同一物理帧。真机须在双臂静止、图像稳定时按同一采集时钟配对，全部 RGB 与深度曝光时差不超过 20 ms。诊断预览仅用于显示。
+- Runtime 依赖 `robot_interface.py` 的 Gateway/Geometry 接口；具体 Base WebSocket 与算法客户端仅由 app 组合入口注入。仿真录像通过 Gateway 向 Base 请求同一物理帧的四个 RGB 视角，由 Agent 归档。
+- 环境与物体状态仅来自 RGBD 感知；Agent 孪生只接收机器人实测姿态并叠加感知点云/碰撞场景，禁止加载仿真物体真值。夹爪状态来自 Base；删除本地宽度预测和旧放置配置筛查，保留关节轨迹的 cuRobo FK/碰撞校验。
+- Base 保留彩色模型；Simulation/Agent 显示灰白机器人及立柱、黑色夹爪/相机。显示配色不修改模型几何或标定。
+- 算法镜像不加版本、日期或用户后缀；Docker 隐式使用 latest，精确版本和 ID 记录在清单。共享算法为 `tianji-algorithm-<算法>`，不带用户后缀；真机和仿真 Base 默认使用共享 `jodell-console:0.2.0`，部署可显式指定镜像。SAM6D 不部署。镜像 ID 和历史来源见 `deploy/runtime-images.json`；挂载代码变化不新建镜像，不清理其他用户或仍被容器引用的资源。
 - 本次跨仓维护已获用户授权，包括 C:/project/tianji_base、C:/project/tianji-simulation 及其同名远端目录。运行说明与验证边界见 docs/base-integration.md。
-- 日常入口保持稳定：当前 guangyu 仿真三个项目都在各自目录使用 `bash start.sh` / `bash stop.sh`，不要把内部脚本或长 Compose 命令替代日常命令示例。每个脚本只管理自己的项目。Base 的根入口默认使用当前仿真配置，`real_web_dev.sh` 保持真机入口。镜像、IP、网络等配置留在各项目现有部署文件中。说明命令时区分模式、浏览器 SSH 转发与服务启动，维护 docs/base-integration.md 中的统一说明。
-- 三个项目启动不等待其他项目在线，停止不改变其他项目生命周期。Base 与 Simulation 容器分别命名 `tianji-base-guangyu`、`tianji-simulation-guangyu`，不得加 Luna 前缀。Base 身份与设备就绪只作为 Luna 执行任务的门槛，不能阻止网页启动。
-- Windows 本地访问当前仿真时，Base/Luna 都使用各自根目录的 `open.cmd`，内部处理 SSH 转发与浏览器打开，不启动服务。不要把长 SSH 命令和 Start-Process 混作同一级日常入口，也不要为简化访问而改变现有服务器监听范围或端口。
+- 日常入口保持稳定：仿真模式下三个项目都在各自目录使用 `bash start.sh` / `bash stop.sh`，不要把内部脚本或长 Compose 命令替代日常命令示例。每个脚本只管理自己的项目。Base 的根入口默认使用当前仿真配置，`real_web_dev.sh` 保持真机入口。镜像、IP、网络等配置留在各项目现有部署文件中。说明命令时区分模式、浏览器 SSH 转发与服务启动，维护 docs/base-integration.md 中的统一说明。
+- 三个项目启动不等待其他项目在线，停止不改变其他项目生命周期。Base 与 Simulation 容器分别命名 `tianji-base-<实例>`、`tianji-simulation-<实例>`，不得加 Agent 前缀。Base 身份与设备就绪只作为 Agent 执行任务的门槛，不能阻止网页启动。
+- Windows 本地访问时（仿真 Base 8000、真机 Base 18000、Agent 8350），Base/Agent 都使用各自根目录的 `open.cmd`，内部处理 SSH 转发与浏览器打开，不启动服务。不要把长 SSH 命令和 Start-Process 混作同一级日常入口，也不要为简化访问而改变现有服务器监听范围或端口。
 
 ## 模型与 graph
 
