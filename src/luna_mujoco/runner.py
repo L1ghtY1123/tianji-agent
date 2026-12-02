@@ -122,10 +122,6 @@ class Runner:
         self.planning_regions = {}
         self.workspace_atlas = WorkspaceAtlas()
 
-    @property
-    def visual_identity(self):
-        return getattr(getattr(self.algorithms, 'perception', None), 'visual_identity', None)
-
     def visual_audit_sink(self):
         experiment, run_id = self.experiment, self.run_id
         done = experiment.retain_visual_call() if experiment is not None else threading.Event()
@@ -158,6 +154,9 @@ class Runner:
             revision = (summary.get('model_call') or {}).get('attempt', 0)
             title = ('Responses 当前框选、同物关联与任务角色' if summary['purpose'] == 'locate_and_assign_instances' else
                      'Responses 同物关联与任务角色' if summary['purpose'] == 'scene_identity_and_roles' else
+                     'Responses 图分支条件' if summary['purpose'] == 'evaluate_graph_condition' else
+                     'Responses 拆包产物与原包装' if summary['purpose'] == 'verify_unpacking' else
+                     'Responses 额外视觉验收' if summary['purpose'] == 'verify_task_visual_conditions' else
                      'Responses 物体记忆更新' if summary['purpose'] == 'update_object_memory' else
                      f'Responses 图校验修订 {revision}' if revision else 'Responses 初始任务编排')
         if evidence.get('missing_required_subjects'):
@@ -497,20 +496,7 @@ class Runner:
                       "function": function.__name__, "args": args, "kwargs": kwargs})
         if report_progress:
             kwargs.update(progress=progress, cancelled=cancelled)
-        visual_done = None
-        if self.visual_identity is not None and function in (
-                self.algorithms.observe, getattr(self.algorithms, "verify_release", None),
-                getattr(self, "verify_unpacking", None)):
-            self.visual_identity.audit, visual_done = self.visual_audit_sink()
-
-        def invoke():
-            try:
-                return function(*args, **kwargs)
-            finally:
-                if visual_done is not None:
-                    visual_done.set()
-
-        worker = asyncio.create_task(asyncio.to_thread(invoke))
+        worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
         self.planning_worker = worker
 
         def consume_result(task):
@@ -1268,10 +1254,8 @@ class Runner:
 
     async def verify_grasp(self, context):
         from .robot_skills.grasp_verification import (
-            grasp_visual_context,
             gripper_feedback_state,
             inherit_grasp_identity,
-            object_held_question,
         )
         from .robot_errors import BaseFeedbackError
         from .visual_api import VisualDecisionError
@@ -1289,12 +1273,8 @@ class Runner:
         if position == 'fully_closed':
             if not capture.get('views'):
                 raise BaseFeedbackError('executing_wrist_capture_missing')
-            presence_context = grasp_visual_context(capture, context['holding'])
-            presence_context.pop('target_id')
-            presence_context['visual_camera_ids'] = [presence_context['primary_wrist_camera_id']]
             try:
-                holding_judgment = await self._judge(context, [object_held_question(arm)],
-                    include_task=False, extra=presence_context, reference={}, verification_capture=capture)
+                holding_judgment = await self._judge_grasp(capture, arm)
             except VisualDecisionError as error:
                 holding_judgment = {
                     'judgments': {'object_held': {'status': 'unknown', 'reason': 'visual_request_failed'}},

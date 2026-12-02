@@ -3,7 +3,7 @@ from collections import Counter
 from copy import deepcopy
 
 from ..core.placement import ReleaseLedgerSnapshot
-from ..task_progress import TaskProgress
+from ..task_progress import TaskProgress, confirmed_task_source
 
 
 class PolicyTaskProgress(TaskProgress):
@@ -93,7 +93,7 @@ class PolicyTaskProgress(TaskProgress):
 
     def complete(self, identifier, *, observation_id=None, feedback_id=None, container_entry=None):
         if not observation_id:
-            raise ValueError('completion_requires_visual_destination_evidence')
+            raise ValueError('completion_requires_bound_delivery_evidence')
         record = self.records[identifier]
         transfers = record.setdefault('transfers', [])
         if any(row['observation_id'] == observation_id for row in transfers):
@@ -102,6 +102,12 @@ class PolicyTaskProgress(TaskProgress):
                           'destination_ref': record.get('destination_ref', record['destination_id']),
                           'transfer_index': self.transfer_index(identifier), 'arm': record.get('execution_arm'),
                           'observation_id': observation_id, 'release_feedback_id': record.get('release_feedback_id')}
+        pickup = record.get('pending_pickup_source')
+        if pickup is not None:
+            if (pickup.get('target_id') != identifier or pickup.get('transfer_index') != transfer['transfer_index']
+                    or not pickup.get('measurement_digest') or not pickup.get('observation_id')):
+                raise ValueError('pickup_source_receipt_mismatch')
+            transfer['pickup_source'] = record.pop('pending_pickup_source')
         if container_entry is not None:
             transfer.update(source=container_entry['source'], receipt_id=container_entry['receipt_id'])
             record['container_entry'] = deepcopy(container_entry)
@@ -148,6 +154,16 @@ class PolicyTaskProgress(TaskProgress):
         if self.task_spec is None:
             return False
         record = self.records[identifier]
+        root = self.records.get(record.get('root_input_id', identifier), record)
+        initial = root.get('initial_source', {}).get('task_source_evidence') or {}
+        if initial.get('task_source_ref'):
+            measured = confirmed_task_source(root)
+            transfers = root.get('transfers') or []
+            pickup = transfers[0].get('pickup_source', {}) if transfers else {}
+            if (not measured or pickup.get('requested_source_id') != initial['task_source_ref']
+                    or pickup.get('transfer_index') != 0 or any(pickup.get(key) != measured.get(key)
+                    for key in ('target_id', 'source_id', 'observation_id', 'generation', 'measurement_digest'))):
+                return False
         landing = record.get('observed_landing') or {}
         if landing.get('status') == 'outside' and landing.get('release_feedback_id') == record.get('release_feedback_id'):
             return False

@@ -105,9 +105,12 @@ Put clauses incompatible with that capability in unsupported_placement_constrain
 Put only EXTRA unresolved CURRENT visual completion facts in visual_completion_conditions. Ordinary
 delivery, processing, count, action order and joint-feedback posture are checked from their bound
 verified receipts; do not re-ask them per object and again globally. Original completion_conditions
-retain the user's requirements but are not a list of automatic extra Decisions requests.
+retain the user's requirements but are not a list of automatic extra visual requests.
 For a plain container transfer template, visual_completion_conditions must be empty. If the user
 also explicitly asks to inspect an independent visual fact, use a custom graph for that added goal.
+Put its exact user requirement in visual_completion_conditions. The final verify_task_completion
+skill takes or reuses a current image and checks those conditions together. Go directly from
+the verified return to verify_task_completion; a second scene inventory is unnecessary.
 
 COLLISION SCENE
 The initial global map checks both arms at capture, all three exposures and publication against measured

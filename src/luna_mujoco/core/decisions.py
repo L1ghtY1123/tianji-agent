@@ -86,14 +86,6 @@ class ChoiceRequest(JudgmentRequest):
         return self
 
 
-class DecisionQuery(BaseModel):
-    model_config = ConfigDict(extra='forbid', frozen=True, allow_inf_nan=False)
-    observation_id: str = Field(min_length=1)
-    generation: int | None = None
-    question: ChoiceRequest | JudgmentRequest
-    context: dict[str, JsonValue] = Field(default_factory=dict)
-
-
 class GraphDecisionRequest(BaseModel):
     """A router's evidence snapshot; the receiver does not read executor state."""
     model_config = ConfigDict(extra='forbid', frozen=True, allow_inf_nan=False)

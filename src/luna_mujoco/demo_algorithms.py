@@ -363,7 +363,7 @@ class DemoAlgorithms(Algorithms):
                 candidate_count=len(resolution['candidates']), attempted_candidate_count=index + 1,
                 candidate_failures=failures)
             result['selection_evidence'].update(candidate_id=candidate['candidate_id'],
-                candidate_index=index, rule='decisions_accepted_candidates_then_validated_path',
+                candidate_index=index, rule='bound_placement_candidates_then_validated_path',
                 candidate_count=len(resolution['candidates']), resolution=deepcopy(resolution['selection_evidence']))
             if 'semantic_selection' in resolution:
                 result['selection_evidence']['semantic_selection'] = deepcopy(resolution['semantic_selection'])

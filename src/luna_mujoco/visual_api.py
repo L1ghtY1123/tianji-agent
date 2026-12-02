@@ -44,19 +44,6 @@ class HttpPhaseTimings:
             self.seconds[phase] = round(self.seconds.get(phase, 0.) + elapsed, 6)
 
 
-def merge_decision_evidence(records, capture, purpose):
-    questions = {question['name']: {'request_hash': record['request_hash'],
-                                  'observation_id': record['observation_id']}
-                 for record in records for question in record.get('questions', [])}
-    digest = hashlib.sha256(json.dumps(questions, sort_keys=True).encode()).hexdigest()
-    return {'source': 'openai_decisions', 'component': 'decisions', 'stage': purpose, 'purpose': purpose,
-        'observation_id': capture['observation_id'], 'generation': capture.get('generation'),
-        'camera_ids': list(capture.get('views', {})), 'request_hash': digest, 'question_requests': questions,
-        'input_contract': 'one_question_per_request',
-        **{key: [item for record in records for item in record.get(key, [])]
-           for key in ('questions', 'answers', 'diagnostic_checks')}}
-
-
 def decision_diagnostic_checks(questions, answers):
     """Describe probability selection; confidence is audit evidence only."""
     from .core.decisions import choice_value
@@ -162,20 +149,6 @@ class VisualAPI:
                 self.cache.popitem(last=False)
 
     def request(self, payload, capture, purpose, parse, *, model_call=None):
-        if self.endpoint == '/v1/decisions' and len(payload.get('questions', [])) > 1:
-            answers, records = [], []
-            for question in payload['questions']:
-                single = {**payload, 'questions': [question]}
-                try:
-                    body, evidence = VisualAPI.request(self, single, capture, purpose,
-                        lambda body, evidence: (body, evidence), model_call=model_call)
-                except VisualDecisionError as error:
-                    error.evidence['completed_questions'] = merge_decision_evidence(records, capture, purpose)
-                    raise
-                answers.extend(body.get('answers', []))
-                records.append({**evidence, 'answers': body.get('answers', [])})
-            return parse({'model': payload['model'], 'answers': answers},
-                         merge_decision_evidence(records, capture, purpose))
         # Transport retries repeat only a frozen, non-actuating Decisions request.
         # A valid unknown/no answer is final; this never retries a robot skill.
         attempts = 3 if self.endpoint == '/v1/decisions' else 1

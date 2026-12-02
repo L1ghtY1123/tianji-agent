@@ -146,6 +146,10 @@ class ResponsesCompiler(VisualAPI):
         finally:
             self.audit = audit
 
+    def evaluate_visual_conditions(self, capture, *, requests, context, reference, masks):
+        from .visual_conditions import evaluate_visual_conditions
+        return evaluate_visual_conditions(self, capture, requests=requests, context=context, reference=reference, masks=masks)
+
     def assign_instances(self, capture, rows, entities, reference, selectors, **options):
         from .scene_grounding import scene_assignments
         return scene_assignments(self, capture, rows, entities, reference, selectors, **options)

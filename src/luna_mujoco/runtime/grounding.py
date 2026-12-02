@@ -191,7 +191,6 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         and (retained.get(grounded_refs[selector.ref], {}).get('status') in {'consumed', 'removed', 'lost'}
              or selector.selection.role == 'target' and grounded_refs[selector.ref] in delivered))]
     audit, done = controller.visual_audit_sink()
-    perception.visual_identity.audit = audit
     origin = context['initial_capture']
     try:
         single = context.get('single_transfer') is True

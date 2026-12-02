@@ -5,7 +5,6 @@ from uuid import uuid4
 
 import numpy as np
 
-from ..core.decisions import predicate_status
 from ..memory_contracts import ObjectRecord, ProductRegistration
 from ..vla_configuration import vla_processing_effect, vla_unpack_configuration
 from .evidence import unpack_table_support, validate_table_release_reference
@@ -22,11 +21,10 @@ def unpack_product_proposal(input_id, action, result, capture, *, owner_id, sour
             or action.get('generation') != capture.get('generation')
             or action.get('completed') is not True or not action.get('process_id')
             or not action.get('action_id') or visual.get('action_id') != action['action_id']
-            or visual.get('judgments') != {'unpack_result': 'yes'}
-            or visual.get('view_scope') != 'fused_current_three_rgb'
+            or visual.get('visibility_source') != 'openai_responses' or visual.get('request_hash') != result['request_hash']
             or set(result.get('camera_ids', [])) != {'1', '2', '3'}
             or visual.get('required_judgments') != {'unpack_result': 'yes', 'wrapper_removed': 'yes'}
-            or predicate_status(visual.get('confidence')) != 'yes'):
+            or visual.get('answers') != visual.get('required_judgments')):
         raise ValueError('product_requires_confirmed_visible_result')
     if source.id != input_id:
         raise ValueError('processing_source_identity_mismatch')
@@ -53,8 +51,8 @@ def unpack_product_proposal(input_id, action, result, capture, *, owner_id, sour
         'request_hash': result['request_hash'], 'action_id': action['action_id'],
         'relationship': 'processing_input_and_output_are_distinct_entities',
         'verified_question': copy.deepcopy(next(q for q in result['questions'] if q['name'] == 'unpack_result')),
-        'verified_answer': copy.deepcopy(next(a for a in result['answers'] if a['name'] == 'unpack_result')),
-        'verification_request_hash': result['question_requests']['unpack_result']['request_hash'],
+        'verified_answer': {'name': 'unpack_result', 'status': result['answers']['unpack_result']},
+        'verification_request_hash': result['request_hash'],
         'before_observation_id': visual['table_release_reference']['observation_id'],
         'localization': {'source': measurement['source'], 'camera_id': camera,
             'observation_id': capture['observation_id'], 'generation': capture['generation'],
@@ -185,7 +183,7 @@ class ProcessingSkills:
         """Keep the visual client outside the algorithm's archived arguments."""
         from .processing_evidence import verify_unpacking
 
-        return verify_unpacking(self.visual_identity, capture, **kwargs)
+        return verify_unpacking(self.compiler, capture, **kwargs)
 
     async def _prepare_unpack(self, context):
         release = self._verified_processing_release(context)
@@ -277,11 +275,15 @@ class ProcessingSkills:
         self.record_observation(capture, 'post_unpack')
         validate_table_release_reference(before, reference, capture,
             release, action, self.run_id)
-        result = await self.call_algorithm(self.verify_unpacking,
-            capture, target_id=target, release_evidence=copy.deepcopy(release),
-            action_evidence=copy.deepcopy(action), owner_id=self.run_id, work_area=work_area,
-            table_release_capture=before, table_release_reference=copy.deepcopy(reference), active_target_ids=[target])
-        self.emit('visual_unpack_result', 'Decisions：拆包结果与观测充分性', result)
+        self.compiler.audit, done = self.visual_audit_sink()
+        try:
+            result = await self.call_algorithm(self.verify_unpacking,
+                capture, target_id=target, release_evidence=copy.deepcopy(release),
+                action_evidence=copy.deepcopy(action), owner_id=self.run_id, work_area=work_area,
+                table_release_capture=before, table_release_reference=copy.deepcopy(reference), active_target_ids=[target])
+        finally:
+            done.set()
+        self.emit('visual_unpack_result', 'Responses 拆包产物与原包装验收', result)
         # Verification supplies current visual evidence, not a mapping policy.
         # A graph-selected build_scene publishes refreshed CAD/OBB/cuboid layers.
         self.spatial_memory.invalidate([])
@@ -328,7 +330,7 @@ class ProcessingSkills:
             if support_id:
                 product['observed_support'] = {'support_entity_id': support_id,
                     'observation_id': capture['observation_id'], 'request_hash': result['request_hash'],
-                    'source': 'openai_decisions'}
+                    'source': 'openai_responses'}
             physical_product = dict(product, roles=['product', 'collision'])
             physical_product['processing_history'] = [
                 *self.object_memory.entities()[target].get('processing_history', []), product['processing_skill']]

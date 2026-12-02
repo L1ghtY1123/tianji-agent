@@ -122,7 +122,7 @@ def check_task_source(controller, context, identifier, task, entities):
     expected = task.source_ref if task else None
     primary = next((p for p in proofs if p['requested_source_id'] == expected),
                    next((p for p in proofs if p['status'] == 'yes'), proofs[0]))
-    evidence = {**deepcopy(primary), 'status': status, 'tested_relations': proofs}
+    evidence = {**deepcopy(primary), 'status': status, 'task_source_ref': expected, 'tested_relations': proofs}
     if primary['status'] != 'yes':
         evidence['source_id'] = None
     if initial_selection and record is not None:
@@ -134,4 +134,15 @@ def check_task_source(controller, context, identifier, task, entities):
         controller.state['facts'].update(target_selected=False, source_support_current=False, grasps_ready=False, plan_ready=False)
         raise DiagnosticError('task_source_conflict' if status == 'no' else 'observed_support_unknown',
                               {**evidence, 'measured_status': status, 'status': 'unknown'})
+    if record is not None and expected:
+        # Keep only a pointer to the measured source of this particular pickup.
+        if not (primary['status'] == 'yes' and primary['requested_source_id'] == expected
+                and primary.get('measurement_digest') and primary.get('target_id') == identifier):
+            raise DiagnosticError('pickup_source_receipt_unavailable', evidence)
+        receipt = {key: primary[key] for key in ('target_id', 'requested_source_id', 'source_id', 'relation',
+                                                 'observation_id', 'generation', 'measurement_digest')}
+        receipt['transfer_index'] = len(record.get('transfers', ()))
+        if record.get('pending_pickup_source') != receipt:
+            record['pending_pickup_source'] = receipt
+            controller.task_progress.ledger_revision += 1
     return primary if primary['status'] == 'yes' else None

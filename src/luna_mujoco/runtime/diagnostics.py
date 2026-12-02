@@ -50,7 +50,7 @@ def skill_error_result(error, state, arguments):
 def judgment_details(result, requests, *, failed_names=None):
     """Keep the actual question alongside the score used by the acceptance rule."""
     details = deepcopy(result.get('evidence', {}))
-    details['component'] = 'decisions'
+    details['component'] = details.get('component') or 'decisions'
     details['judgments'] = deepcopy(result['judgments'])
     recorded = {check['name']: check for check in details.get('diagnostic_checks', [])}
     details['diagnostic_checks'] = []
@@ -59,7 +59,8 @@ def judgment_details(result, requests, *, failed_names=None):
         choice = 'confidence' in row
         check = recorded.get(request.name) or {
             'name': request.name, 'question': request.instructions,
-            'actual': row.get('confidence') if choice else row.get('probability'),
+            'actual': (row.get('value', row['status']) if details['component'] == 'responses' else
+                       row.get('confidence') if choice else row.get('probability')),
             'answer': deepcopy(row)}
         check.update(status=row['status'], required=failed_names is None or request.name in failed_names)
         details['diagnostic_checks'].append(check)
@@ -107,9 +108,9 @@ def _component(code, details):
         return 'motion_planning'
     if code.startswith('sam3_'):
         return 'sam3'
-    if code.startswith(('visual_', 'decisions_', 'instance_registration_unconfirmed', 'task_completion_unconfirmed')):
+    if code.startswith(('decisions_', 'invalid_wrist_judgment')):
         return 'decisions'
-    if code.startswith('responses_'):
+    if code.startswith(('responses_', 'task_completion_unconfirmed', 'visual_identity', 'instance_registration_unconfirmed')):
         return 'responses'
     return 'policy_runtime'
 

@@ -116,7 +116,7 @@ class DemoVisualIdentity(VisualIdentity):
                       'proposed_identity_unconfirmed' if raw.get('type') == 'predicate' else
                       'choice_tied_or_correspondence_conflict')
             unresolved.append({'candidate_id': names[index], 'camera_id': detection['camera_id'],
-                'source': self.source, 'observation_id': evidence['observation_id'],
+                'source': evidence['source'], 'observation_id': evidence['observation_id'],
                 'generation': evidence.get('generation'), 'request_hash': evidence['request_hash'],
                 'status': 'unknown', 'reason': reason,
                 **({'predicate_probability_threshold': .5, 'predicate_comparison': '>'}
@@ -130,7 +130,7 @@ class DemoPerception(Perception):
     def __init__(self, detector=None, *, robot_surface_classifier=None, visual_identity=None, cad_resolver=None):
         self.demo_tables = None
         super().__init__(detector, robot_surface_classifier=robot_surface_classifier,
-            visual_identity=visual_identity if visual_identity is not None else DemoVisualIdentity.from_environment(),
+            visual_identity=visual_identity if visual_identity is not None else DemoVisualIdentity(),
             cad_resolver=cad_resolver)
 
     @classmethod

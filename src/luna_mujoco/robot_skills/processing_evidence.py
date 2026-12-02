@@ -4,10 +4,10 @@ import json
 import math
 from copy import deepcopy
 
-from ..decision_conditions import condition, parse_answers
+from ..agent.visual_conditions import evaluate_visual_conditions
+from ..core.decisions import JudgmentRequest
 from ..observation_requirements import assessment
 from ..surface_placement import placement_evidence_id
-from ..visual_api import VisualAPI, VisualDecisionError, merge_decision_evidence
 from ..vla_configuration import vla_processing_effect
 from .evidence import (
     _require,
@@ -40,12 +40,12 @@ def _validate_action(capture, target_id, action, owner_id, *, source):
 
 def unpack_result_questions():
     effect = vla_processing_effect()
-    return [condition('unpack_result', f"Is a new separate {effect['output']['color']} workpiece visible on the main tabletop in "
+    return [JudgmentRequest(name='unpack_result', instructions=f"Is a new separate {effect['output']['color']} workpiece visible on the main tabletop in "
         'CURRENT, outside both blue bins, that was not present there in BEFORE? Compare the whole tabletop, '
         'not just the former wrapper location: processing may move the output elsewhere on this table. '
         'Black robot components and pre-existing workpieces do not count. One clear current view is '
         'sufficient; wrapper disappearance is checked separately.'),
-        condition('wrapper_removed', f"The bound {effect['input']['color']} wrapper on the tabletop in BEFORE has disappeared in "
+        JudgmentRequest(name='wrapper_removed', instructions=f"The bound {effect['input']['color']} wrapper on the tabletop in BEFORE has disappeared in "
             'CURRENT. Compare its former tabletop area across the current camera views. Other pink objects '
             'inside the source bin are separate instances. Occlusion alone does not establish removal.')]
 
@@ -76,17 +76,6 @@ def unpack_result_context(question_name):
     return context
 
 
-def unpack_question_payload(capture, before, question, *, target_id, audit_marker):
-    context = dict(unpack_result_context(question['name']), observation_id=capture['observation_id'],
-                   before_observation_id=before['observation_id'], target_id=target_id, audit_marker=audit_marker)
-    context['processing_effect'] = vla_processing_effect()
-    content = [{'type': 'input_text', 'text': json.dumps(context)}]
-    from ..raw_visual_input import capture_content
-    content.extend(capture_content(before, modalities=('rgb',), role='before_unpacking'))
-    content.extend(capture_content(capture, modalities=('rgb',)))
-    return {'model': 'gpt-6-luna', 'input': [{'role': 'user', 'content': content}], 'questions': [deepcopy(question)]}
-
-
 def verify_unpacking(client, capture, *, target_id, release_evidence, action_evidence, owner_id, work_area,
                      table_release_capture=None, table_release_reference=None, active_target_ids=None):
     """Confirm the expected appearance transition; do not mutate state or build geometry."""
@@ -111,51 +100,33 @@ def verify_unpacking(client, capture, *, target_id, release_evidence, action_evi
     marker = hashlib.sha256(json.dumps({**scope, 'verification_capture': verification_capture},
                                       sort_keys=True).encode()).hexdigest()
     questions = unpack_result_questions()
-    def parse(body, evidence):
-        judgments, answers = parse_answers(body, questions)
-        result_answer = next(answer for answer in answers if answer['name'] == 'unpack_result')
-        views = {'judgments': {'unpack_result': judgments['unpack_result']},
-                 'answers': [deepcopy(result_answer)], 'confidence': result_answer.get('probability'),
-                 'confidence_rule': 'unpack_result_predicate_probability', 'view_scope': 'fused_current_three_rgb'}
-        # These questions already require visible current evidence. A second
-        # meta-question about the same evidence can contradict both concrete
-        # answers without identifying any missing fact. Derive completeness
-        # from the required facts; unknown or failed facts still cannot pass.
-        observation = assessment(judgments, {'unpack_result': 'yes', 'wrapper_removed': 'yes'},
-                                 capture['observation_id'])
-        observation['sufficiency_source'] = 'required_visual_criteria'
-        success = observation['status'] == 'confirmed'
-        reason = None if success else ('unpack_visual_criteria_' + observation['status'] + ':'
-            + ','.join(observation['failed_criteria'] or observation['missing_evidence']))
-        visual = {**evidence, **views, 'status': observation['status'],
-                  'target_id': target_id, 'action_id': action_evidence['action_id'],
-                  'identity_source': 'verified_single_active_execution_chain', 'visibility_source': 'openai_decisions',
-                  'identity_scope': 'process_input_only_not_product_identity',
-                  'execution_chain': {key: deepcopy(value) for key, value in scope.items()
-                                      if key != 'table_release_reference'},
-                  'table_release_evidence_id': receipt_id, 'table_release_binding_id': table['binding_id'],
-                  **({'table_release_request_hash': table['request_hash']} if table.get('request_hash') else {}),
-                  'table_release_reference': deepcopy(table_release_reference),
-                  'verification_capture': deepcopy(verification_capture),
-                  'work_area_zoom': None, 'observation_assessment': observation,
-                  'required_judgments': judgments}
-        return {**evidence, 'success': success, 'status': visual['status'], 'reason': reason, 'target_id': target_id,
-                'generation': capture['generation'], 'appearance': 'unpacked' if success else 'unconfirmed',
-                'action_id': action_evidence['action_id'], 'visual_evidence': visual,
-                'verification_capture': deepcopy(verification_capture),
-                'observation_assessment': observation,
-                'response': deepcopy(body), 'geometry_updated': False}
-
-    answers, records = [], []
-    for question in questions:
-        payload = unpack_question_payload(capture, table_release_capture, question, target_id=target_id, audit_marker=marker)
-        try:
-            body, evidence = VisualAPI.request(client, payload, capture, 'verify_unpacking',
-                                              lambda body, evidence: (body, evidence))
-        except VisualDecisionError as error:
-            error.evidence['completed_questions'] = merge_decision_evidence(records, capture, 'verify_unpacking')
-            raise
-        answers.extend(body.get('answers', []))
-        records.append({**evidence, 'answers': body.get('answers', [])})
-    return parse({'model': 'gpt-6-luna', 'answers': answers},
-                 merge_decision_evidence(records, capture, 'verify_unpacking'))
+    evaluated = evaluate_visual_conditions(client, capture, requests=questions, before=table_release_capture,
+        context={'verification_scope': 'unpack_result', 'target_id': target_id, 'action_marker': marker,
+                 'processing_effect': vla_processing_effect(),
+                 'condition_subjects': {q.name: unpack_result_context(q.name) for q in questions}})
+    evidence = evaluated['evidence']
+    judgments = {name: row['status'] for name, row in evaluated['judgments'].items()}
+    observation = assessment(judgments, {'unpack_result': 'yes', 'wrapper_removed': 'yes'},
+                             capture['observation_id'])
+    observation['sufficiency_source'] = 'required_visual_criteria'
+    success = observation['status'] == 'confirmed'
+    reason = None if success else ('unpack_visual_criteria_' + observation['status'] + ':'
+        + ','.join(observation['failed_criteria'] or observation['missing_evidence']))
+    visual = {**evidence, 'status': observation['status'],
+              'target_id': target_id, 'action_id': action_evidence['action_id'],
+              'identity_source': 'verified_single_active_execution_chain', 'visibility_source': 'openai_responses',
+              'identity_scope': 'process_input_only_not_product_identity',
+              'execution_chain': {key: deepcopy(value) for key, value in scope.items()
+                                  if key != 'table_release_reference'},
+              'table_release_evidence_id': receipt_id, 'table_release_binding_id': table['binding_id'],
+              **({'table_release_request_hash': table['request_hash']} if table.get('request_hash') else {}),
+              'table_release_reference': deepcopy(table_release_reference),
+              'verification_capture': deepcopy(verification_capture),
+              'work_area_zoom': None, 'observation_assessment': observation,
+              'required_judgments': judgments}
+    return {**evidence, 'success': success, 'status': visual['status'], 'reason': reason, 'target_id': target_id,
+            'generation': capture['generation'], 'appearance': 'unpacked' if success else 'unconfirmed',
+            'action_id': action_evidence['action_id'], 'visual_evidence': visual,
+            'verification_capture': deepcopy(verification_capture),
+            'observation_assessment': observation,
+            'response': deepcopy(evidence['answers']), 'geometry_updated': False}

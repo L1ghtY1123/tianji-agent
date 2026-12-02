@@ -107,7 +107,7 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
         from .visual_api import VisualAPI
 
         with ExitStack() as resources:
-            clients = [api for api in (runner.compiler, runner.judgments, runner.visual_identity)
+            clients = [api for api in (runner.compiler, runner.judgments)
                        if isinstance(api, VisualAPI) and api.client is None]
             if clients:
                 # Each call still carries its own credentials, timeout, audit and observation.
@@ -322,7 +322,7 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
             except Exception as error:  # noqa: BLE001 — service boundary reports unavailable, never success
                 status = {"algorithms": {"ready": False, "error": type(error).__name__}}
             status["controller"] = {"ready": True, "name": "responses_program"}
-            status["luna"] = {"ready": bool(runner.visual_identity and runner.visual_identity.api_key),
+            status["luna"] = {"ready": bool(runner.judgments.api_key and runner.compiler.api_key),
                               "model": "gpt-6-luna", "decisions_model": "gpt-6-luna",
                               "responses_model": runner.compiler.model,
                               "responses_reasoning_effort": runner.compiler.reasoning_effort,

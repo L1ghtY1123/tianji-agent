@@ -31,15 +31,15 @@ def rag_contact_geometry(pose, points, uncertainty_m):
                'maximum_opening_m': RAG_PAD_X[1] - RAG_PAD_X[0]}
     if not len(local):
         raise ValueError('rag_contact_requires_current_target_surface')
-    # With no depth in the finger slice, use the entire measured silhouette along the closing axis.
-    width_points = faces if len(faces) else local[:, 0]
-    lo, hi = float(width_points.min()), float(width_points.max())
+    measured = {**opening, 'pad_band_points': len(faces), 'measurement_uncertainty_m': uncertainty_m,
+                'projected_span_m': float(np.ptp(local[:, 0]))}
+    if not len(faces):
+        return {**measured, 'accepted': False, 'reason': 'rag_contact_slice_unobserved',
+                'width_source': None, 'opening_margin_m': None, 'pad_span_m': None}
+    lo, hi = float(faces.min()), float(faces.max())
     margin = min(lo - RAG_PAD_X[0], RAG_PAD_X[1] - hi)
-    accepted = margin >= 0
-    return {**opening, 'accepted': accepted, 'reason': 'pad_span_fit' if accepted else 'rag_opening_exceeded',
-            'width_source': 'pad_band' if len(faces) else 'measured_cloud',
-            'pad_band_points': len(faces), 'measurement_uncertainty_m': uncertainty_m, 'opening_margin_m': margin,
-            'pad_span_m': hi-lo if len(faces) else None, 'projected_span_m': float(np.ptp(local[:, 0]))}
+    return {**measured, 'accepted': margin >= 0, 'reason': 'pad_span_fit' if margin >= 0 else 'rag_opening_exceeded',
+            'width_source': 'pad_band', 'opening_margin_m': margin, 'pad_span_m': hi - lo}
 
 
 def prepare_grasp_candidates(candidates, *, planning_settings=None,

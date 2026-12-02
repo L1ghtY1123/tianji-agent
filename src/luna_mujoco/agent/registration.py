@@ -11,7 +11,7 @@ from ..visual_identity import mask_box
 
 
 class ObjectRegistrar:
-    def __init__(self, memory, judgments=None):
+    def __init__(self, memory):
         self.memory = memory
         self.world_key = None
 

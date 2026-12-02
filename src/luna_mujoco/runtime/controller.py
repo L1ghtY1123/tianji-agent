@@ -66,7 +66,7 @@ class DestinationArguments(BaseModel):
         'Support-region candidate ranking: clearance first seeks separation from measured occupied '
         'areas up to the configured soft-clearance distance, then favors arm reach; reach favors '
         'shorter shoulder-to-wrist distance. Both retain workspace, IK and carried collision checks. '
-        'Exact configured XY is immutable. Decisions approves the entire region or numbered candidates; '
+        'Exact configured XY is immutable; '
         'this numerical preference ranks only candidates that satisfy the original requirement.'))
     orientation_mode: Literal['preserve'] = Field(default='preserve', description=(
         'Use the orientation bound to the release mode and the operator settings. Surface setdown preserves the measured grasp.'))
@@ -171,7 +171,6 @@ class PolicyController(RobotOperations):
         super().clear()
         self.graph_executor = None
         self.object_database = self.object_registrar = self.memory_writer = None
-        self.algorithms.perception.visual_identity.load_identity_archive = None
         self.object_memory = ObjectMemory()
         self.spatial_memory = SpatialMemory()
 
@@ -180,9 +179,8 @@ class PolicyController(RobotOperations):
 
         self.object_database = database
         self.memory_writer = PhysicalMemoryWriter(database)
-        self.object_registrar = ObjectRegistrar(database, self.judgments)
+        self.object_registrar = ObjectRegistrar(database)
         database.subscribe(self._database_committed)
-        self.algorithms.perception.visual_identity.load_identity_archive = database.identity_archive
 
     def open_experiment_memory(self, run_id):
         # Bootstrap can fail before it builds this experiment’s graph.
@@ -312,7 +310,10 @@ class PolicyController(RobotOperations):
                 mode = 'reuse_current'
             else:
                 remaining = await self._remaining_after_return(context)
-                if remaining['status'] != 'success':
+                final_visual = (args.analysis_scope == 'scene' and remaining['status'] == 'empty'
+                                and (self.task_spec.visual_completion_conditions
+                                     or any(task.visual_completion_conditions for task in self.object_tasks.values())))
+                if remaining['status'] != 'success' and not final_visual:
                     raise DiagnosticError('next_input_not_required', remaining)
                 mode = 'reuse_current' if returned.get('next_capture_id') else 'fresh'
                 capture = context.get('latest_capture')
@@ -344,7 +345,8 @@ class PolicyController(RobotOperations):
             raise DiagnosticError('next_input_frame_invalidated', {'observation_id': identifier, 'reason': reason})
         if mode == 'fresh':
             reason = 'model_requested_fresh_capture'
-        result = await self.capture_observation(context, capture=capture if reason is None else None)
+        result = await self.capture_observation(context, capture=capture if reason is None else None,
+                                                after_time=returned['feedback_time'] if at_return and reason else None)
         if at_return:
             returned['next_capture_id'] = result['observation_id']
         context.pop('fine_capture', None)
@@ -1306,49 +1308,32 @@ class PolicyController(RobotOperations):
             return result
         return await super().execute(skill, context, arguments)
 
-    async def _judge(self, context, requests, *, extra=None, include_task=True, reference=None, verification_capture=None):
-        capture = context['latest_capture'] if verification_capture is None else verification_capture
-        if verification_capture is not None and (extra or {}).get('verification_scope') in {'delivery_source', 'task_completion'}:
-            returned = context.get('delivery_return') or {}
-            if (not returned.get('release_id') or returned['release_id'] != capture['observation_id']
-                    or returned.get('epoch') != self.observation_epoch or capture.get('generation') != self.state['generation']
-                    or (context.get('post_place_capture') or {}).get('observation_id') != capture['observation_id']):
-                raise ValueError('completion_release_frame_changed')
-        elif verification_capture is not None:
-            from ..robot_skills.grasp_verification import WRIST_CAMERAS
-            arm = self.state['arm']
-            if ((extra or {}).get('verification_scope') != 'grasp_result'
-                    or set(capture.get('views', {})) != {WRIST_CAMERAS[arm]}
-                    or capture.get('generation') != self.state['generation'] or capture.get('source') != 'gripper_wrist_rgbd'
-                    or capture.get('arm') != arm or (extra or {}).get('selected_arm') != arm
-                    or len(requests) != 1 or requests[0].name != 'object_held'):
-                raise ValueError('invalid_wrist_judgment_scope')
-        elif context.get('capture_epochs', {}).get(capture['observation_id']) != self.observation_epoch:
-            raise ValueError('fresh_observation_required_before_visual_judgment')
-        audit, done = self.visual_audit_sink()
-        self.judgments.audit = audit
+    async def _judge_grasp(self, capture, arm):
+        if capture.get('generation') != self.state['generation'] or self.state['arm'] != arm:
+            raise ValueError('invalid_wrist_judgment_scope')
+        self.judgments.audit, done = self.visual_audit_sink()
         try:
-            judgment_context = ({'task': self.task_spec.model_dump(mode='json'),
-                         'object_task': self.active_object_task.model_dump(mode='json') if self.active_object_task else None,
-                         'environment_assumptions': copy.deepcopy(self.environment_assumptions),
-                         'target_id': self.state.get('target_id'),
-                         'destination_id': self.state.get('destination_id')} if include_task else {})
-            judgment_context = {**judgment_context, **(extra or {})}
-            observation = context.get('observation', {})
-            scope = judgment_context.get('verification_scope')
-            if scope == 'input_membership' and observation.get('observation_id') == capture['observation_id']:
-                identifiers = {judgment_context.get('subject', {}).get('id')}
-                masks = {camera: {'ID' + identifier: mask for identifier, mask in {**view.get('identity_masks', {}), **view.get('instance_masks', {})}.items()
-                                  if identifier in identifiers}
-                         for camera, view in observation.get('views', {}).items()}
-                judgment_context.update(visual_modalities=['rgb'], visual_masks=masks)
-            elif (scope in {'policy_condition', 'task_completion'}
-                    and observation.get('observation_id') == capture['observation_id']):
-                judgment_context.setdefault('visual_masks', {camera: view.get('identity_masks', view.get('instance_masks', {}))
-                    for camera, view in observation.get('views', {}).items()})
-            return await self.call_algorithm(self.judgments.judge, capture, requests=requests,
-                context=judgment_context,
-                reference=context['identity_reference'] if reference is None else reference)
+            return await self.call_algorithm(self.judgments.judge_grasp, capture, arm=arm)
+        finally:
+            done.set()
+
+    async def _judge_scene_conditions(self, context, requests, *, extra):
+        capture = context['latest_capture']
+        if (capture.get('generation') != self.state['generation']
+                or context.get('capture_epochs', {}).get(capture['observation_id']) != self.observation_epoch):
+            raise ValueError('fresh_observation_required_before_visual_judgment')
+        observation = context.get('observation', {})
+        masks = None
+        if observation.get('observation_id') == capture['observation_id']:
+            masks = {camera: view.get('identity_masks', view.get('instance_masks', {}))
+                     for camera, view in observation.get('views', {}).items()}
+        question_context = {'task': self.task_spec.model_dump(mode='json'),
+                            'object_task': self.active_object_task.model_dump(mode='json') if self.active_object_task else None,
+                            **extra}
+        self.compiler.audit, done = self.visual_audit_sink()
+        try:
+            return await self.call_algorithm(self.compiler.evaluate_visual_conditions, capture, requests=requests,
+                context=question_context, reference=context.get('identity_reference'), masks=masks)
         finally:
             done.set()
 
@@ -1403,7 +1388,7 @@ class PolicyController(RobotOperations):
             requests = [ChoiceRequest(name='condition', instructions=name, choices=concrete,
                                       selection_mode='proposal') if choices else
                         JudgmentRequest(name='condition', instructions=name)]
-            result = await self._judge(context, requests, extra={
+            result = await self._judge_scene_conditions(context, requests, extra={
                 'verification_scope': 'policy_condition', 'policy_bindings': copy.deepcopy(bindings)})
             # The executor consumes this exact typed result. A bool/None return
             # discards the probability, abstention reason and failed question.
@@ -1538,7 +1523,12 @@ class PolicyController(RobotOperations):
             presence = {'result': self._source_presence(context, capture['observation_id'])}
             reuse_presence = True
         if requests:
-            result = await self._judge(context, requests, verification_capture=capture if returned else None, extra={'verification_scope': 'task_completion',
+            current = context.get('latest_capture') or {}
+            if (context.get('capture_epochs', {}).get(current.get('observation_id')) != self.observation_epoch
+                    or returned and returned.get('next_capture_id') != current.get('observation_id')):
+                current = await self.capture_observation(context, after_time=returned.get('feedback_time'))
+            self.record_observation(current, 'visual_task_completion')
+            result = await self._judge_scene_conditions(context, requests, extra={'verification_scope': 'task_completion',
                 'verified_robot_pose': pose_proof, 'condition_subjects': condition_subjects})
         else:
             result = {'judgments': {}, 'evidence': {'source': 'verified_task_ledger_and_joint_feedback',
@@ -1652,12 +1642,12 @@ class PolicyController(RobotOperations):
             self.state['task_progress'] = execution_snapshot(
                 self.task_progress, self.object_memory, self.geometry_measurements, self.planning_regions)
             self.state['current_step'] = None
-            memory_calls = sum(event['kind'] == 'visual_decisions_call'
-                and event.get('data', {}).get('purpose') == 'update_object_memory' for event in self.events)
+            response_calls = [event['data'].get('purpose') for event in self.events
+                              if event['kind'] == 'visual_decisions_call' and event['data'].get('endpoint') == '/v1/responses']
             self.state['metrics'] = {'run_duration_s': time.monotonic() - self.run_started_at,
-                'responses_call_count': self.compiler.budget.used + memory_calls,
+                'responses_call_count': len(response_calls),
                 'compile_responses_call_count': self.compiler.budget.used,
-                'objects_responses_call_count': memory_calls,
+                'objects_responses_call_count': response_calls.count('update_object_memory'),
                 'runtime_stages': copy.deepcopy(self.runtime_timings)}
             self.emit('run_end', '任务结束', self.state)
             if self.experiment is not None:

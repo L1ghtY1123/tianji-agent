@@ -6,7 +6,7 @@ from copy import deepcopy
 import numpy as np
 
 from .core.decisions import choice_value
-from .visual_api import VisualAPI, VisualDecisionError
+from .visual_api import VisualDecisionError
 
 
 def choice(name, instructions, values):
@@ -62,15 +62,8 @@ def valid_placement_region(record):
         return False
 
 
-class VisualIdentity(VisualAPI):
-    endpoint = '/v1/decisions'
-    source = 'openai_decisions'
-    error_prefix = 'visual_decisions'
-
-    def __init__(self, *, load_identity_archive=None, **kwargs):
-        super().__init__(**kwargs)
-        self.load_identity_archive = load_identity_archive
-
+class VisualIdentity:
+    """Apply frozen instance assignments to masks and measured surfaces."""
     def _groups(self, detections, names, entities, judgments, evidence, *, purpose=None, reference=None,
                 progress=None):
         grouped, membership = {}, {key: item.get('visual_membership', 'unknown')

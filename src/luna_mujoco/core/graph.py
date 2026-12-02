@@ -9,7 +9,8 @@ TASK_REFERENCE_FIELDS = ('target_refs', 'source_ref', 'destination_ref', 'work_a
 
 def direct_single_transfer(task):
     """An individual pick and place, without a processing or intermediate placement step."""
-    if not task or task.get('processing') or task.get('work_area_ref') or task.get('allowed_intermediate_refs'):
+    if (not task or task.get('processing') or task.get('work_area_ref') or task.get('allowed_intermediate_refs')
+            or task.get('visual_completion_conditions')):
         return False
     return (task.get('scope') == 'ids' and len(task.get('target_refs', ())) == 1
             or task.get('scope') == 'count' and task.get('quantity') == 1)
@@ -166,7 +167,7 @@ class RouterNode(StrictModel):
     condition: str = Field(min_length=1, description='One atomic question about current visual evidence.')
     choices: tuple[str, ...] = Field(default=(), max_length=64, description=(
         'For branch selection, list the exact outgoing edge.on values, including unknown. '
-        'Explain each alternative in condition. Decisions selects one declared alternative. '
+        'Explain each alternative in condition. Responses selects one declared alternative on the current observation. '
         'An empty array uses the factual yes/no/unknown predicate interface.'))
 
     @model_validator(mode='after')

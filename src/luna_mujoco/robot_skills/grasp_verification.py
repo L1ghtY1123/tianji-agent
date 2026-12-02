@@ -4,22 +4,11 @@ import math
 
 from ..core.decisions import ChoiceRequest
 from ..gripper import CLOSED_BELOW, OPEN_ABOVE, position_state
-from ..raw_visual_input import CAMERA_ROLES
 
 WRIST_CAMERAS = {'A': '2', 'B': '1'}
 
 HOLDING_POSITION_RULE = 'Base 实测 position_counts 越大，夹爪越开。0 是闭合目标，10050 是张开目标。抬升后超过 10000 判空，300 至 10000（含边界）判持物，小于 300 用执行臂腕图判断。'
 
-HOLDING_VISUAL_CRITERIA = {
-    'jaw_state': HOLDING_POSITION_RULE,
-    'held': '当前两指之间可见被夹持的物体材料。',
-    'empty': '当前指腹之间清晰可见且没有夹住物体。',
-    'deformation': '全闭不等于空爪。柔软物体可被压薄、压扁或折叠，不要求保持抓取前厚度或轮廓。',
-    'visibility': '结合指腹附近的轮廓和遮挡关系观察夹持处。远处桌面或盒内的物体属于背景。'
-                  '深色或黑色物体也属于有效视觉证据。夹持处不可见时保留不确定性。',
-    'annotations': '当前夹持局部 RGB 不带实例标签。直接观察两指夹持处的材料，持物判断不依赖 SAM3 检出。',
-    'comparison': '使用执行腕同一时刻的全景、指尖局部和开度反馈。全景用于辨认夹指，局部用于检查指间材料。',
-}
 
 def inherit_grasp_identity(holding, execution, capture, *, target_id, arm, owner_id, motion_epoch, action_epoch):
     """Validate execution continuity; this is not a post-grasp visual identity verdict."""
@@ -71,19 +60,6 @@ def gripper_feedback_state(capture, arm):
         result['command'] = {'full_close_requested': commanded,
             'meaning': '是否下发到机械全闭端的目标。命令只说明动作意图，持物判断使用实测位置。'}
     return result
-
-
-def gripper_evidence_context(capture, evidence):
-    """Bind annotations to the frozen capture used by the visual question."""
-    if any(evidence.get(key) != capture.get(key) for key in ('observation_id', 'generation')):
-        raise ValueError('gripper_evidence_capture_mismatch')
-    return {'visual_masks': evidence['visual_masks'], 'holding_segmentation': evidence['attempts']}
-
-
-def grasp_visual_context(capture, holding):
-    return {'verification_scope': 'grasp_result', 'target_id': holding['instance_id'],
-            'selected_arm': holding['arm'], 'primary_wrist_camera_id': WRIST_CAMERAS[holding['arm']],
-            'camera_roles': CAMERA_ROLES, 'visual_modalities': ['rgb']}
 
 
 def object_held_question(arm):
