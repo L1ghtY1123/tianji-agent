@@ -31,26 +31,6 @@ def published_container_occupancy(entity, container, scene, invalidated_ids=()):
         'geometry_source': 'delivery_receipt' if 'declared_geometry_ids' in scene else 'workspace_tsdf_esdf', 'object_pose_measured': False}
 
 
-def current_container_receipts(entities, generation):
-    """Only the latest physical release of this ID can protect unseen contents."""
-    from .demo_transfer_verification import valid_container_entry
-    receipts = {}
-    for entity in entities:
-        identifier = entity['id']
-        entry = entity.get('container_entry') or {}
-        transfers = entity.get('transfers') or []
-        motion = entity.get('last_motion_receipt') or {}
-        if (entry.get('source') == 'bound_container_release' and (generation is None or entry.get('generation') == generation)
-                and entity.get('status', 'active') == 'active' and transfers
-                and transfers[-1].get('receipt_id') == entry.get('receipt_id')
-                and transfers[-1].get('release_motion_time_s') == motion.get('feedback_time_s')
-                and motion.get('kind') in {'release_opened', 'release_commanded'}
-                and motion.get('entity_id') == identifier and motion.get('generation') == entry.get('generation')
-                and valid_container_entry(entry, identifier, entry.get('destination_id'), transfers[-1].get('release_feedback_id'))):
-            receipts[identifier] = entry['receipt_id']
-    return receipts
-
-
 def completed_box_entries(entities):
     """A recorded entry ends identity tracking for the lifetime of the physical ID."""
     from .demo_transfer_verification import valid_container_entry

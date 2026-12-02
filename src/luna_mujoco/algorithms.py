@@ -280,10 +280,12 @@ class Algorithms:
         entities = snapshot.get('scene_entities') or snapshot['objects']
         if isinstance(entities, dict):
             entities = list(entities.values())
-        from .container_occupancy import current_container_receipts
-        receipts = current_container_receipts(entities, snapshot['generation'])
+        from .container_occupancy import completed_box_entries
         objects = {entity['id']: entity for entity in entities}
+        delivered = completed_box_entries(objects)
         lifecycle = dict(snapshot.get('mapping_lifecycle', {}))
+        # Retire collision geometry only. The physical ID and delivery stay in the task ledger.
+        lifecycle['retired_entity_ids'] = sorted(set(lifecycle.get('retired_entity_ids', ())) | delivered.keys())
         mapping_strategy(**{key: lifecycle[key] for key in
             ('requested_scope', 'strategy_source', 'scope_reason') if key in lifecycle})
         if lifecycle.get('requested_scope') == 'local' and not lifecycle.get('previous_scene_token'):
@@ -308,6 +310,8 @@ class Algorithms:
         confirmed_ids = set(evidence.get('committed_group_ids', {}).values())
         declared_ids = set()
         for key, entity in objects.items():
+            if key in delivered:
+                continue
             query = entity.get('segmentation_query') or {}
             original = (entity.get('initial_reference') or {}).get('declaration') or {}
             quote = query.get('scene_quote') or original.get('scene_quote')
@@ -372,7 +376,7 @@ class Algorithms:
                                 "robot_joints_at_capture": view["robot_joints_deg"],
                                 "rgb_size": [k["width"], k["height"]], "left_to_rgb": np.eye(4).tolist(),
                                 "instance_masks": {key: mask for key, mask in view['instance_masks'].items()
-                                                   if key in map_ids and key not in receipts}}
+                                                   if key in map_ids}}
             coverage_views[camera_id] = {**views[camera_id],
                 'depth_left_m': np.asarray(coverage_view['depth_m'], dtype=np.float32),
                 'valid_left_mask': np.asarray(coverage_view['valid_depth'], dtype=np.uint8)}
@@ -398,8 +402,6 @@ class Algorithms:
             payload['stationary_capture'] = stationary_capture
         lifecycle.setdefault('required_entity_ids', [obj['id'] for obj in entities
             if obj.get('kind') not in {'marker', 'table'} and not obj.get('retired', False)])
-        if receipts and lifecycle.get('previous_scene_token'):
-            lifecycle['container_release_receipts'] = receipts
         payload['mapping_lifecycle'] = lifecycle
         payload['declared_geometry_ids'] = sorted(declared_ids)
         lifecycle['required_entity_ids'] = sorted(set(lifecycle['required_entity_ids']) & declared_ids)

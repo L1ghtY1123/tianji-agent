@@ -19,20 +19,20 @@ def return_geometry_tracks(context, capture, scene, lifecycle, reference, run_id
             for k in ('bridge_instance_id', 'session_id', 'geometry_revision'))):
         return None
     layers = scene.get('object_layers', {}).get('entities', {})
-    record = layers.get(target, {})
     coverage = scene.get('coverage', {})
-    if (scene.get('exclusion_state') != 'released' or record.get('entry_receipt_id') != receipt['receipt_id']
-            or record.get('release_binding_id') != receipt['binding_id'] or record.get('container_id') != destination
+    receipts = completed_box_entries(reference['entities'])
+    entry = receipts.get(target, {})
+    if (scene.get('scene_token') != receipt.get('opening_feedback', {}).get('scene_token')
+            or scene.get('target_id') != target or target not in lifecycle.get('invalidated_entity_ids', ())
+            or entry.get('receipt_id') != receipt['receipt_id']
             or layers.get(destination, {}).get('status') not in {'observed', 'retained'}
             or 'missing_entity_ids' not in coverage or 'stale_entity_ids' not in coverage):
         return None
     tracks = { *coverage['missing_entity_ids'], *coverage['stale_entity_ids'], *lifecycle.get('changed_by_operation_ids', ()),
               *lifecycle.get('invalidated_entity_ids', ())}
     dated = reference['identity_references']
-    receipts = completed_box_entries(reference['entities'])
     # A confirmed box entry has no further visual identity obligation.
     tracks.difference_update(receipts)
-    tracks.discard(target)
     if not tracks <= dated.keys() or any(not (reference['entities'].get(i, {}).get('segmentation_query') or {}).get('scene_quote')
                                          for i in tracks):
         return None

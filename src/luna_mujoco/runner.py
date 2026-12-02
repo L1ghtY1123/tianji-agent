@@ -156,7 +156,7 @@ class Runner:
         title = 'Decisions 图片判断'
         if summary['endpoint'] == '/v1/responses':
             revision = (summary.get('model_call') or {}).get('attempt', 0)
-            title = ('Responses 当前三相机框选' if summary['purpose'] == 'current_camera_boxes' else
+            title = ('Responses 当前框选、同物关联与任务角色' if summary['purpose'] == 'locate_and_assign_instances' else
                      'Responses 同物关联与任务角色' if summary['purpose'] == 'scene_identity_and_roles' else
                      'Responses 物体记忆更新' if summary['purpose'] == 'update_object_memory' else
                      f'Responses 图校验修订 {revision}' if revision else 'Responses 初始任务编排')

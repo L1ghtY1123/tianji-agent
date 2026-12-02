@@ -40,10 +40,10 @@ def retained_transfer_roles(plan, refs, progress):
 
 def _geometry_binding(client, capture, result, registration, entities, sam3_queries):
     assignment = result.evidence['assignments']
-    evidence = {'source': 'rgbd_instance_association', 'component': 'responses', 'purpose': 'scene_identity_and_roles',
+    evidence = {'source': 'rgbd_instance_association', 'component': 'responses', 'purpose': assignment.get('purpose', 'scene_identity_and_roles'),
         'request_hash': assignment['request_hash'], 'questions': [], 'answers': [], 'diagnostic_checks': [],
         'observation_id': capture['observation_id'], 'generation': capture['generation'],
-        'registration_basis': 'responses_scene_assignment', 'identity_derivation': 'responses_numbered_boxes_and_history',
+        'registration_basis': 'responses_scene_assignment', 'identity_derivation': 'responses_boxes_and_history',
         'grounding': result.evidence, 'missing_evidence': list(result.missing_evidence)}
     if assignment['request_hash'] is None:
         evidence.update(component='local_map', purpose='inherit_unchanged_geometry',
@@ -211,48 +211,10 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         cached = last_boxes if last_boxes.get('frame') == frame else {}
         current_inventory = cached.get('rows', [])
         asked = set(cached.get('asked', ()))
-        subjects = [] if first_frame else [s for s in declarations if s.scene_quote not in asked]
-        if subjects:
-            controller.compiler.audit = audit
-            releases = []
-            for receipt in context.get('pending_landings', {}).values():
-                if (receipt['target_id'] not in required or receipt.get('generation') != capture['generation']
-                        or receipt['verification_time'] > capture['time']):
-                    continue
-                goal = receipt.get('placement_goal') or {}
-                name = goal.get('quote') or (receipt['placement_region'].get('named_position') or {}).get('name')
-                if name:
-                    entity = memory[receipt['target_id']]
-                    releases.append({'subject': entity.get('description'), 'color': entity.get('color'),
-                                     'commanded_destination': name})
-            target_quotes = {s.scene_quote for s in plan.task_selectors if s.selection.role == 'target'}
-            survey = (next_input and plan.task.scope == 'all' and target_quotes
-                      and target_quotes <= {s.scene_quote for s in subjects})
-            options = {'source_survey': {'instruction': controller.state['instruction'], 'targets': sorted(target_quotes)}} if survey else {}
-            output = await controller.call_algorithm(controller.compiler.current_boxes, capture, subjects,
-                recent_releases=releases, completed_box_regions=reference['completed_box_regions'], **options)
-            rows, empty_proof = output if survey else (output, None)
-            _check_capture(controller, context, capture, run_id)
-            current_inventory = [*current_inventory, *rows]
-            asked.update(s.scene_quote for s in subjects)
-            reference['temporal_box_quotes'] = sorted(asked)
-            context['current_camera_boxes'] = {'frame': frame, 'rows': current_inventory, 'asked': sorted(asked)}
-            controller.emit('current_camera_boxes', '当前帧跨时刻关联候选框', {
-                'observation_id': frame[1], 'generation': frame[0],
-                'reason': 'next_input_global_observation' if next_input else 'before_temporal_association',
-                'subjects': [s.scene_quote for s in subjects], 'boxes': [row.model_dump(mode='json') for row in rows]})
-            if empty_proof and empty_proof['empty'] and not any(row.scene_quote in target_quotes for row in current_inventory):
-                context['responses_target_order'] = []
-                context['responses_source'] = {'status': 'EMPTY_CONFIRMED', 'observation_id': frame[1],
-                    'generation': frame[0], 'request_hash': empty_proof['request_hash'], 'source': 'current_camera_boxes'}
-                controller.emit('source_survey', '来源区完整可见且没有余件', context['responses_source'])
-                return context['responses_source']
-        if not first_frame:
-            reference['temporal_box_frame'] = frame
-            reference['temporal_box_quotes'] = sorted(asked)
-        boxes = plan.scene_inventory if first_frame else current_inventory
         allowed_quotes = {s.scene_quote for s in declarations}
-        boxes = [row for row in boxes if row.scene_quote in allowed_quotes and row.bbox]
+        locate = not first_frame and bool(allowed_quotes - asked)
+        boxes = [row for row in (plan.scene_inventory if first_frame else current_inventory)
+                 if row.scene_quote in allowed_quotes and row.bbox]
         if scene_only and capture['observation_id'] == (context.get('post_place_capture') or {}).get('observation_id') and not return_motion:
             proposals = [s for s in plan.task_selectors if s.selection.role in {'target', 'destination', 'reference', 'support'}
                          and s.selection.binding_mode == 'once' and isinstance(grounded_refs.get(s.ref), str)]
@@ -265,24 +227,49 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             from ..agent.placement_verification import landing_region
             table = (context.get('observation') or {}).get('demo_tables', {}).get('tables', {}).get(receipt['support_entity_id'])
             landing = landing_region(capture, receipt, table)
-        frame_state = (frame, tuple(row.proposal_id for row in boxes), tuple(s.ref for s in proposals), source_requested,
+        frame_state = (frame, tuple(sorted(allowed_quotes)), tuple(s.ref for s in proposals), source_requested,
                        landing['release_feedback_id'] if landing else None)
         prior_result = context.get('_responses_assignment', {})
         if tracked == set():
             # The local map inherits all unchanged obstacles; there is no identity question on this exposure.
             assignment = {'groups': [], 'hold': [], 'reject': [], 'selector_groups': {},
                 'source_state': 'NOT_REQUESTED', 'request_hash': None, 'observation_id': frame[1], 'generation': frame[0]}
-        elif (prior_result.get('key', ())[:4] == frame_state[:4]
+        elif (not locate and prior_result.get('key', ())[:4] == frame_state[:4]
               and (landing is None or prior_result['key'] == frame_state)):
             assignment = prior_result['answer']
         else:
             controller.compiler.audit = audit
             assignment = await controller.call_algorithm(controller.compiler.assign_instances, capture,
-                boxes, {i: active[i] for i in required}, reference, proposals,
+                [] if locate else boxes, {i: active[i] for i in required}, reference, proposals,
                 instruction=controller.state['instruction'], task=plan.task, bound_refs=grounded_refs,
-                inspect_source=source_requested, post_release=later or bool(context.get('pending_landings')), landing=landing)
-            context['_responses_assignment'] = {'key': frame_state, 'answer': assignment}
+                inspect_source=source_requested, post_release=bool(settled or later or context.get('pending_landings')),
+                landing=landing, subjects=declarations if locate else (), empty_source_finishes=next_input and source_requested)
             _check_capture(controller, context, capture, run_id)
+            if locate:
+                from ..agent.schema import SceneProposal
+
+                # Keep the detailed boxes in this frame's inventory and visual call archive.
+                camera_boxes = assignment['camera_boxes']
+                assignment = {key: value for key, value in assignment.items() if key != 'camera_boxes'}
+                current_inventory = [SceneProposal.model_validate(row) for row in camera_boxes]
+                asked = allowed_quotes
+                context['current_camera_boxes'] = {'frame': frame, 'rows': current_inventory, 'asked': sorted(asked)}
+                controller.emit('current_camera_boxes', '同一 Responses 返回当前帧实例框、身份与角色', {
+                    'observation_id': frame[1], 'generation': frame[0], 'request_hash': assignment['request_hash'],
+                    'subjects': sorted(asked), 'boxes': camera_boxes})
+            context['_responses_assignment'] = {'key': frame_state, 'answer': assignment}
+        if not first_frame:
+            reference['temporal_box_frame'] = frame
+            reference['temporal_box_quotes'] = sorted(asked)
+        target_quotes = {s.scene_quote for s in plan.task_selectors if s.selection.role == 'target'}
+        if (next_input and source_requested and assignment['source_state'] == 'EMPTY_CONFIRMED'
+                and target_quotes and target_quotes <= asked
+                and not any(row.scene_quote in target_quotes for row in current_inventory)):
+            context['responses_target_order'] = []
+            context['responses_source'] = {'status': 'EMPTY_CONFIRMED', 'observation_id': frame[1],
+                'generation': frame[0], 'request_hash': assignment['request_hash'], 'source': assignment['purpose']}
+            controller.emit('source_survey', '来源区完整可见且没有余件', context['responses_source'])
+            return context['responses_source']
         reference['responses_assignments'] = assignment
         reference['batch_refs'] = [s.ref for s in proposals if s.selection.role == 'target'
             and s.selection.binding_mode == 'each_selection' and plan.task.selection_order != 'explicit']

@@ -182,15 +182,6 @@ class DemoAlgorithms(Algorithms):
         return {**result, 'candidates': candidates, 'candidate_count': len(candidates),
                 'candidate_preparation': evidence, 'candidate_replay': replay}
 
-    def publish_container_occupancy(self, scene, receipt):
-        result = self.request('/perception/update', {
-            'scene_token': scene['scene_token'], 'generation': scene['generation'],
-            'target_id': receipt['target_id'], 'container_id': receipt['destination_id'],
-            'operation': 'container_entry', 'exclusion_state': 'released',
-            'source': receipt['source'], 'receipt_id': receipt['receipt_id'],
-            'binding_id': receipt['binding_id'], 'after_capture_id': receipt['observation_id']})
-        return {**scene, **result}
-
     def measure_local_object(self, capture, work_area, appearance):
         from .local_object_obstacle import measure_object_obstacle
 

@@ -7,6 +7,7 @@ const PURPOSES = {
   description_instance: '初始描述绑定', physical_instance: '额外物体确认',
   object_held: '夹持检查', held_object_is_target: '持物目标身份',
   scene_identity_and_roles: '跨视角分组、原件和任务角色判定',
+  locate_and_assign_instances: '当前框、实例身份与任务角色',
   current_camera_boxes: '当前三相机框选', compile_task: '理解任务并生成总编排', revise_graph: '根据新事件修订总编排',
   current_instance_correspondence: '跨相机掩码对应', instance_temporal: '跨时刻实例对应',
   instance_archive: '历史档案身份恢复', instance_novelty: '新实例确认',
@@ -136,8 +137,13 @@ function currentCameraBoxes(output, request = {}) {
   const parts = (request.input ?? []).flatMap(message => message.content ?? [])
     .filter(part => part.type === 'input_text').map(part => part.text);
   let categoryOrder = {};
+  let categories = {};
   for (const text of parts) {
-    try { categoryOrder = JSON.parse(text)?.category_order_per_camera ?? categoryOrder; }
+    try {
+      const state = JSON.parse(text);
+      categoryOrder = state?.category_order_per_camera ?? categoryOrder;
+      categories = state?.categories ?? categories;
+    }
     catch { /* Prose instructions carry no category ordering. */ }
   }
   function usesThousandths(schema) {
@@ -146,6 +152,11 @@ function currentCameraBoxes(output, request = {}) {
   }
   const scale = usesThousandths(request.text?.format?.schema) || parts.some(text => /0\.\.1000 scale/i.test(text)) ? 1000 : 1;
   let detections = output.detections;
+  if (Array.isArray(output.groups)) {
+    detections = output.groups.flatMap(group => Object.entries(group.views)
+      .filter(([, bbox]) => bbox !== null)
+      .map(([camera, bbox]) => ({camera, category: categories[group.category]?.phrase, bbox, group: group.group})));
+  }
   if (!Array.isArray(detections)) {
     const views = Object.entries(output);
     if (views.length !== 3 || views.some(([camera]) => !['1','2','3'].includes(camera))) return null;
@@ -184,13 +195,17 @@ export function modelResult(archive) {
       : question?.instructions ?? '完整问题未归档',
     choiceLabel: [answer.choice, choice?.description].filter(Boolean).join(' · ') };
   }), cameraBoxes: null, objects: archive.graph_proposal ?? null, missingSubjects: archive.missing_required_subjects ?? [] };
-  if (archive.purpose === 'current_camera_boxes' && archive.endpoint?.endsWith('/responses')) {
+  if (['current_camera_boxes', 'locate_and_assign_instances'].includes(archive.purpose) && archive.endpoint?.endsWith('/responses')) {
     const text = (archive.response?.output ?? []).flatMap(message => message.content ?? [])
       .filter(part => part.type === 'output_text').map(part => part.text).join('');
     try {
       const {source_empty: sourceEmpty, ...views} = JSON.parse(text);
       result.cameraBoxes = currentCameraBoxes(views, archive.request);
       if (typeof sourceEmpty === 'boolean') result.sourceEmpty = sourceEmpty;
+      if (archive.purpose === 'locate_and_assign_instances') {
+        result.objects = views;
+        if (['HAS_MATCH', 'EMPTY_CONFIRMED'].includes(views.source_state)) result.sourceEmpty = views.source_state === 'EMPTY_CONFIRMED';
+      }
     }
     catch { /* A failed or incomplete call still has an audit record. */ }
     return result;

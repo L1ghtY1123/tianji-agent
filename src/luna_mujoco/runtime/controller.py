@@ -495,12 +495,6 @@ class PolicyController(RobotOperations):
                 and not result.get('container_entry')):
             receipt = result['visual_evidence']
             context.setdefault('pending_landings', {})[receipt['target_id']] = receipt
-        if skill == 'verify_release' and result.get('success') is True and result.get('container_entry'):
-            # The committed transfer changes physical state and invalidates geometry.
-            # Keep the exact receipt bound to the next observed workspace rebuild.
-            scene = self.spatial_memory.scene
-            self.spatial_memory.accept_container_occupancy(scene, result['container_entry'],
-                previous_scene_token=scene['scene_token'])
 
     async def _bootstrap(self, context):
         self.object_registrar.world_key = self.simulation.world_id
@@ -951,7 +945,6 @@ class PolicyController(RobotOperations):
                 'observation_id': observation['observation_id'], 'details': details}
 
     async def build_scene(self, context, exclusion_state):
-        # Only a verified transformation can retire an input identity.
         if self.task_progress is None:
             return await super().build_scene(context, exclusion_state)
         from .memory import measurement_reference
@@ -973,7 +966,10 @@ class PolicyController(RobotOperations):
             anonymous.update(key for key, evidence in context.get('unconfirmed_deliveries', {}).items()
                              if key not in measured_ids and evidence['observation_id'] == observation['observation_id']
                              and evidence['generation'] == observation['generation'] and evidence['measured_release_views'])
-        self.spatial_memory.require_entities(self._collision_entity_ids(context), memory['retired_entity_ids'], anonymous)
+        from ..container_occupancy import completed_box_entries
+
+        retired_geometry = set(memory['retired_entity_ids']) | completed_box_entries(records).keys()
+        self.spatial_memory.require_entities(self._collision_entity_ids(context), retired_geometry, anonymous - retired_geometry)
         return await super().build_scene(context, exclusion_state)
 
     def _collision_entity_ids(self, context):

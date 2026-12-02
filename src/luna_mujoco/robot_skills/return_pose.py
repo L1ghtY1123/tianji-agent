@@ -1,7 +1,7 @@
 """Return to measured task-start joints; no task ordering or visual judgments."""
 import numpy as np
 
-from ..demo_transfer_verification import released_target_map_is_current
+from ..demo_transfer_verification import valid_container_entry
 
 
 def release_allows_observation_motion(context, *, collision):
@@ -14,23 +14,27 @@ def release_allows_observation_motion(context, *, collision):
     if receipt.get('source') == 'bound_container_release':
         target = transfer.get('target_id')
         scene = collision.scene
-        record = scene.get('object_layers', {}).get('entities', {}).get(target, {})
-        protection = scene.get('collision_layer_bounds', {}).get('layers', {}).get('semantic_instance::' + str(target), {})
+        layers = scene.get('object_layers', {})
+        bounds = scene.get('collision_layer_bounds', {}).get('layers', {})
+        workspace = scene.get('mapping_diagnostics', {}).get('workspace_mapping', {})
         release_frame = context.get('post_place_capture') or {}
         current_release_frame = (release_frame.get('release_sample_id') == receipt['observation_id']
                                  and release_frame.get('generation') == receipt['generation'])
         evidence_frame = release_frame['observation_id'] if current_release_frame else receipt['observation_id']
-        contained = (not collision.refresh_required and scene.get('coverage', {}).get('objects_complete') is True
+        destination = transfer.get('destination_id')
+        parent = receipt.get('opening_feedback', {}).get('scene_token')
+        return bool(valid_container_entry(receipt, target, destination, receipt.get('release_feedback_id'))
+            and parent and layers.get('previous_scene_token') == parent
+            and not collision.refresh_required and scene.get('coverage', {}).get('objects_complete') is True
             and scene.get('observation_id') == collision.observation.get('observation_id') == evidence_frame
-            and scene.get('generation') == receipt['generation'] and record.get('status') == 'contained'
-            and protection.get('enabled') is True and protection.get('geometry_source') == 'container_occupancy'
-            and protection.get('object_pose_measured') is False and protection.get('container_id') == receipt['destination_id']
-            and protection.get('entry_receipt_id') == record.get('entry_receipt_id') == receipt['receipt_id']
-            and protection.get('release_binding_id') == receipt['binding_id'])
-        return bool(target and receipt.get('target_id') == target
-            and receipt.get('destination_id') == transfer.get('destination_id')
-            and collision.scene.get('exclusion_state') == 'observation'
-            and (contained or released_target_map_is_current(context, target, collision=collision)))
+            and scene.get('generation') == receipt['generation'] and scene.get('exclusion_state') == 'observation'
+            and scene.get('unlisted_depth_policy') == 'head_depth_anonymous_tsdf_esdf'
+            and workspace.get('integrated') is True and workspace.get('camera_ids') == ['3']
+            and workspace.get('observation_id') == evidence_frame and bounds.get('workspace_environment', {}).get('enabled')
+            and layers.get('entities', {}).get(destination, {}).get('status') in {'observed', 'retained'}
+            and target not in layers.get('entities', {}) and target not in layers.get('required_entity_ids', ())
+            and target not in scene.get('declared_geometry_ids', ())
+            and 'semantic_instance::' + target not in bounds)
     return True
 
 

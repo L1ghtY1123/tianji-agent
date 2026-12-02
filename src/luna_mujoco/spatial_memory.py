@@ -169,19 +169,6 @@ class SpatialMemory:
     def lifecycle(self):
         return self._lifecycle.model_dump(mode='json', exclude_none=True)
 
-    def accept_container_occupancy(self, scene, receipt, *, previous_scene_token):
-        record = scene.get('object_layers', {}).get('entities', {}).get(receipt['target_id'], {})
-        if (record.get('source') != 'container_contents_pending' or record.get('status') != 'stale'
-                or record.get('entry_receipt_id') != receipt['receipt_id']
-                or record.get('container_id') != receipt['destination_id']):
-            raise ValueError('container_occupancy_publication_mismatch')
-        self.replace_geometry(scene, previous_scene_token=previous_scene_token)
-        self._lifecycle = CollisionLifecycle.model_validate(self._lifecycle.model_dump() | {
-            'invalidated_entity_ids': sorted(set(self._lifecycle.invalidated_entity_ids)
-                                             | {receipt['target_id']})})
-        self._refresh_required = (scene.get('coverage', {}).get('objects_complete') is not True
-                                  or bool(self._lifecycle.invalidated_entity_ids))
-
     def collision_snapshot(self):
         return CollisionSnapshot(scene=deepcopy(self._scene),
             observation=deepcopy(self._source_observation),

@@ -371,16 +371,10 @@ class RobotOperations(ProcessingSkills, Runner):
                 reference = context['release_execution_evidence']['release_reference']
                 receipt = container_entry_receipt(binding, reference, capture, evidence)
                 context['container_entry_receipt'] = copy.deepcopy(receipt)
-                previous_scene = self.spatial_memory.scene
-                if not released_target_map_is_current(context, target, collision=self.spatial_memory.collision_snapshot()):
-                    updated_scene = await self.call_algorithm(
-                        self.algorithms.publish_container_occupancy, previous_scene, receipt)
-                    self.check_generation()
-                    self.spatial_memory.accept_container_occupancy(updated_scene, receipt,
-                        previous_scene_token=previous_scene['scene_token'])
                 confirmed = self.task_progress.confirm_container_transfer(target, receipt)
                 if not confirmed:
                     raise ValueError('container_entry_receipt_binding_changed')
+                self.spatial_memory.invalidate([target])
                 result.update(success=True, status='confirmed', verification_scope='bound_container_release', visual_evidence=evidence,
                               container_entry=receipt, placement_outcome=evidence['placement_outcome'], reason=None)
                 context['pending_transfer']['verified'] = True

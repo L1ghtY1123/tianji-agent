@@ -34,11 +34,6 @@ def _valid_hybrid_geometry(group, name, geometry):
                 or any(not isinstance(item, str) or not item for item in history)
                 or len(set(history)) != len(history) or geometry['observation_id'] not in history):
             return False
-        if group == 'cuboid' and geometry.get('geometry_source') == 'container_occupancy':
-            dims = np.asarray(geometry.get('dims'), dtype=float)
-            return (geometry.get('object_pose_measured') is False and geometry.get('container_id') != instance
-                    and bool(geometry.get('container_id') and geometry.get('entry_receipt_id') and geometry.get('release_binding_id'))
-                    and dims.shape == (3,) and np.isfinite(dims).all() and np.all(dims > 0))
         if group == 'cuboid' and geometry.get('geometry_source') in OBB_SOURCES:
             dims = np.asarray(geometry.get('dims'), dtype=float)
             return (valid_obb_cameras(geometry['geometry_source'], geometry) and dims.shape == (3,)
@@ -194,6 +189,8 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
     if not isinstance(max_retained_voxel_bytes, int) or max_retained_voxel_bytes <= 0:
         raise ValueError('objects_voxel_byte_budget_invalid')
     retired = set(retired_entity_ids)
+    if set(container_release_receipts or {}) - retired:
+        raise ValueError('container_delivery_requires_collision_layer_retirement')
     lost = set(lost_entity_ids)
     if any(not isinstance(item, str) or not item or '::' in item
            for item in (*required_entity_ids, *retired, *lost, *invalidated_entity_ids, *changed_by_operation_ids)):
@@ -228,8 +225,6 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
                for entity in observed}
     required = (set(required_entity_ids) | observed) - retired - lost
     retained, stale = [], []
-    contained = {}
-    receipts = container_release_receipts or {}
     previous_identity = {}
     invalidated = set(invalidated_entity_ids) | set(changed_by_operation_ids)
     retained_visible = retained_visible_sources or {}
@@ -271,12 +266,6 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
             record = old_records.get(entity)
             if not record:
                 continue
-            if (entity != identity.get('target_id') and record.get('status') in {'stale', 'contained'}
-                    and record.get('source') in {'container_contents_pending', 'container_occupancy'}
-                    and record.get('entry_receipt_id') and receipts.get(entity) == record['entry_receipt_id']
-                    and record.get('container_id') not in invalidated and record.get('protection_size_m')):
-                contained[entity] = record
-                continue
             names = {name for group in old_model.values() for name in group if layer_entity(name) == entity}
             if not names:
                 continue
@@ -291,31 +280,6 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
             else:
                 records[entity].update(status='retained', source='collision_memory')
                 records[entity].pop('invalidation_reason', None)
-    if contained:
-        from .collision_mapping import collision_layer_bounds
-        for entity, record in contained.items():
-            destination = record['container_id']
-            name = 'semantic_instance::' + destination
-            if records.get(destination, {}).get('status') not in {'observed', 'retained'}:
-                continue
-            box_model = {kind: {name: layers[name]} for kind, layers in model.items() if name in layers}
-            bounds = collision_layer_bounds([g for g in grids if g.name == name], box_model, identity)['layers'].get(name, {})
-            if not bounds.get('minimum_world_m') or not bounds.get('maximum_world_m'):
-                continue
-            lower, upper = np.array(bounds['minimum_world_m']), np.array(bounds['maximum_world_m'])
-            # The release is inside the bin. Protect its entire volume and possible protrusion at the rim.
-            extent = record['protection_size_m']
-            lower = lower - [extent, extent, 0.]
-            upper = upper + extent
-            protected = {key: record[key] for key in ('container_id', 'entry_receipt_id', 'release_binding_id')}
-            layer_name = 'semantic_instance::' + entity
-            model.setdefault('cuboid', {})[layer_name] = {**protected, 'instance_id': entity,
-                'geometry_source': 'container_occupancy', 'object_pose_measured': False,
-                'observation_id': identity['observation_id'], 'generation': identity['generation'],
-                'dims': (upper-lower).tolist(), 'pose': [*((upper+lower)/2).tolist(), 1., 0., 0., 0.]}
-            records[entity] = {**record, 'status': 'contained', 'source': 'container_occupancy',
-                'object_pose_measured': False, 'layer_names': [layer_name],
-                'protection_observation_id': identity['observation_id']}
     published_bytes = voxel_bytes(grids)
     if published_bytes > max_retained_voxel_bytes:
         raise ValueError('objects_voxel_byte_budget_exceeded')
@@ -382,11 +346,6 @@ def apply_objects_update(identity, request, model):
         from .container_occupancy import occupancy_record
 
         record = occupancy_record(request, entities.get(target))
-        bound = identity.get('collision_layer_bounds', {}).get('layers', {}).get('semantic_instance::' + target, {})
-        if bound.get('minimum_world_m') and bound.get('maximum_world_m') and bound.get('geometry_source') != 'container_occupancy':
-            size = np.subtract(bound['maximum_world_m'], bound['minimum_world_m'])
-            if size.shape == (3,) and np.isfinite(size).all() and np.all(size > 0):
-                record['protection_size_m'] = float(np.linalg.norm(size))
         entities[target] = record
     else:
         invalidate_objects(identity, [target], operation)

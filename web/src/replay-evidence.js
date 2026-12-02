@@ -11,6 +11,8 @@ function imageSource(role) {
   if (role?.endsWith('_mask')) return '实际发送的独立主体掩码，标签与对应 RGB 一致。';
   if (role?.endsWith('_depth')) return '实际发送的深度证据，标定与采集时间见原请求。';
   if (role === 'initial_reference_annotations') return '归档中的初始身份参考标注，来源以该次请求记录为准。';
+  if (role === 'current_numbered_boxes') return '当前 RGB 上绘有首帧 Responses 返回的候选框和编号。';
+  if (role === 'historical_id_annotations') return '历史图像上标注了当时记录的物体 ID。';
   if (role === 'release_target_region_reference') return '当前 RGB 上的目标区域参考投影；不是落定物体测量，也不证明区域未遮挡。';
   if (role === 'current_annotations') return '程序绘制当前 SAM3 候选掩码的外接矩形，供 Decisions 关联 ID；框本身不证明身份。';
   if (role === 'current_candidate_sam_subject') return '当前 SAM 主体图保留原 RGB 的 silhouette 轮廓内像素，轮廓外置灰；无损 PNG 随实际模型请求发送，图像本身不证明身份或隐藏几何。';
@@ -55,6 +57,17 @@ export function extractReplayEvidence(value) {
           if (part.type === 'input_text') {
             try {
               const text = JSON.parse(part.text);
+              if (text.current_camera) {
+                text.camera_id = text.current_camera;
+                text.observation_id = text.frame;
+                text.frame_role = 'CURRENT';
+                text.image_role = text.marked_region ? 'release_target_region_reference' :
+                  Object.keys(text.labels ?? {}).length ? 'current_numbered_boxes' : 'responses_rgb';
+              } else if (text.historical_frame) {
+                text.observation_id = text.historical_frame;
+                text.frame_role = 'DATED_REFERENCE';
+                text.image_role = 'historical_id_annotations';
+              }
               if (text.modality === 'catalog_reference') {
                 text.image_role = 'catalog_reference';
                 text.frame_role = 'STATIC_REFERENCE';
@@ -72,7 +85,8 @@ export function extractReplayEvidence(value) {
                 frame = text.frame_role === 'CURRENT' || text.image_role.startsWith('current_') ? 'current'
                   : ['BEFORE', 'SAME_CAPTURE', 'DATED_REFERENCE'].includes(text.frame_role) || text.image_role.startsWith('initial_') || text.image_role.startsWith('reference_') || text.image_role.startsWith('historical_') || text.image_role === 'verified_product_reference' ? 'reference' : 'other';
                 const roles = { catalog_reference: `CAD 参考 ${text.reference ?? ''}`,
-                  responses_rgb: '本次框选原图', current_rgb: '当前 RGB', current_mask: '当前独立掩码', current_depth: '当前深度',
+                  current_numbered_boxes: '当前候选框', historical_id_annotations: '历史物体 ID',
+                  release_target_region_reference: '当前落点区域', responses_rgb: '本次框选原图', current_rgb: '当前 RGB', current_mask: '当前独立掩码', current_depth: '当前深度',
                   reference_rgb: text.frame_role === 'SAME_CAPTURE' ? '同次采集参考 RGB' : '带日期参考 RGB',
                   reference_mask: '参考掩码', reference_depth: '参考深度',
                   historical_rgb: '历史原始 RGB', historical_mask: '历史独立掩码', historical_depth: '历史深度',
