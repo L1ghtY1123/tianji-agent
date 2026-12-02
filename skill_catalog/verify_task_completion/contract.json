@@ -1,6 +1,6 @@
 {
   "id": "verify_task_completion",
-  "description": "核对任务单的交付、落点、计数与姿态记录；清台需要本轮 Responses 确认来源完整且空。",
+  "description": "核对指定取件来源、交付、落点、计数和末端姿态。清台任务另需本轮 Responses 确认来源完整可见且已清空。",
   "requires": {
     "grasp_held": false,
     "task_grounded": true
@@ -24,7 +24,7 @@
     "task_completion_unchanged_evidence"
   ],
   "invalidates_observation": false,
-  "capability": "核对任务单的交付、落点、计数与姿态记录；清台需要本轮 Responses 确认来源完整且空。",
+  "capability": "核对指定取件来源、交付、落点、计数和末端姿态。清台任务另需本轮 Responses 确认来源完整可见且已清空。",
   "repeatable": true,
   "captures_observation": true
 }

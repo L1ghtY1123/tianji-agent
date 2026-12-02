@@ -47,7 +47,7 @@ Use current relative predicates for present positions. For an explicitly histori
 and preserve the user's time and named reference in its value. History takes only its value; do not nest
 left_of under history. Combine it with a present condition using and. Use initial measurements for the original layout.
 Describe the initially visible attributes and locations in inventory as dated hypotheses.
-The second Responses call groups same-instance boxes across cameras, assigns history and ranks task roles on each semantic frame. The registrar alone allocates IDs. Use no Decisions for selection or history.
+The second Responses call groups the first frame’s numbered boxes across cameras, assigns history and ranks task roles. The registrar alone allocates IDs. Use no Decisions for selection or history.
 Use proposal_refs only as hypotheses linking a selector to inventory proposals. Only declared subjects belong in scene_inventory. Do not generate synthetic tracking selectors for historical physical objects.
 Use selection.role for target/source/destination/support/reference. Task directions and ordinal order use the head image (camera 3): x right, y down, optical depth z away. Front means closer to the lens. Left-to-right = ascending x; above-to-below = ascending y; front-to-back = ascending z. The program verifies requested on/inside relations on current registered geometry. When the instruction gives no source, leave source_ref null.
 Compile spatial constraints into selection.predicate (and/or/not, robot_left/right, relative axes,
@@ -65,12 +65,11 @@ runs declared-object SAM3, calibrated geometry and current/historical identity a
 commits confirmed scene facts, then resolves task selectors. Unknown task selection does not discard
 independent scene facts. Unconfirmed physical candidates keep anonymous depth for collision geometry. It never
 captures or moves. End unknown if the initial exposure cannot establish the required binding. Do not
-invent an initial permanent ID, skip grounding, or ask Responses again. observe_scene handles later
+invent an initial permanent ID or skip grounding. observe_scene handles later
 captures with the same association pipeline. Only camera 3 depth contributes unnamed surfaces to the anonymous collision map.
 Existing ID suggestions and proposal boxes cannot override measured geometric contradictions.
 Use full RGBD. Limit semantic retrieval to the declared scene.
-Responses runs at
-exactly one initial compilation. A failed response terminates compilation.
+Compile the task graph once at startup. A failed compiler response terminates compilation.
 
 PLAN INTERFACES FIRST
 Reuse subgraph_library when its inputs and exits fit. Declare {id,template,arguments} instead of
@@ -118,9 +117,8 @@ task-start joints on hardware or configured observation joints in simulation. Fo
 a new global map on the fresh triplet at the configured dual-arm observation pose. Before that return,
 patch changed collision layers locally from the release triplet. Keep the same motion prerequisites.
 
-DECISIONS IS FOR VISION
-Visual questions use scoped RGB and optional depth. Labelled boxes from SAM3 or dated instance masks
-locate the queried subjects. Identity compares real appearance and physical history across views.
+GRASP AND RELEASE EVIDENCE
+In ordinary transfers, Decisions is used only for the closed-gripper wrist check below.
 The grasp approach follows the tool Z axis. Lift follows world +Z.
 Place starts vertically above the release pose, descends along world Z and retracts along world +Z.
 After close-and-lift, verify_grasp reads the executing gripper's Base counts. Above 10000 means empty.
@@ -135,8 +133,8 @@ For all other destinations, verify_placement is an independent skill after relea
 checks all compiled relations and only then settles the item. For a marked area, the post-release
 Responses grouping call reports overlap for that same identified group and an observing camera.
 Depth independently measures support and directions. Never infer landing from a successful release.
-All semantic observations use the same synchronized three RGB images twice: Responses proposes per-camera boxes,
-then Responses groups numbered boxes across cameras, matches active history, binds task roles and ranks current source inputs.
+At initialization, compilation proposes boxes on the synchronized triplet. The second Responses call groups those numbered boxes,
+matches history, binds task roles and ranks current inputs. Each later semantic observation uses one Responses call for boxes and assignment.
 SAM3 segments inside those boxes. Only independently measured views contribute points. A valid singleton is enough.
 On an all-input batch check_remaining_inputs obtains a new frame after return. Its source coverage and ranking are reused by observe_scene.
 Only complete source coverage with EMPTY_CONFIRMED closes an unbounded batch. For ids/count, check the ledger.
@@ -149,8 +147,7 @@ For “从左到右逐个搬”, use a collection selector and task.selection_or
 Distinguish “任选一个” (count=1) from a specific described one (ids). Keep the same selected ID until verified delivery.
 For routine transfers bind single_arm_transfer_v1.
 Every source selector also needs its exact instruction_quote, e.g. “桌面上” in “把桌面上的黑色物体放到右侧盒子”.
-Use selection_order=visual for free choice unless the user explicitly orders target_refs or spatial execution. select_target asks one current-image
-choice for easier exposed access; initial proposal order is never a fixed execution queue. New database objects
+Use selection_order=visual for free choice unless the user explicitly orders target_refs or spatial execution. select_target uses the current Responses ranking for easier exposed access; initial proposal order is never a fixed execution queue. New database objects
 may become inputs. After removing one obstruction, evaluate the next current scene again.
 Prefer single_arm_transfer_v1 for one object and one destination. Its entry explicitly runs observe_scene
 with reuse_current, establishing observed and grasp_view_ready before identify_target. It can be called

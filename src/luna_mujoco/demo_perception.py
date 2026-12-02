@@ -6,7 +6,6 @@ from copy import deepcopy
 import numpy as np
 
 from .cameras import deproject_view, reference_camera
-from .core.decisions import predicate_status
 from .demo_geometry import fit_objects_table, supported_surface_points, table_height_at
 from .memory_reference import current_memory_entities
 from .perception import (
@@ -14,8 +13,7 @@ from .perception import (
     PerceptionError,
     _readonly,
 )
-from .visual_api import VisualDecisionError
-from .visual_identity import VisualIdentity, mask_box
+from .visual_identity import mask_box
 
 
 TABLE_MEASUREMENT_UNCERTAINTY_M = .006
@@ -54,83 +52,11 @@ def remeasure_fixed_table(capture, table, dated, head_masks):
             'surface_height_m': measured['surface_height_m'], 'surface_polygon_world_xy_m': measured['surface_polygon_world_xy_m']}
 
 
-class DemoVisualIdentity(VisualIdentity):
-    """Associate current subjects while preserving unresolved identity evidence."""
-
-    def _groups(self, detections, names, entities, judgments, evidence, *, purpose=None, reference=None,
-                progress=None):
-        accepted = {judgments['identity_' + str(index)] for index in range(len(detections))
-                    if judgments['identity_' + str(index)] in entities}
-        required = {identifier for identifier, entity in entities.items()
-                    if entity.get('kind') not in {'table', 'marker'}
-                    and entity.get('status') not in {'removed', 'consumed'}}
-        pending_verification = {identifier for identifier, record in (progress or {}).items()
-                                if record.get('release_feedback_id') and record.get('status') != 'completed'}
-        if purpose == 'verify_transfer' and pending_verification:
-            required = pending_verification
-        coverage = {'source': evidence['source'], 'observation_id': evidence['observation_id'],
-            'request_hash': evidence.get('request_hash'), 'purpose': purpose,
-            'selection_rule': 'probability_argmax',
-            'required_entity_ids': sorted(required), 'accepted_entity_ids': sorted(accepted),
-            'complete': required <= accepted}
-        if evidence['source'] == 'rgbd_instance_association':
-            coverage.update(selection_rule='committed_instance_groups', association_digest=evidence['association_digest'])
-        unassociated = self._unresolved_identity_candidates(detections, names, judgments, evidence)
-        retained = [index for index in range(len(detections))
-                    if judgments['identity_' + str(index)] != 'unknown']
-        if purpose == 'verify_transfer' and pending_verification - accepted:
-            raise VisualDecisionError('visual_verification_target_unconfirmed', evidence={
-                **evidence, 'missing_target_ids': sorted(pending_verification - accepted)})
-        if not unassociated:
-            result = super()._groups(detections, names, entities, judgments, evidence)
-            result['identity_coverage'] = coverage
-            return result
-        # Only trusted candidates enter semantic geometry. Unassociated mask pixels
-        # remain in the audit evidence but do not enter the objects-only map.
-        retained_judgments = dict(judgments)
-        for index, original in enumerate(retained):
-            retained_judgments['identity_' + str(index)] = judgments['identity_' + str(original)]
-        result = super()._groups([detections[index] for index in retained], [names[index] for index in retained],
-                                 entities, retained_judgments, evidence)
-        result['unassociated_candidates'] = unassociated
-        result['identity_coverage'] = coverage
-        return result
-
-    def _unresolved_identity_candidates(self, detections, names, judgments, evidence):
-        """Summarize existing verdicts without making another identity decision."""
-        original = evidence.get('original_decisions_answers', evidence['answers'])
-        answers = {row['name']: row for row in evidence['answers']}
-        unresolved = []
-        for index, detection in enumerate(detections):
-            if judgments['identity_' + str(index)] != 'unknown':
-                continue
-            name = 'identity_' + names[index].removeprefix('candidate-')
-            answer = answers[name]
-            raw = next((row for row in original if row['name'] == name
-                        and row.get('type') == answer.get('type')
-                        and row.get('probability') == answer.get('probability')), answer)
-            reason = ('correspondence_conflict' if answer.get('identity_conflict') else
-                      'model_refusal' if raw.get('type') == 'refusal' else
-                      'proposed_identity_rejected' if raw.get('type') == 'predicate'
-                      and predicate_status(raw.get('probability')) == 'no' else
-                      'proposed_identity_unconfirmed' if raw.get('type') == 'predicate' else
-                      'choice_tied_or_correspondence_conflict')
-            unresolved.append({'candidate_id': names[index], 'camera_id': detection['camera_id'],
-                'source': evidence['source'], 'observation_id': evidence['observation_id'],
-                'generation': evidence.get('generation'), 'request_hash': evidence['request_hash'],
-                'status': 'unknown', 'reason': reason,
-                **({'predicate_probability_threshold': .5, 'predicate_comparison': '>'}
-                   if raw.get('type') == 'predicate' else {'selection_rule': 'probability_argmax'}),
-                'answer': deepcopy(answer), 'original_decisions_answers': [deepcopy(raw)]})
-        return unresolved
-
-
 class DemoPerception(Perception):
 
-    def __init__(self, detector=None, *, robot_surface_classifier=None, visual_identity=None, cad_resolver=None):
+    def __init__(self, detector=None, *, robot_surface_classifier=None, cad_resolver=None):
         self.demo_tables = None
         super().__init__(detector, robot_surface_classifier=robot_surface_classifier,
-            visual_identity=visual_identity if visual_identity is not None else DemoVisualIdentity(),
             cad_resolver=cad_resolver)
 
     @classmethod
@@ -181,29 +107,7 @@ class DemoPerception(Perception):
             for entry in group:
                 points = np.asarray(entry['points'])
                 keep = supported_surface_points(points)
-                evidence = entity.get('observed_support', {})
-                support_id = evidence.get('support_entity_id')
-                support = self.demo_tables['tables'].get(support_id)
                 frame_id = views.get(entry['camera_id'], {}).get('frame_id')
-                if (support and frame_id and evidence.get('observation_id') == frame_id
-                        and ((evidence.get('source') == 'openai_decisions' and evidence.get('request_hash'))
-                             or (evidence.get('source') == 'measured_surface_placement' and evidence.get('measurement_hash')))):
-                    model = support['model']
-                    center = np.asarray(model['pose'][:2])
-                    half = np.asarray(model['dims'][:2]) / 2
-                    inside = (np.all(np.abs(points[:, :2] - center) <= half + .006, axis=1)
-                              & (points[:, 2] >= table_height_at(support, points[:, :2]) - .006))
-                    keep &= inside
-                    entry['geometry_filter_evidence'] = {
-                        'source': 'cached_measured_table_and_current_observed_support',
-                        'support_entity_id': support_id, 'camera_id': entry['camera_id'],
-                        'observation_id': frame_id,
-                        **{k: evidence[k] for k in ('request_hash', 'measurement_hash') if evidence.get(k)},
-                        'surface_height_m': support['surface_height_m'],
-                        'footprint_center_xy_m': center.tolist(), 'footprint_half_size_m': half.tolist(),
-                        'measurement_margin_m': .006, 'raw_point_count': len(points),
-                        'outside_support_scope_points': int(np.count_nonzero(~inside)),
-                        'identity_assignment': False}
                 for table in self.demo_tables['tables'].values():
                     model = table['model']
                     center, half = np.asarray(model['pose'][:2]), np.asarray(model['dims'][:2]) / 2

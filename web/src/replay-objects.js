@@ -15,7 +15,8 @@ const cameras = {'1':'右腕相机（1）', '2':'左腕相机（2）', '3':'头�
 const positionSources = {current_single_view_extent_center:'参考视角可见点范围的中心',
   registered_cad_pose:'配准后的 CAD 模型原点', multiview_depth_obb_center:'实测点云的 OBB 中心',
   single_view_depth_obb_center:'单视角实测点云的 OBB 中心', rgbd_visible_surface:'RGBD 可见表面测量'};
-const identitySources = {empty_registry_and_confirmed_current_group:'首帧掩码登记',
+const identitySources = {responses_scene_assignment:'Responses 跨视角和历史实例关联',
+  empty_registry_and_confirmed_current_group:'首帧掩码登记',
   new_measured_subject_without_compatible_history:'按旧版规则登记新实例', same_committed_capture:'读取同次采集已登记的掩码',
   confirmed_same_capture_masks:'同次采集的相同掩码', unchanged_camera_rgbd:'旧版程序核对前后帧 RGBD',
   openai_decisions_rgbd_grounding:'Decisions 对照当前与历史观测', openai_decisions:'Decisions'};

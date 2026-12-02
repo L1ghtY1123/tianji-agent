@@ -380,7 +380,7 @@ class Runner:
                     'observation_pose_capture_id', 'observation_pose_reference',
                     'pending_transfer', 'pending_landings', 'landing_observations', 'landing_failure',
                     'visual_inputs_consumed', 'scene_inputs_consumed',
-                    'requires_observation_pose', 'association_evidence',
+                    'requires_observation_pose',
                     'initial_joint_reference', 'objects_updates', '_observation_analysis', 'initial_plan',
                     'grounded_refs', 'grounded_observation', '_grounding_attempt', '_responses_assignment',
                     'responses_source', 'responses_target_order', 'source_presence_evidence') if key in context}
@@ -695,10 +695,6 @@ class Runner:
             # Missing measurements do not erase a known obstacle. The map
             # publisher rejects this evidence; a final visual check can still
             # finish without requiring an otherwise unnecessary motion map.
-            context['association_evidence'] = {'source': 'openai_decisions',
-                'mapping': {identifier: identifier for identifier in identifiers},
-                'unresolved': copy.deepcopy(observation['mapping_unresolved'])}
-            observation['association_evidence'] = copy.deepcopy(context['association_evidence'])
         from .placement_layout import identify_placement_regions
 
         identify_placement_regions(observation)

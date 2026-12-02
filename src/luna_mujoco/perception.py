@@ -22,7 +22,6 @@ from .core.grounding import with_declared_color
 from .placement import measured_source_relationships, public_relationships
 from .robot_surface import own_robot_surface_pixels
 from .table_markers import detect_table_markers
-from .visual_identity import VisualIdentity
 
 
 class PerceptionError(RuntimeError):
@@ -313,9 +312,8 @@ def _source_geometry_interiors(groups, views):
 
 class Perception:
     """Segment registered RGBD and measure current, identity-bound object surfaces."""
-    def __init__(self, detector=None, *, robot_surface_classifier=None, visual_identity=None, cad_resolver=None):
+    def __init__(self, detector=None, *, robot_surface_classifier=None, cad_resolver=None):
         self.detector = detector if detector is not None else Sam3ImageClient(os.getenv("LUNA_SAM3_URL", "http://127.0.0.1:8322"))
-        self.visual_identity = visual_identity if visual_identity is not None else VisualIdentity()
         self.segmentation_cache = OrderedDict()
         self.segmentation_evidence = []
         self.cad_resolver = cad_resolver

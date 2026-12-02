@@ -155,12 +155,15 @@ class PolicyTaskProgress(TaskProgress):
             return False
         record = self.records[identifier]
         root = self.records.get(record.get('root_input_id', identifier), record)
+        task = self.object_tasks.get(record.get('root_input_id', identifier), self.task_spec)
         initial = root.get('initial_source', {}).get('task_source_evidence') or {}
-        if initial.get('task_source_ref'):
+        expected_source = task.source_ref or initial.get('task_source_ref')
+        if expected_source:
             measured = confirmed_task_source(root)
             transfers = root.get('transfers') or []
             pickup = transfers[0].get('pickup_source', {}) if transfers else {}
-            if (not measured or pickup.get('requested_source_id') != initial['task_source_ref']
+            if (not measured or measured.get('requested_source_id') != expected_source
+                    or pickup.get('requested_source_id') != expected_source
                     or pickup.get('transfer_index') != 0 or any(pickup.get(key) != measured.get(key)
                     for key in ('target_id', 'source_id', 'observation_id', 'generation', 'measurement_digest'))):
                 return False
@@ -168,14 +171,12 @@ class PolicyTaskProgress(TaskProgress):
         if landing.get('status') == 'outside' and landing.get('release_feedback_id') == record.get('release_feedback_id'):
             return False
         actual = Counter(record.get('processing_history', []))
-        task = self.object_tasks.get(record.get('root_input_id', identifier), self.task_spec)
         from ..named_positions import IN_BOX
         from ..demo_transfer_verification import valid_container_entry
         entry = record.get('container_entry') or {}
         bound_box = valid_container_entry(entry, identifier, record.get('destination_id'), record.get('release_feedback_id'))
         if task.placement_position == IN_BOX or (not task.placement_position and bound_box):
-            entry = record.get('container_entry') or {}
-            if not valid_container_entry(entry, identifier, record.get('destination_id'), record.get('release_feedback_id')):
+            if not bound_box:
                 return False
         elif require_landing and task.placement_conditions:
             proofs = landing.get('condition_results', [])
@@ -189,12 +190,12 @@ class PolicyTaskProgress(TaskProgress):
                         or any(proof.get(k) != v for k, v in condition.model_dump().items())
                         or any(proof.get(k) != landing.get(k) for k in ('target_id', 'generation', 'observation_id'))):
                     return False
-        elif require_landing and (task.placement_position or record.get('visual_release', {}).get('source') == 'bound_release_execution'):
+        elif require_landing and task.destination_ref:
             from ..named_positions import ON_OBJECT, TABLE_NAME
             proof = landing.get('measured_relation') or {}
             named = task.placement_position == TABLE_NAME
-            accepted_sources = {'post_release_responses_rgbd', 'post_release_decisions_rgbd'} if named else {'post_release_measured_rgbd'}
-            if (landing.get('status') != 'inside' or landing.get('source') not in accepted_sources
+            required_source = 'post_release_responses_rgbd' if named else 'post_release_measured_rgbd'
+            if (landing.get('status') != 'inside' or landing.get('source') != required_source
                     or landing.get('position_name') != (task.placement_position or ON_OBJECT) or landing.get('target_id') != identifier
                     or landing.get('destination_id') != record.get('destination_id') or not record.get('release_feedback_id')
                     or landing.get('release_feedback_id') != record['release_feedback_id']

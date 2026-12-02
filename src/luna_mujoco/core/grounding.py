@@ -136,20 +136,11 @@ class HistoryMatch:
 
 
 def identity_provenance(match):
-    """Program-derived identity never fabricates a Decisions request or answer."""
-    records = match.evidence.get('records', [])
-    source = match.evidence.get('source')
-    if source == 'responses_scene_assignment':
-        return {'source': source, 'request_hash': match.evidence['request_hash']}
-    if source == 'same_committed_capture':
-        return {'source': match.evidence.get('original_source') or source,
-                'request_hash': match.evidence.get('original_request_hash')}
-    if source == 'empty_registry_and_confirmed_current_group':
-        return {'source': source, 'request_hash': None}
-    requests = [record['request_hash'] for record in records if record.get('request_hash')
-                and record.get('identity_stage') == 'temporal_assignment']
-    return {'source': 'openai_decisions_rgbd_grounding' if requests else match.evidence.get('source', 'unknown'),
-            'request_hash': requests[-1] if requests else None}
+    """A committed instance must refer to its actual Responses assignment."""
+    if match.evidence.get('source') != 'responses_scene_assignment' or not match.evidence.get('request_hash'):
+        raise ValueError('responses_identity_assignment_missing')
+    return {'source': 'responses_scene_assignment', 'request_hash': match.evidence['request_hash']}
+
 
 
 @dataclass(frozen=True)

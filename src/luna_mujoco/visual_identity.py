@@ -5,18 +5,7 @@ from copy import deepcopy
 
 import numpy as np
 
-from .core.decisions import choice_value
 from .visual_api import VisualDecisionError
-
-
-def choice(name, instructions, values):
-    meanings = {
-        'new_instance': 'A distinct physical object whose permanent identity has not yet been registered.',
-        'reject': 'Not a distinct valid instance: background, robot, mixed objects, an isolated fragment, or a duplicate group.',
-    }
-    return {'type': 'choice', 'name': name, 'instructions': instructions,
-            'choices': [deepcopy(value) if isinstance(value, dict) else {
-                'value': value, **({'description': meanings[value]} if value in meanings else {})} for value in values]}
 
 
 def image_part(rgb):
@@ -44,10 +33,6 @@ def reference_content(reference, *, current_capture=None, per_instance=False):
     return raw_reference(reference, current_capture=current_capture)
 
 
-
-
-
-
 def valid_placement_region(record):
     region = record.get('placement_region') or {}
     if not record.get('region_id') or not region.get('layout_revision'):
@@ -62,94 +47,67 @@ def valid_placement_region(record):
         return False
 
 
-class VisualIdentity:
-    """Apply frozen instance assignments to masks and measured surfaces."""
-    def _groups(self, detections, names, entities, judgments, evidence, *, purpose=None, reference=None,
-                progress=None):
-        grouped, membership = {}, {key: item.get('visual_membership', 'unknown')
-            for key, item in entities.items() if item.get('kind') not in {'table', 'bin', 'marker'}}
-        confirmed_surfaces = []
-        for index, detection in enumerate(detections):
-            identity = judgments['identity_' + str(index)]
-            if identity == 'reject':
+def group_bound_surfaces(detections, entities, evidence):
+    """Apply registrar-approved entity IDs to measured masks on this capture."""
+    grouped, confirmed_surfaces = {}, []
+    for detection in detections:
+        identifier = detection['entity_id']
+        kind = entities[identifier]['kind']
+        if kind not in {'table', 'bin', 'marker'} and np.any(detection['mask']):
+            for prior_name, prior_id, prior_detection in confirmed_surfaces:
+                if (prior_id != identifier and prior_detection['camera_id'] == detection['camera_id']
+                        and np.array_equal(prior_detection['mask'], detection['mask'])):
+                    raise VisualDecisionError('visual_identity_conflict', evidence={
+                        **evidence, 'camera_id': detection['camera_id'],
+                        'candidate_ids': [prior_name, detection['candidate_id']], 'entity_ids': [prior_id, identifier],
+                        'shared_pixel_count': int(np.count_nonzero(detection['mask'])),
+                        'reason': 'identical_measured_surface_assigned_to_distinct_objects'})
+            confirmed_surfaces.append((detection['candidate_id'], identifier, detection))
+        entry = {**detection, 'entity_id': identifier, 'kind': kind,
+                 'visual_membership': entities[identifier].get('visual_membership', 'unknown'),
+                 'successful_prompts': [(detection['kind'], detection['prompt'])],
+                 'identity_evidence': deepcopy(detection.get('identity_evidence', []))}
+        by_camera = grouped.setdefault(identifier, {})
+        camera = detection['camera_id']
+        if camera in by_camera:
+            raise VisualDecisionError('identity_unresolved_conflict', evidence={
+                **evidence, 'entity_id': identifier, 'camera_id': camera,
+                'reason': 'multiple_current_masks_for_one_permanent_id'})
+        by_camera[camera] = entry
+    groups = [list(cameras.values()) for cameras in grouped.values()]
+    for group in groups:
+        prompts = [item for entry in group for item in entry['successful_prompts']]
+        prompt = next((text for kind, text in prompts if kind == group[0]['kind']), prompts[0][1])
+        for entry in group:
+            entry['prompt'] = prompt
+    _assign_surface_pixels(groups)
+    required = {key for key, entity in entities.items() if entity.get('kind') not in {'table', 'marker'}
+                and entity.get('status') not in {'removed', 'consumed'}}
+    coverage = {'source': evidence['source'], 'observation_id': evidence['observation_id'],
+                'request_hash': evidence.get('request_hash'), 'purpose': 'associate_objects',
+                'selection_rule': 'committed_instance_groups', 'association_digest': evidence['association_digest'],
+                'required_entity_ids': sorted(required), 'accepted_entity_ids': sorted(grouped),
+                'complete': required <= grouped.keys()}
+    return {'groups': groups, 'identity_coverage': coverage, 'evidence': evidence}
+
+
+def _assign_surface_pixels(groups):
+    """One depth pixel represents one surface, never two entity geometries."""
+    entries = [entry for group in groups for entry in group]
+    original = [entry['mask'].copy() for entry in entries]
+    for index, entry in enumerate(entries):
+        remove = np.zeros_like(original[index])
+        for other_index, other in enumerate(entries):
+            if entry['entity_id'] == other['entity_id'] or entry['camera_id'] != other['camera_id']:
                 continue
-            if identity == 'unknown':
-                answer = evidence['answers'][index]
-                raise VisualDecisionError('visual_identity_unknown', evidence=self._identity_failure_evidence(
-                    evidence, detection, names[index], answer))
-            identifier, kind = identity, entities[identity]['kind']
-            if kind not in {'table', 'bin', 'marker'} and np.any(detection['mask']):
-                for prior_name, prior_id, prior_detection in confirmed_surfaces:
-                    if (prior_id != identifier and prior_detection['camera_id'] == detection['camera_id']
-                            and np.array_equal(prior_detection['mask'], detection['mask'])):
-                        raise VisualDecisionError('visual_identity_conflict', evidence={
-                            **evidence, 'camera_id': detection['camera_id'],
-                            'candidate_ids': [prior_name, names[index]], 'entity_ids': [prior_id, identifier],
-                            'shared_pixel_count': int(np.count_nonzero(detection['mask'])),
-                            'reason': 'identical_measured_surface_assigned_to_distinct_objects'})
-                confirmed_surfaces.append((names[index], identifier, detection))
-            membership[identifier] = entities[identity].get('visual_membership', 'unknown')
-            entry = {**detection, 'entity_id': identifier, 'kind': kind,
-                     'visual_membership': membership.get(identifier),
-                     'successful_prompts': [(detection['kind'], detection['prompt'])],
-                     'identity_evidence': deepcopy(detection.get('identity_evidence', []))}
-            by_camera = grouped.setdefault(identifier, {})
-            camera = detection['camera_id']
-            if camera in by_camera:
-                raise VisualDecisionError('identity_unresolved_conflict', evidence={
-                    **evidence, 'entity_id': identifier, 'camera_id': camera,
-                    'reason': 'multiple_current_masks_for_one_permanent_id'})
-            by_camera[camera] = entry
-        groups = [list(cameras.values()) for cameras in grouped.values()]
-        for group in groups:
-            prompts = [item for entry in group for item in entry['successful_prompts']]
-            prompt = next((text for kind, text in prompts if kind == group[0]['kind']), prompts[0][1])
-            for entry in group:
-                entry['prompt'] = prompt
-        self._assign_surface_pixels(groups)
-        return {'groups': groups,
-                'membership': membership, 'evidence': evidence}
-
-    def _identity_failure_evidence(self, evidence, detection, candidate, answer):
-        score = detection.get('score')
-        selected = choice_value(answer) if answer.get('type') == 'choice' else None
-        identifier = answer.get('identity_candidate', selected)
-        context = {'candidate_id': candidate, 'camera_id': detection['camera_id'],
-                   'prompt': detection['prompt'], 'entity_id': identifier
-                   if identifier not in {'unknown', 'reject'} else None,
-                   'sam3_score': float(score) if score is not None else None}
-        relevant, other = [], []
-        for check in evidence.get('diagnostic_checks', []):
-            if check['name'] == answer.get('name'):
-                relevant.append(dict(check, **context))
-            else:
-                other.append(deepcopy(check))
-        checks = relevant + other
-        return {**evidence, **context, 'candidate': candidate, 'diagnostic_checks': checks,
-                'unknowns': [*evidence.get('unknowns', []), *(['sam3_score_not_recorded'] if score is None else [])],
-                'choice': answer.get('choice'), 'selected_value': selected, 'confidence': answer.get('confidence'),
-                'probability': answer.get('probability'),
-                **({'predicate_probability_threshold': .5, 'predicate_comparison': '>'}
-                   if answer.get('type') == 'predicate' else {'selection_rule': 'probability_argmax'})}
-
-    @staticmethod
-    def _assign_surface_pixels(groups):
-        """One depth pixel represents one surface, never two entity geometries."""
-        entries = [entry for group in groups for entry in group]
-        original = [entry['mask'].copy() for entry in entries]
-        for index, entry in enumerate(entries):
-            remove = np.zeros_like(original[index])
-            for other_index, other in enumerate(entries):
-                if entry['entity_id'] == other['entity_id'] or entry['camera_id'] != other['camera_id']:
-                    continue
-                # A box mask can cover its contents. Keep the confirmed workpiece
-                # surface; discard shared pixels between two ordinary objects.
-                if entry['kind'] != 'bin' and other['kind'] == 'bin':
-                    continue
-                remove |= original[other_index]
-            entry['mask'] = original[index] & ~remove
-            entry['silhouette_mask'] = entry['silhouette_mask'] & ~remove
-            rows, cols = np.asarray(entry['pixels_rc']).T
-            keep = entry['mask'][rows, cols]
-            for field in ('points', 'pixels', 'pixels_rc'):
-                entry[field] = np.asarray(entry[field])[keep]
+            # A box mask can cover its contents. Keep the confirmed workpiece
+            # surface; discard shared pixels between two ordinary objects.
+            if entry['kind'] != 'bin' and other['kind'] == 'bin':
+                continue
+            remove |= original[other_index]
+        entry['mask'] = original[index] & ~remove
+        entry['silhouette_mask'] = entry['silhouette_mask'] & ~remove
+        rows, cols = np.asarray(entry['pixels_rc']).T
+        keep = entry['mask'][rows, cols]
+        for field in ('points', 'pixels', 'pixels_rc'):
+            entry[field] = np.asarray(entry[field])[keep]

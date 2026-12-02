@@ -43,7 +43,7 @@ def prepare_scene_update(scene, grids, model, request):
     if operation == 'container_entry':
         container = request.get('container_id')
         record = scene.get('object_layers', {}).get('entities', {}).get(container, {})
-        if (policy != 'released' or request.get('source') not in {'bound_container_release', 'visual_container_entry'}
+        if (policy != 'released' or request.get('source') != 'bound_container_release'
                 or record.get('status') not in {'observed', 'retained'}
                 or not request.get('after_capture_id')):
             raise ValueError('container_occupancy_evidence_invalid')

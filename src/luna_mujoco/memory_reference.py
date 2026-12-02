@@ -41,14 +41,14 @@ def bound_identity_coverage_source(observation):
     if coverage.get('source') == 'rgbd_instance_association':
         evidence = visual.get('evidence', {})
         return (evidence.get('source') == coverage['source']
-                and evidence.get('registration_basis') in {'responses_scene_assignment', 'scene_association_v3'}
+                and evidence.get('registration_basis') == 'responses_scene_assignment'
                 and observation['observation_id'] == evidence.get('observation_id')
                 and observation.get('generation') == evidence.get('generation')
                 and coverage.get('selection_rule') == 'committed_instance_groups'
                 and bool(coverage.get('association_digest'))
                 and coverage['association_digest'] == evidence.get('association_digest')
                 and set(coverage.get('accepted_entity_ids', ())) <= set(evidence.get('committed_group_ids', {}).values()))
-    return coverage.get('source') == 'openai_decisions'
+    return False
 
 
 def current_memory_entities(reference, fallback=None):
@@ -61,7 +61,7 @@ def current_memory_entities(reference, fallback=None):
 
 
 def visual_identity_state(reference):
-    """Only identity/lineage facts enter Decisions; physical receipts remain local."""
+    """Identity and lineage facts used in the observation reuse key."""
     state = (reference or {}).get('object_memory_snapshot', {})
     fields = ('id', 'input_entity_id', 'output_entity_id', 'process_id', 'processing_skill', 'skill', 'status')
     transformations = state.get('transformations', {})

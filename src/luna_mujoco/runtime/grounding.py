@@ -7,6 +7,7 @@ from copy import deepcopy
 from functools import partial
 
 from ..core.grounding import identity_provenance
+from ..visual_identity import group_bound_surfaces
 from ..object_memory import restored_object_record
 from ..robot_contracts import RobotFeedbackUnavailable
 from ..robot_skills.observation import capture_reuse_rejection, stationary_capture_reference
@@ -67,7 +68,7 @@ def retained_transfer_roles(plan, refs, progress):
                     for selector in plan.task_selectors))
 
 
-def _geometry_binding(client, capture, result, registration, entities, sam3_queries):
+def _geometry_binding(capture, result, registration, entities, sam3_queries):
     assignment = result.evidence['assignments']
     evidence = {'source': 'rgbd_instance_association', 'component': 'responses', 'purpose': assignment.get('purpose', 'scene_identity_and_roles'),
         'request_hash': assignment['request_hash'], 'questions': [], 'answers': [], 'diagnostic_checks': [],
@@ -85,7 +86,7 @@ def _geometry_binding(client, capture, result, registration, entities, sam3_quer
     evidence['association_digest'] = hashlib.sha256(json.dumps(
         [capture['observation_id'], capture['generation'], registration['group_ids']], sort_keys=True).encode()).hexdigest()
     matches = {match.group_id: match for match in result.history_matches}
-    detections, confirmed, names, judgments = [], [], [], {}
+    detections, confirmed = [], []
     for group in result.groups:
         identifier = registration['group_ids'].get(group.group_id)
         if identifier is None:
@@ -109,10 +110,8 @@ def _geometry_binding(client, capture, result, registration, entities, sam3_quer
                 'candidate': candidate['candidate_id'], 'camera': candidate['camera_id'],
                 'observation_id': capture['observation_id'], 'generation': capture['generation'],
                 'registration_basis': 'responses_scene_assignment', 'group_id': group.group_id}]
-            judgments['identity_' + str(len(detections))] = identifier
-            names.append(candidate['candidate_id'])
             detections.append(entry)
-    visual = client._groups(detections, names, entities, judgments, evidence, purpose='associate_objects')
+    visual = group_bound_surfaces(detections, entities, evidence)
     pending = set(registration['unresolved_candidates'])
     visual['unassociated_candidates'] = [
         {'group_id': group.group_id, 'kind': result.observation.candidates[group.candidate_indices[0]]['kind'],
@@ -387,7 +386,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
     entities = controller.object_memory.entities()
     context['unconfirmed_deliveries'] = registration['unconfirmed_deliveries']
     context['grounded_refs'] = refs
-    context['grounded_observation'] = _geometry_binding(perception.visual_identity, capture, result,
+    context['grounded_observation'] = _geometry_binding(capture, result,
         registration, entities, perception.segmentation_evidence)
     context['grounded_observation']['visual_result']['evidence']['declared_scene_quotes'] = [
         subject.scene_quote for subject in plan.declared_objects]

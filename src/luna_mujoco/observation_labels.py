@@ -24,7 +24,8 @@ COLORS = {'red': '红色', 'green': '绿色', 'blue': '蓝色', 'black': '黑色
           'yellow': '黄色', 'gray': '灰色', 'orange': '橙色', 'pink': '粉色'}
 KINDS = {'cube': '方块', 'box': '长方体', 'sphere': '球体', 'cylinder': '圆柱',
          'bin': '盒子', 'marker': '放置区域', 'object': '物体', 'table': '桌面'}
-IDENTITY_NAMES = {'openai_decisions': 'Decisions 已关联 ID',
+IDENTITY_NAMES = {'responses_scene_assignment': 'Responses 已关联 ID',
+                  'openai_decisions': 'Decisions 已关联 ID',
                   'measured_container_correspondence': 'RGBD 对应沿用 ID',
                   'mixed_decisions_measured_container': 'Decisions 与 RGBD 对应关联 ID'}
 
@@ -63,6 +64,8 @@ def registered_reference_labels(capture, reference):
             continue
         entity = reference.get('entities', {}).get(identifier, {})
         name = COLORS.get(entity.get('color'), '') + KINDS.get(entity.get('kind'), '物体')
+        identity_source = record.get('source') or entity.get('identity_source', 'unrecorded')
+        identity_text = IDENTITY_NAMES.get(identity_source, '身份依据未记录')
         for camera, view in record.get('views', {}).items():
             mask = view.get('mask')
             if camera not in capture['views']:
@@ -72,14 +75,14 @@ def registered_reference_labels(capture, reference):
 
                 box, source = mask_box(mask), 'associated_instance_mask'
             else:
-                box, source = view.get('bbox'), 'responses_box_confirmed_by_decisions'
+                box, source = view.get('bbox'), 'registered_reference_box'
             if box is None:
                 continue
             left, top, right, bottom = box
             items.append({'id': identifier, 'camera_id': camera, 'name': name,
-                'role': 'reference', 'status': 'associated', 'box_source': source,
-                'identity_source': 'openai_decisions', 'geometry_status': 'not_measured',
-                'label': f'ID {identifier} {name} · Decisions 已关联',
+                'role': 'reference', 'status': 'associated' if identity_source in IDENTITY_NAMES else 'unverified', 'box_source': source,
+                'identity_source': identity_source, 'geometry_status': 'not_measured',
+                'label': f'ID {identifier} {name} · {identity_text}',
                 'x': left, 'y': top, 'width': right-left, 'height': bottom-top})
     return {'observation_id': capture['observation_id'], 'generation': capture.get('generation'),
         'analysis_status': 'analyzed', 'overlay_scope': 'capture_identity_geometry',

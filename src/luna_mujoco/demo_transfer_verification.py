@@ -8,6 +8,7 @@ import numpy as np
 
 from .core.placement import ReleaseLedgerSnapshot
 from .demo_placement import release_tcp_z
+from .gripper import position_state
 from .visual_identity import valid_placement_region
 
 
@@ -33,32 +34,25 @@ def release_execution_evidence_id(evidence):
 
 
 def valid_container_entry(evidence, target_id, destination_id, feedback_id):
-    if evidence.get('source') == 'bound_container_release':
-        visual = evidence.get('visual_evidence') or {}
-        fields = ('target_id', 'destination_id', 'observation_id', 'binding_id', 'release_feedback_id', 'generation')
-        endpoint = evidence.get('release_endpoint') or {}
-        return bool(evidence.get('receipt_id') and endpoint.get('at_release_goal') is True
-            and evidence.get('status') == 'inside'
-            and evidence.get('rule') == 'bound_release_and_empty_gripper'
-            and evidence.get('placement_outcome') == visual.get('placement_outcome')
-            and (visual.get('status'), visual.get('placement_outcome')) in {('released', 'unmeasured'), ('at_destination', 'execution_assumed')}
-            and visual.get('holding_presence', {}).get('status') == 'no'
-            and evidence.get('target_id') == target_id and evidence.get('destination_id') == destination_id
-            and feedback_id and evidence.get('release_feedback_id') == feedback_id
-            and all(evidence.get(key) is not None and evidence[key] == visual.get(key) for key in fields)
-            and evidence.get('post_release_metric_pose_measured') is False and release_execution_evidence_id(visual))
-    # Archived visual receipts remain readable.
-    return bool(evidence.get('source') == 'visual_container_entry'
-        and evidence.get('status') == 'inside'
-        and evidence.get('placement_outcome') in {'direct_success', 'inferred_success'}
-        and evidence.get('rule') == 'decisions_placement_outcome_and_bound_release'
+    if evidence.get('source') != 'bound_container_release':
+        return False
+    visual = evidence.get('visual_evidence') or {}
+    opening = evidence.get('opening_feedback') or {}
+    endpoint = evidence.get('release_endpoint') or {}
+    fields = ('target_id', 'destination_id', 'arm', 'observation_id', 'binding_id', 'release_feedback_id', 'generation')
+    return bool(evidence.get('receipt_id') and endpoint.get('at_release_goal') is True
+        and evidence.get('status') == 'inside' and evidence.get('rule') == 'bound_release_and_empty_gripper'
         and evidence.get('target_id') == target_id and evidence.get('destination_id') == destination_id
         and feedback_id and evidence.get('release_feedback_id') == feedback_id
-        and evidence.get('receipt_id') and evidence.get('binding_id') and evidence.get('observation_id')
-        and evidence.get('visual_evidence', {}).get('source') == 'openai_decisions'
-        and evidence.get('visual_evidence', {}).get('status') == 'at_destination'
-        and evidence.get('visual_evidence', {}).get('request_hash')
-        and evidence.get('post_release_metric_pose_measured') is False)
+        and all(evidence.get(key) is not None and evidence[key] == visual.get(key) for key in fields)
+        and opening.get('source') == 'tianji_base' and opening.get('session_id') and opening.get('scene_token')
+        and all(opening.get(k) == evidence[k] for k in ('target_id', 'destination_id', 'arm', 'generation'))
+        and position_state((opening.get('opening') or {}).get('position_counts')) == 'fully_open'
+        and endpoint.get('actual_tcp_world') is not None
+        and np.array_equal(opening.get('actual_tcp_world'), endpoint['actual_tcp_world'])
+        and evidence.get('placement_outcome') == visual.get('placement_outcome') == 'unmeasured'
+        and visual.get('status') == 'released' and visual.get('holding_presence', {}).get('status') == 'no'
+        and evidence.get('post_release_metric_pose_measured') is False and release_execution_evidence_id(visual))
 
 
 def container_entry_receipt(binding, release_reference, capture, visual):
@@ -78,7 +72,6 @@ def container_entry_receipt(binding, release_reference, capture, visual):
         and visual.get('target_id') == binding['target_id'] and visual.get('destination_id') == binding['destination_id']
         and visual.get('placement_outcome') == 'unmeasured', 'container_release_unconfirmed')
     opening = binding['evidence'].get('opening_feedback') or {}
-    from .gripper import position_state
     _require(opening.get('source') == 'tianji_base' and opening.get('session_id') == capture.get('session_id')
              and all(opening.get(k) == binding[k] for k in ('arm', 'target_id', 'destination_id', 'generation', 'scene_token'))
              and position_state(opening.get('opening', {}).get('position_counts')) == 'fully_open'
@@ -290,26 +283,13 @@ def release_identity_confirmed(binding):
     """Accept holding evidence for this target, arm, scene and run."""
     held = binding.get('evidence', {}).get('held', {})
     identity = held.get('identity_binding') or {}
-    if identity.get('source') == 'continuous_grasp_execution':
-        # Historical experiment receipts stored execution inference without an outcome field.
-        accepted = (identity.get('visual_identity_verified') is False and (
-            'outcome' not in identity or (
-                identity['outcome'] == held.get('target_identity_outcome') == 'execution_assumed'
-                and held.get('holding_presence', {}).get('status') == 'yes'
-                and bool(held.get('observation_id'))
-                and identity.get('holding_observation_id') == held.get('observation_id')
-                    == held.get('holding_presence', {}).get('observation_id'))))
-    else:
-        outcome = identity.get('outcome')
-        evidence = identity.get('identity_evidence') or {}
-        accepted = (identity.get('source') == 'post_lift_target_identity'
-            and outcome in {'direct_success', 'inferred_success'} and held.get('target_identity_outcome') == outcome
-            and held.get('holding_presence', {}).get('status') == 'yes'
-            and identity.get('visual_identity_verified') is (outcome == 'direct_success')
-            and evidence.get('source') in {'post_lift_rgbd', 'openai_decisions'}
-            and evidence.get('target_id') == held.get('target_id') and bool(held.get('observation_id'))
-            and evidence.get('observation_id') == identity.get('holding_observation_id')
-                == held['holding_presence'].get('observation_id') == held['observation_id'])
+    accepted = (identity.get('source') == 'continuous_grasp_execution'
+        and identity.get('visual_identity_verified') is False
+        and identity.get('outcome') == held.get('target_identity_outcome') == 'execution_assumed'
+        and held.get('holding_presence', {}).get('status') == 'yes'
+        and bool(held.get('observation_id'))
+        and identity.get('holding_observation_id') == held['observation_id']
+            == held['holding_presence'].get('observation_id'))
     return (accepted and held.get('success') is True and held.get('status') == 'held'
         and all(held.get(key) == binding.get(key) and binding.get(key) is not None
                 for key in ('target_id', 'arm', 'generation'))

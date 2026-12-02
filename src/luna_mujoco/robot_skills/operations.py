@@ -329,7 +329,7 @@ class RobotOperations(ProcessingSkills, Runner):
                 raise ValueError("release_verification_binding_changed")
             evidence = after["visual_evidence"]
             result['verification_steps'] = copy.deepcopy(evidence['verification_steps'])
-            from ..surface_placement import placement_evidence_id
+            from ..demo_transfer_verification import release_execution_evidence_id
             if (after.get("observation_id") != capture["observation_id"]
                     or evidence.get("observation_id") != capture["observation_id"]
                     or evidence.get("binding_id") != binding["binding_id"]
@@ -339,7 +339,7 @@ class RobotOperations(ProcessingSkills, Runner):
                     or evidence.get("layout_revision") != binding["layout_revision"]
                     or evidence.get("identity_source") != "execution_chain"
                     or evidence.get("source") != "bound_release_execution"
-                    or not placement_evidence_id(evidence)):
+                    or not release_execution_evidence_id(evidence)):
                 raise ValueError("visual_identity_progress_frame_mismatch")
             confidence = evidence.get("confidence")
             if confidence is not None and (type(confidence) not in (int, float) or not 0. <= confidence <= 1.):

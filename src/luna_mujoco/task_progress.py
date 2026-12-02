@@ -238,7 +238,7 @@ class TaskProgress:
             self.ledger_revision += 1
 
     def confirm_visual_transfer(self, identifier, evidence):
-        from .surface_placement import placement_evidence_id
+        from .demo_transfer_verification import release_execution_evidence_id
         record = self.records[identifier]
         release = record.get('visual_release', {})
         if (evidence.get('target_id') != identifier or not evidence.get('release_feedback_id')
@@ -250,13 +250,13 @@ class TaskProgress:
             return (region_matches and record.get('destination_id') == release['destination_id']
                     and evidence.get('destination_id') == release['destination_id']
                     and bool(evidence.get('observation_id'))
-                    and placement_evidence_id(evidence)
+                    and release_execution_evidence_id(evidence)
                     and evidence.get('status') in {'released', 'at_destination'})
         record['destination_visual_evidence'] = deepcopy(evidence)
         confirmed = (region_matches and bool(record.get('release_feedback_id'))
                      and release.get('transfer_index') == self.transfer_index(identifier)
                      and release.get('destination_id') == record.get('destination_id')
-                     and placement_evidence_id(evidence)
+                     and release_execution_evidence_id(evidence)
                      and evidence.get('status') in {'released', 'at_destination'}
                      and evidence.get('destination_id') == record.get('destination_id')
                      and bool(evidence.get('observation_id')))
