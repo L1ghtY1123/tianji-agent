@@ -124,10 +124,7 @@ function element(tag, className, text) {
 }
 
 function taskInstruction() {
-  const scene = byId('scene-description').value.trim();
-  const task = byId('instruction').value.trim();
-  if (!task) return '';
-  return scene ? `场景：${scene}\n任务：${task}` : task;
+  return byId('instruction').value.trim();
 }
 
 function renderControls() {
@@ -147,7 +144,7 @@ function renderControls() {
   byId('reset').disabled = controls.resetDisabled;
   byId('stop-task').disabled = !state.connected || state.run.status !== 'running';
   byId('instruction').disabled = controls.editDisabled;
-  for (const id of ['scene-description', 'experiment-name', 'record-video', 'experiment-save-mode']) byId(id).disabled = controls.editDisabled;
+  for (const id of ['experiment-name', 'record-video', 'experiment-save-mode']) byId(id).disabled = controls.editDisabled;
   const saveDisabled = byId('experiment-save-mode').value === 'none';
   const canRecord = state.snapshot?.runtime_mode === 'simulation';
   byId('record-video').disabled = controls.editDisabled || saveDisabled || !canRecord;
@@ -495,15 +492,13 @@ for (const category of ['common', 'experimental']) {
   });
 }
 selectView('scene');
-for (const id of ['scene-description', 'instruction']) {
-  const field = byId(id);
-  const key = 'tianji.task-draft.' + id;
-  try { field.value = localStorage.getItem(key) ?? field.value; } catch { /* Storage may be unavailable. */ }
-  field.addEventListener('input', () => {
-    try { localStorage.setItem(key, field.value); } catch { /* Keep the in-page draft. */ }
-    renderControls();
-  });
-}
+const instructionField = byId('instruction');
+const instructionDraftKey = 'tianji.task-draft.instruction';
+try { instructionField.value = localStorage.getItem(instructionDraftKey) ?? instructionField.value; } catch { /* Storage may be unavailable. */ }
+instructionField.addEventListener('input', () => {
+  try { localStorage.setItem(instructionDraftKey, instructionField.value); } catch { /* Keep the in-page draft. */ }
+  renderControls();
+});
 byId('experiment-save-mode').addEventListener('change', renderControls);
 byId('refresh-health').addEventListener('click', () => void refreshHealth());
 byId('toggle-advanced-planning').addEventListener('click', () => {

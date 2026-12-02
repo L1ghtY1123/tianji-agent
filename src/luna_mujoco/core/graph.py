@@ -159,10 +159,10 @@ class RouterNode(StrictModel):
     type: Literal['router']
     id: Identifier
     rule: Literal['visual'] = 'visual'
-    condition: str = Field(min_length=1, description='One atomic question about current visual evidence.')
+    condition: str = Field(min_length=1, description='Exact clause from the task instruction specifying an independent visual condition for this branch.')
     choices: tuple[str, ...] = Field(default=(), max_length=64, description=(
         'For branch selection, list the exact outgoing edge.on values, including unknown. '
-        'Explain each alternative in condition. Responses selects one declared alternative on the current observation. '
+        'Use meaningful alternatives for the quoted condition. Responses selects one on the current observation. '
         'An empty array uses the factual yes/no/unknown predicate interface.'))
 
     @model_validator(mode='after')

@@ -73,7 +73,7 @@ def require_native_objects_geometry(model):
         raise ValueError('scene_geometry_policy_requires_rebuild:' + ','.join(sorted(forbidden)))
 
 
-OBSERVATION_POSE_TOLERANCE_DEG = 1.0
+CAPTURE_JOINT_DRIFT_DEG = 1.0
 
 
 def measured_arm_joints(values, *, arm, sample):
@@ -93,7 +93,7 @@ def measured_arm_joints(values, *, arm, sample):
     return measured
 
 
-def observation_pose_errors_deg(joints, targets, *, sample, degrees=False, manual_start=False):
+def capture_joint_errors_deg(joints, targets, *, sample, degrees=False):
     errors = {}
     for arm in ('A', 'B'):
         measured = measured_arm_joints(joints.get(arm), arm=arm, sample=sample)
@@ -101,10 +101,8 @@ def observation_pose_errors_deg(joints, targets, *, sample, degrees=False, manua
         delta = np.abs(measured_deg - np.rad2deg(targets[arm]))
         index = int(np.argmax(delta))
         errors[arm] = float(delta[index])
-        if errors[arm] > OBSERVATION_POSE_TOLERANCE_DEG + 1e-9:
-            code = ('initial_mapping_pose_changed_since_task_start' if manual_start
-                    else 'global_collision_map_requires_configured_observation_pose')
-            raise ValueError(f'{code}:{sample}:'
+        if errors[arm] > CAPTURE_JOINT_DRIFT_DEG + 1e-9:
+            raise ValueError(f'global_mapping_capture_joints_changed:{sample}:'
                              f'{arm}:joint_{index + 1}:error_{errors[arm]:.3f}_deg')
     return errors
 

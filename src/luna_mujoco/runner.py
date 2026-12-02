@@ -14,7 +14,7 @@ import numpy as np
 from pydantic import BaseModel
 
 from .observation_motion import (
-    at_observation_pose,
+    near_observation_goal,
     initial_view_evidence,
     observation_poses,
     source_view_evidence,
@@ -249,9 +249,9 @@ class Runner:
             raise ValueError("algorithm_cleanup_failed_reset_to_retry")
         if not 1 <= len(instruction.strip()) <= 4000:
             raise ValueError("instruction_length_must_be_1_to_4000")
-        from .core.scene_scope import scene_sections
+        from .core.task_instruction import task_text
 
-        scene_sections(instruction)
+        instruction = task_text(instruction)
         snapshot = self.simulation.robot_snapshot()
         if snapshot.get('available') is False or snapshot.get('physics_error'):
             from .robot_contracts import RobotFeedbackUnavailable
@@ -368,7 +368,7 @@ class Runner:
     def reset_transfer(self, context):
         retained = {key: context[key] for key in ('initial', 'planning_settings', 'observation', 'objects_observation',
                     'initial_capture', 'fine_capture', 'latest_capture', 'post_place_capture', 'post_unpack_capture',
-                    'single_transfer', 'current_camera_boxes', 'delivery_return',
+                    'single_transfer', 'current_camera_boxes', 'observation_view', 'delivery_return',
                     'post_place_verification_input',
                     'head_observation', 'identity_reference', 'frozen_table', 'normal_capture_count',
                     'observation_count', 'captured_observation_ids', 'analyzed_capture_ids', 'capture_epochs',
@@ -803,7 +803,6 @@ class Runner:
     def _mapping_scope(self, context, observation, feedback):
         from .observation_motion import collision_mapping_scope
 
-        real = context.get('initial', {}).get('runtime_mode') == 'real'
         frame = observation.get('observation_id')
         returned = context.get('delivery_return') or {}
         next_input = bool(frame and returned.get('next_capture_id') == frame)
@@ -816,9 +815,7 @@ class Runner:
         if not self.spatial_memory.initialized and release_frame and not next_input:
             raise ValueError('release_mapping_requires_global_parent')
         next_global = next_input and self.spatial_memory.scene.get('global_observation_id') != frame
-        return collision_mapping_scope(observation, feedback, context['planning_settings'],
-            initialized=self.spatial_memory.initialized and not next_global,
-            initial_reference=context['initial_joint_reference'] if real and not next_global else None)
+        return collision_mapping_scope(observation, feedback, initialized=self.spatial_memory.initialized and not next_global)
 
     async def build_scene(self, context, exclusion_state):
         if context.get('holding') or self.holding_state is not None:
@@ -892,8 +889,8 @@ class Runner:
                 lifecycle['retained_visible_sources'] = retained
         database_revision = self.spatial_memory.database_revision
         mapping_settings = context['planning_settings']
-        if pose.get('reference_source') == 'task_start_joint_feedback':
-            # The mapper independently checks all exposures against the same reference.
+        if strategy['requested_scope'] == 'global':
+            # The mapper receives this frame's measured reference for its independent exposure check.
             mapping_settings = {**mapping_settings, 'observation': pose['reference_joints_rad']}
         published_scene = await self.call_algorithm(
             self.algorithms.build_scene, mapping_observation, None if exclusion_state == 'observation' else self.state["target_id"],
@@ -1633,7 +1630,7 @@ class Runner:
                 feedback = self.simulation.joint_feedback(self.state['generation'])
                 if feedback.get('active_commands'):
                     raise BaseStateError('observation_return_requires_idle_robot')
-                already_at_pose = at_observation_pose(feedback, poses)
+                already_at_pose = near_observation_goal(feedback, poses)
             if not already_at_pose:
                 motion_scene = scene | {'return_after_place': retained_return}
                 plan = await self.call_algorithm(self.algorithms.plan_dual_observation_motion,

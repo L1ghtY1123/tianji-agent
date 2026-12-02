@@ -36,9 +36,9 @@ class CameraBox(StrictModel):
 
 
 class DeclaredObject(StrictModel):
-    scene_quote: str = Field(min_length=1, description='With a scene paragraph, quote its exact distinguishing noun phrase. With task text only, use the task phrase or a grounded description of a relevant visible class.')
+    scene_quote: str = Field(min_length=1, description='Use the exact task phrase or a description grounded in visible boxes.')
     kind: Literal['table', 'bin', 'marker', 'object']
-    color: ColorName = Field(description='Color named in scene_quote (declared with a scene paragraph, observed or specified with task text only), else unknown. Keep its wording in color_quote.')
+    color: ColorName = Field(description='Color observed in the images or explicitly requested, else unknown. Keep its wording in color_quote.')
     color_quote: str | None = Field(default=None, description='Exact color word from scene_quote, or null if unspecified.')
     declared_count: int | None = Field(default=None, ge=1, description='Explicit object count in scene_quote, else null.')
 
@@ -192,18 +192,23 @@ class InitialPlan(StrictModel):
     @classmethod
     def graph_owners_match_task(cls, graph: Graph, info: ValidationInfo):
         task = info.data.get('task')
-        if task is not None and not set(object_task_specs(graph)) <= set(task.target_refs):
-            raise ValueError('object_task_outside_candidate_objects')
+        if task is not None:
+            if not set(object_task_specs(graph)) <= set(task.target_refs):
+                raise ValueError('object_task_outside_candidate_objects')
+            for scope in (graph, *graph.subgraphs):
+                for node in scope.nodes:
+                    if node.type == 'router' and (not node.condition.strip() or node.condition not in task.instruction):
+                        raise ValueError('visual_router_requires_task_clause:' + node.id)
         return graph
 
     @model_validator(mode='after')
     def coherent_entities(self):
-        from ..core.scene_scope import scene_sections
+        from ..core.task_instruction import task_text
 
-        scene, action = scene_sections(self.task.instruction)
+        action = task_text(self.task.instruction)
         declared = {d.scene_quote: d for d in self.declared_objects}
         for d in self.declared_objects:
-            if d.asset_id and d.asset_id not in (scene or action):
+            if d.asset_id and d.asset_id not in action:
                 raise ValueError('declared_cad_id_requires_scene_quote')
         if len({p.proposal_id for p in self.scene_inventory}) != len(self.scene_inventory):
             raise ValueError('duplicate_scene_proposal')
@@ -214,7 +219,7 @@ class InitialPlan(StrictModel):
             for selector in self.task_selectors:
                 selector.proposal_refs = tuple(key for key in selector.proposal_refs if key not in wrist_tables)
         visible = {p.scene_quote for p in self.scene_inventory if p.bbox}
-        allowed = all(q in scene for q in declared) if scene else all(q in action or q in visible for q in declared)
+        allowed = all(q in action or q in visible for q in declared)
         if len(declared) != len(self.declared_objects) or not allowed:
             raise ValueError('scene_class_requires_unique_exact_scene_quote')
         by_id = {p.proposal_id: p for p in self.scene_inventory}
@@ -224,7 +229,7 @@ class InitialPlan(StrictModel):
             scope = declared.get(row.scene_quote)
             kind = row.kind if row.kind in {'table', 'bin', 'marker'} else 'object'
             if scope is None or scope.kind != kind:
-                raise ValueError('物体或选择器不在声明的场景中，请补充场景段。')
+                raise ValueError('任务角色需要与本次图像或任务原文中的物体类别一致。')
             if scope.color != 'unknown' and row.color not in {'unknown', scope.color}:
                 raise ValueError('scene_color_conflicts_with_declaration')
         for selector in self.task_selectors:

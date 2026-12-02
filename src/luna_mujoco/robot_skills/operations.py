@@ -20,7 +20,7 @@ from ..demo_transfer_verification import (
     released_target_map_is_current,
     validate_release_capture,
 )
-from ..observation_motion import at_observation_pose, observation_poses, source_view_evidence
+from ..observation_motion import source_view_evidence
 from ..placement import observed_object
 from ..runner import Runner
 from ..skills import Registry
@@ -98,15 +98,6 @@ class RobotOperations(ProcessingSkills, Runner):
         return {"normal": {"used": context.get("normal_capture_count", 0), "limit": 0},
             "decision_limit": 0}
 
-
-    def is_observation_pose(self, context, observation=None):
-        poses = observation_poses(context["planning_settings"])
-        current = observation if observation is not None else self.simulation.joint_feedback(self.state['generation'])
-        return at_observation_pose(current, poses)
-
-    def require_observation_pose(self, context, observation=None):
-        if not self.is_observation_pose(context, observation):
-            raise ValueError("mapping_requires_observation_pose")
 
     def require_grasp_view(self, context, observation=None):
         capture = observation if observation is not None else context.get('unpacked_grasp_capture', context.get('observation'))

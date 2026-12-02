@@ -10,8 +10,8 @@ import numpy as np
 from .geometry import rigid_matrix
 
 
-def collision_mapping_scope(observation, feedback, settings, *, initialized=False, initial_reference=None):
-    from .collision_objects import OBSERVATION_POSE_TOLERANCE_DEG, observation_pose_errors_deg
+def collision_mapping_scope(observation, feedback, *, initialized=False):
+    from .collision_objects import CAPTURE_JOINT_DRIFT_DEG, capture_joint_errors_deg, measured_arm_joints
 
     if not observation.get('observation_id') or observation.get('generation') != feedback.get('generation'):
         raise ValueError('collision_mapping_capture_generation_changed')
@@ -19,33 +19,46 @@ def collision_mapping_scope(observation, feedback, settings, *, initialized=Fals
     if initialized:
         return ({'requested_scope': 'local', 'strategy_source': 'spatial_memory',
                  'scope_reason': 'Update changed layers in the existing collision map'}, source)
-    manual_start = initial_reference is not None and initial_reference['generation'] == observation['generation']
-    if manual_start:
-        targets = observation_poses({'observation': initial_reference['joints_rad']})
-        reference_source = 'task_start_joint_feedback'
-        reason = 'Verified both arms against the measured task-start pose at capture and publication'
-    else:
-        targets = observation_poses(settings)
-        reference_source = 'configured_observation_pose'
-        reason = 'Verified dual-arm observation pose for all exposures and publication'
-
-    def errors(sample, name):
-        joints = {arm: row.get('joints_rad') for arm, row in sample.get('arms', {}).items()}
-        return observation_pose_errors_deg(joints, targets, sample=name, manual_start=manual_start)
-
-    captured = errors(observation, 'capture')
-    live = errors(feedback, 'feedback')
     views = observation.get('views', {})
     if set(views) != {'1', '2', '3'}:
         raise ValueError('global_collision_map_requires_three_exposures:' + ','.join(sorted({'1', '2', '3'} - set(views))))
-    exposures = {camera: observation_pose_errors_deg(view.get('robot_joints_deg', {}), targets,
-                                                     degrees=True, sample='camera_' + camera, manual_start=manual_start)
-                 for camera, view in views.items()}
+    joints = {arm: measured_arm_joints(observation.get('arms', {}).get(arm, {}).get('joints_rad'),
+                                       arm=arm, sample='capture').tolist() for arm in ('A', 'B')}
+    live = {arm: row.get('joints_rad') for arm, row in feedback.get('arms', {}).items()}
+    errors = capture_joint_errors_deg(live, joints, sample='feedback')
+    exposures = {camera: capture_joint_errors_deg(view.get('robot_joints_deg', {}), joints, degrees=True,
+                                                   sample='camera_' + camera) for camera, view in views.items()}
     return ({'requested_scope': 'global', 'strategy_source': 'measured_observation_pose',
-             'scope_reason': reason},
-            {**source, 'reference_source': reference_source, 'reference_joints_rad': targets,
-             'tolerance_deg': OBSERVATION_POSE_TOLERANCE_DEG, 'captured_error_deg': captured,
-             'live_error_deg': live, 'camera_error_deg': exposures})
+             'scope_reason': 'Build from synchronized exposures at the measured capture pose'},
+            {**source, 'reference_source': 'capture_joint_feedback', 'reference_joints_rad': joints,
+             'capture_drift_limit_deg': CAPTURE_JOINT_DRIFT_DEG, 'live_error_deg': errors, 'camera_error_deg': exposures})
+
+
+def observation_view(feedback, epoch, *, capture_id=None, movement=None):
+    """Record the actual starting capture or completion of the graph's return action."""
+    from .robot_errors import BaseFeedbackError
+
+    if (not feedback.get('session_id') or feedback.get('generation') is None or feedback.get('active_commands')
+            or not isinstance(feedback.get('time'), (int, float)) or not math.isfinite(feedback['time'])):
+        raise BaseFeedbackError('observation_view_requires_idle_base_feedback')
+    view = {'session_id': feedback['session_id'], 'generation': feedback['generation'],
+            'feedback_time': feedback['time'], 'epoch': epoch}
+    if capture_id and movement is None:
+        return {**view, 'source': 'task_start_capture', 'capture_id': capture_id}
+    if movement and movement.get('already_at_observation_pose') is True:
+        return {**view, 'source': 'already_near_observation'}
+    receipt = (movement or {}).get('movements') or {}
+    if (receipt.get('physical_completion_confirmed') is not True or receipt.get('state') != 'arrived'
+            or set(receipt.get('arms', ())) != {'A', 'B'} or not receipt.get('execution_id')
+            or receipt.get('expected_session_id') != view['session_id'] or receipt.get('generation') != view['generation']):
+        raise BaseFeedbackError('observation_return_execution_unconfirmed')
+    return {**view, 'source': 'completed_return_motion', 'execution_id': receipt['execution_id']}
+
+
+def current_observation_view(view, feedback, epoch):
+    return bool(view and view['epoch'] == epoch and view['generation'] == feedback.get('generation')
+                and view['session_id'] == feedback.get('session_id') and not feedback.get('active_commands')
+                and feedback.get('time', -1.) >= view['feedback_time'])
 
 
 def matching_instances(observation, attributes, *, destination=False):
@@ -148,11 +161,11 @@ def observation_joint_limits():
     return limits
 
 
-def at_observation_pose(feedback, goals):
-    from .collision_objects import OBSERVATION_POSE_TOLERANCE_DEG
+def near_observation_goal(feedback, goals):
+    """An optional shortcut before sending a return motion."""
 
     # Include the boundary after converting configured angles to radians.
-    tolerance = np.deg2rad(OBSERVATION_POSE_TOLERANCE_DEG + 1e-9)
+    tolerance = np.deg2rad(1. + 1e-9)
     for arm, goal in goals.items():
         joints = np.asarray(feedback.get('arms', {}).get(arm, {}).get('joints_rad'), dtype=float)
         if joints.shape != (7,) or not np.allclose(joints, goal, atol=tolerance, rtol=0):

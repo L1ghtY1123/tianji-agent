@@ -5,7 +5,7 @@ import unicodedata
 import numpy as np
 from scipy.spatial import ConvexHull
 
-from .core.scene_scope import scene_sections
+from .core.task_instruction import task_text
 
 TABLE_POSITION = 'table-position-A'
 TABLE_NAME = '桌面放置位置A'
@@ -45,7 +45,7 @@ def bare_box_destination(clause):
 
 
 def validate_placement_language(plan):
-    _, action = scene_sections(plan.task.instruction)
+    action = task_text(plan.task.instruction)
     kinds = {s.ref: s.kind for s in plan.task_selectors}
     box_count = sum(d.declared_count or 1 for d in plan.declared_objects if d.kind == 'bin')
     for task in (plan.task, *(node.task for node in plan.graph.subgraphs if node.task)):

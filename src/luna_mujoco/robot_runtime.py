@@ -155,8 +155,10 @@ class RobotRuntime:
                 'gripper_state': 'open', 'radius_policy': 'original_yaml_plus_link_buffer',
                 'sphere_count': len(spheres), 'link_count': len(set(links)), 'spheres': spheres}
 
-    def joint_feedback(self, generation):
+    def joint_feedback(self, generation, *, refresh=False):
         """Read the current joint packet for pose checks, including Base's stale-cache recovery."""
+        if refresh:
+            self.gateway.refresh()
         state = self.gateway.check_generation(generation)
         if any(np.shape(state['arms'].get(arm, {}).get('joints_rad')) != (7,)
                or not np.isfinite(state['arms'][arm]['joints_rad']).all() for arm in ('A', 'B')):

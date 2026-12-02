@@ -155,15 +155,15 @@ class ResponsesCompiler(VisualAPI):
         return scene_assignments(self, capture, rows, entities, reference, selectors, **options)
 
     def compile(self, capture, *, instruction, configured_regions=None):
+        from ..core.task_instruction import task_text
+
+        instruction = task_text(instruction)
         key = (capture['observation_id'], capture.get('generation'), instruction)
         if self._initial_plan is not None and key == self._initial_key:
             return self._initial_plan.model_copy(deep=True)
         catalog = skill_catalog(self.registry)
         regions = self.configured_regions if configured_regions is None else configured_regions
-        from ..core.scene_scope import scene_sections
-
-        scene, action = scene_sections(instruction)
-        context = {'declared_scene_text': scene, 'requested_action_text': action, 'instruction': instruction, 'skill_catalog': catalog,
+        context = {'instruction': instruction, 'skill_catalog': catalog,
             'skill_instructions': self._skill_instructions(catalog), 'configured_regions': regions,
             'known_assets': self.known_assets, 'initial_facts': self.initial_facts,
             'scene_context': self.scene_context,
@@ -214,12 +214,6 @@ class ResponsesCompiler(VisualAPI):
             'configured_reference_ids into TaskSpec and skill/template arguments. Never replace '
             'hyphens with underscores, translate, shorten or create an alias. Visual entity refs '
             'must instead be declared in task_selectors. A configured region is not a new entity.')
-        if not context['declared_scene_text']:
-            protocol['scene_from_images'] = (
-                'No scene whitelist was supplied. Describe visually identifiable physical classes in the language of the request, '
-                'including directly observed intrinsic colors in scene_quote, color and color_quote, even if the task omits color. '
-                'For example a visibly blue container is a blue bin class. A selector for the left box can refer to this class '
-                'while its requested color remains unknown. Include task-relevant support and receiving geometry. Never infer a CAD code.')
         if self.compilation_memory is not None:
             context['compilation_memory'] = self.compilation_memory.snapshot(catalog)
         schema = response_schema(model, catalog)
@@ -274,7 +268,7 @@ class ResponsesCompiler(VisualAPI):
         schema['$defs']['ObjectTaskSpec'] = object_task
         schema['$defs']['Subgraph']['anyOf'][0]['properties']['task'] = {'$ref': '#/$defs/ObjectTaskSpec'}
 
-        scene_asset_ids = [code for code in self.known_assets if code in (context['declared_scene_text'] or context['requested_action_text'])]
+        scene_asset_ids = [code for code in self.known_assets if code in context['instruction']]
         schema['$defs']['DeclaredObject']['properties']['asset_id'] = (
             {'anyOf': [{'type': 'string', 'enum': scene_asset_ids}, {'type': 'null'}]}
             if scene_asset_ids else {'type': 'null'})

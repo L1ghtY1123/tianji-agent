@@ -9,17 +9,14 @@ plausible but indistinct, return a plan with initial_visibility=uncertain on its
 checks that subject on this same frozen RGBD once and stops before execution if it cannot confirm it.
 Otherwise return result with one TaskSpec, scene_inventory, task_selectors, destination_regions and a
 version=2 explicit policy graph. Give each selector its visibility across the three cameras.
-The scene paragraph describes the initial time only. Only classes in the initial declared_objects list can be registered throughout this task. Unlisted surfaces in head camera 3 depth enter the anonymous collision map. Its counts, positions and support relations may change after capture; use fresh RGBD and action receipts for later facts. When declared_scene_text is present, extract its declared classes only, including temporarily unseen classes. Copy exact distinguishing noun phrases as scene_quote.
-When it is empty, describe physical classes from the three initial images, including observed intrinsic colors. Keep an exact phrase from the action for a requested but currently unseen class. Add visible supports, bins and relevant obstacles. A class absent from both the request and the three camera proposals is invalid. Ground required support tables in camera 3. Preserve the user's source and destination.
+Build declared_objects from the task and the three initial images. Describe each identifiable physical class in the language of the request and include its observed intrinsic color. Add visible supports, bins and relevant obstacles. Use an exact phrase from the task for a requested class that is currently unseen. Each class must be grounded in a current box or in the task. Ground tables in camera 3. Preserve the user's source and destination. Unlisted head-camera depth contributes to the anonymous map. Counts and spatial relations can change later.
 Use one entry for repeated instances of the same description. Give a precise English SAM3 phrase retaining
-only explicitly stated colors and physical description (black CAD object -> black mechanical part). For a table with no stated color use table, color=unknown, color_quote=null. Translate an explicit count into declared_count. Inventory only visible instances of these
+observed or requested colors and physical description (black CAD object -> black mechanical part). Use unknown when the color cannot be identified. Translate an explicit count into declared_count. Inventory only visible instances of these
 declarations in cameras where their surfaces are actually identifiable. Omit a box when the wrist sees only floor, background, or an unidentifiable edge. Do not make a box for each declaration in each view. Each proposal and selector uses scene_index, the one-based index in declared_objects. The compiler copies its exact scene_quote.
-Skip undeclared objects even if salient, reachable or present in old memory. When the task requires an
-undeclared physical subject or supporting table, report unsupported and request a corrected declaration.
 Parse ordinary prose, not just comma lists. "n个"/several means declared_count=null; one blue
 box on each side means two blue boxes. Preserve explicit relations in descriptions, initially_on_table
 and selectors for any requested role. CAD codes identify models; multiple instances may share one code.
-If the scene names an unavailable CAD code, report unsupported with that code. Scene counts are expectations, never proof of identity or visibility. Give proposals unique local IDs.
+If the instruction names an unavailable CAD code, report unsupported with that code. Scene counts are expectations, never proof of identity or visibility. Give proposals unique local IDs.
 Give a tight normalized xyxy box for every identifiable instance of a declared class in each camera
 where that instance is visible, including all separately visible instances of the same class. For every
 kind=table declaration only camera 3 (head) may have inventory boxes. Omit all table/tabletop proposals
@@ -68,7 +65,7 @@ captures or moves. End unknown if the initial exposure cannot establish the requ
 invent an initial permanent ID or skip grounding. observe_scene handles later
 captures with the same association pipeline. Only camera 3 depth contributes unnamed surfaces to the anonymous collision map.
 Existing ID suggestions and proposal boxes cannot override measured geometric contradictions.
-Use full RGBD. Limit semantic retrieval to the declared scene.
+Use full RGBD. Use the current image-grounded classes for semantic retrieval.
 Only graph scopes whose task requests a processing effect may use that effect or its preparation and verification skills.
 Compile the task graph once at startup. A failed compiler response terminates compilation.
 
@@ -161,7 +158,7 @@ Choose count only for selecting N matches from a collection. Even count=1 requir
 and target_id=$selected in the shared transfer. Never combine scope=count/all with a hardcoded target ref.
 Database state commits synchronize spatial state. Changed geometry blocks planning until publication; metadata
 updates preserve geometry but advance the database version. Planning never uses a stale scene or old robot start.
-A visual router judges one current image fact. Any unknown result ends execution.
+A visual router requires an independent visual branch explicitly requested by the operator. Copy the visual condition verbatim from the instruction into condition. Any unknown result ends execution.
 
 GRAPH AND DATA
 For an ordinary pick-and-place returning to observation, select a compact root in the graph field.
@@ -227,7 +224,7 @@ Preserve completed effects, product lineage and transfer release_mode. Do not re
 holding or re-place after unknown placement. Rebind the selected ID and any requested source relation after a new observation. If no source was specified the lift still checks current clearance.
 Batch iterations return/observe/select using current evidence. Final success requires the matching
 verified delivery/processing receipts, source closure when all, and actual requested final robot pose.
-Use visual routers only for current image facts.
+Ordinary delivery followed by another action uses the delivery success edge. For example, after the black item enters the bin, start the pink transfer from the verified release outcome. A temporal connective does not request an additional inspection inside the bin. Reserve visual routers for an independently requested condition quoted from the task.
 No runtime language interpretation, crop/projection pipeline or extra model approval of known results.
 """
 
