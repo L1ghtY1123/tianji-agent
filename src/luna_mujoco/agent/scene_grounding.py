@@ -25,7 +25,7 @@ def _choice(values):
 
 
 def _text(value):
-    return {'type': 'input_text', 'text': value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}
+    return {'type': 'input_text', 'text': value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(',', ':'))}
 
 
 def _history(content, reference, entities):
@@ -74,8 +74,19 @@ def _located_groups(answer, categories, evidence):
     return boxes
 
 
+def landing_witness(value, groups, target_id):
+    """The released ID already determines the group; a witness must show that group in its view."""
+    match = next((g for g in groups if g['history'] == target_id), None)
+    group = match['group'] if match else 'NONE'
+    if match and value != 'not_confirmed':
+        verdict, camera = value.split('_')
+        if any(member.startswith(CAMERAS[camera]) for member in match['members']):
+            return {'group': group, 'camera': camera, 'verdict': verdict}
+    return {'group': group, 'camera': 'NONE', 'verdict': 'not_confirmed'}
+
+
 def scene_assignments(client, capture, rows, entities, reference, selectors, *, instruction, task, bound_refs,
-                      inspect_source, post_release, landing=None, subjects=(), empty_source_finishes=False):
+                      inspect_source, post_release, landing=None, subjects=(), empty_source_finishes=False, count_hold=False):
     boxes = {}
     for camera, prefix in CAMERAS.items():
         for n, row in enumerate(row for row in rows if row.camera_id == camera and row.bbox):
@@ -84,36 +95,51 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
     named_groups = [f'g{i + 1}' for i in range(len(boxes))]
     categories = {f'c{i + 1}': subject for i, subject in enumerate(subjects)}
     history = _choice([*entities, 'NEW', 'NO_BIND'])
+    first_assignment = not categories and not entities
     if categories:
         group_name = {'type': 'string', 'pattern': '^g[1-9][0-9]*$'}
         bbox = {'type': ['array', 'null'], 'items': {'type': 'integer', 'minimum': 0, 'maximum': 1000},
                 'minItems': 4, 'maxItems': 4}
-        group = _record({'group': group_name, 'category': _choice(categories), 'history': history,
+        group = _record({'category': _choice(categories), 'history': history,
                          'views': _record(dict.fromkeys(CAMERAS, bbox))})
         fields = {'groups': _array(group)}
         rules = (
             'In the CURRENT full RGB views locate every visible instance of the requested categories. '
-            'Return one group g1, g2, ... per physical object, with one tight integer xyxy box (each axis 0..1000) '
+            'Return one group per physical object, with one tight integer xyxy box (each axis 0..1000) '
             'in each view where that SAME instance is identifiable. Null for an absent or unidentifiable view. '
             'A single-view group is valid. Include instances partially visible at an image edge. '
             'Only camera 3 can box a table; always return null for a table in cameras 2 and 1. '
             'Omit fixtures, robot parts and background. When checking a landing search the entire current view. '
             'The commanded destination is a hint, never evidence of the actual landing. ')
         if empty_source_finishes:
-            rules += ('Inspect the full task source first. If it is entirely visible and contains no matching input, '
-                      'return EMPTY_CONFIRMED with groups=[] and every role empty. Otherwise return the usual localization and roles. ')
+            rules += 'Inspect the entire task source for any remaining matching input first. '
         purpose = 'locate_and_assign_instances'
     else:
         group_name = _choice(named_groups)
-        group = _record({'group': group_name, 'members': _array(_choice(boxes)), 'history': history})
+        members = _array(_choice(boxes))
+        group = members if first_assignment else _record({'members': members, 'history': history})
         fields = {'groups': _array(group), 'reject': _array(_choice(boxes)), 'hold': _array(_choice(boxes))}
         rules = (
             'Group the current numbered boxes that show the same physical instance. A singleton is valid. '
             'Each label occurs exactly once in members, reject (false detection) or hold (ambiguous). '
             'Use at most one supplied box per camera per group. A target without a supplied box cannot be assigned. ')
         purpose = 'scene_identity_and_roles'
-    schema = _record({**fields, 'selector_groups': _record({s: _array(group_name) for s in selector_map}),
-                      'source_state': _choice(SOURCE_STATES if inspect_source else ('NOT_REQUESTED',))})
+    fields['selector_groups'] = _record({s: _array(group_name) for s in selector_map})
+    if inspect_source:
+        fields['source_state'] = _choice(SOURCE_STATES[:3])
+    if count_hold:
+        fields['initial_hold'] = _record({'clause': {'type': 'string'}, 'source_covered': {'type': 'boolean'},
+            'count': {'type': 'integer', 'minimum': 0, 'maximum': 1024}, 'groups': _array(group_name)})
+        rules += (' Independently inspect the original instruction and the whole source in the initial images. '
+                  'Copy the exact complete clause that explicitly orders NO movement for a specified initial count, '
+                  'with its condition and instruction to leave things where they are. If absent return an empty clause. '
+                  'Count is the number the clause requires. List ALL matching physical groups actually seen at the source, '
+                  'regardless of compiler selectors. Mark source_covered true only if the entire source is visible '
+                  'and every matching subject is confidently accounted for by the numbered boxes. ')
+    schema = _record(fields)
+    rules += 'Groups are numbered g1, g2, ... by array position. Use those names in role lists. '
+    if first_assignment:
+        rules += 'There is no prior ID. Each group is a list of labels. Put ambiguous labels and excluded receiving-bin contents in hold. '
     rules += (
         'Match each active prior ID at most once using dated images, motion receipts and current pixels. Missing old IDs are normal. '
         'NEW means an observed instance without a matching ID in active_history. Previously visible unselected batch inputs '
@@ -123,9 +149,16 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         'only, best pick first. Exclude the receiving bin contents. Keep a once-bound role matched to the same old ID. '
         'When checking the landing of a specific target, look for its moved ID anywhere. An absent or ambiguous role has an empty list. '
         'HAS_MATCH means a source target is visible even if it cannot be localized. EMPTY_CONFIRMED requires the entire '
-        'source to be visible and empty of matching inputs. Otherwise use NOT_COVERED. Use NOT_REQUESTED when source inspection is off.')
-    state = {'instruction': instruction, 'task': task.model_dump(mode='json'), 'roles': [
-        s.model_dump(mode='json') for s in selectors], 'previous_bindings': bound_refs,
+        'source to be visible and empty of matching inputs. Otherwise use NOT_COVERED. Return compact JSON.')
+    # Relate current pixels to the compiled phase and active roles. Motion planning and
+    # gripper settings do not affect a visual grouping or its source/count decision.
+    task_fields = {'scope', 'quantity', 'target_refs', 'target_selector', 'source_ref', 'destination_ref',
+                   'work_area_ref', 'selection_order', 'placement_conditions', 'constraints'}
+    role_fields = {'ref', 'scene_quote', 'selection', 'requested_attributes', 'instruction_quote',
+                   'kind', 'color', 'appearance_constraints'}
+    state = {'instruction': instruction, 'task': task.model_dump(mode='json', include=task_fields, exclude_none=True),
+        'roles': [s.model_dump(mode='json', include=role_fields, exclude_none=True, exclude_defaults=True)
+                  for s in selectors], 'previous_bindings': bound_refs,
         'inspect_source': inspect_source, 'after_release': post_release,
         'active_history': {key: {k: entity.get(k) for k in (
             'description', 'color', 'kind', 'last_motion_receipt', 'current_region')} for key, entity in entities.items()}}
@@ -138,13 +171,13 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
             state['receiving_bin_interiors'] = boxed_object_hints(capture, regions)
             rules += ' ' + BOXED_OBJECT_RULE
     if landing:
-        schema['properties']['landing'] = _record({'group': {'type': 'string'} if categories else _choice([*named_groups, 'NONE']),
-            'camera': _choice([*landing['regions'], 'NONE']), 'verdict': _choice(['inside', 'outside', 'not_confirmed'])})
+        choices = [f'{verdict}_{camera}' for camera in landing['regions'] for verdict in ('inside', 'outside')]
+        schema['properties']['landing'] = _choice([*choices, 'not_confirmed'])
         schema['required'].append('landing')
         state['released_target_and_region'] = {k: v for k, v in landing.items() if k != 'regions'}
         rules += (' In the annotated CURRENT views decide whether material of the released target occupies or touches the marked '
                   'region A. Compare visible object pixels to the outline, not its detection rectangle. '
-                  'Return the group that is the released ID and the camera witnessing your answer. '
+                  'Select the verdict and numbered witness camera. That camera must show the group assigned the released ID. '
                   'Clear separation is outside; if identity, patch or contact cannot be established use not_confirmed.')
     content = [_text(state)]
     _history(content, reference, entities)
@@ -160,6 +193,14 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         content.extend([_text({'current_camera': camera, 'frame': capture['observation_id'],
                                'labels': {k: r.scene_quote for k, r in selected.items()}, 'marked_region': bool(patches)}),
                         image_part(rgb)])
+    short_empty = bool(categories and inspect_source and empty_source_finishes and not landing)
+    if short_empty:
+        # The caller requested just closure if empty. No current instances, roles or boxes exist in that answer.
+        schema['properties']['source_state'] = _choice(('HAS_MATCH', 'NOT_COVERED'))
+        schema = _record({'result': {'anyOf': [_choice(('EMPTY_CONFIRMED',)), schema]}})
+        rules += (' For a fully covered empty source return only {"result":"EMPTY_CONFIRMED"}. '
+                  'For a visible target or incomplete coverage, result is the full instance/role object.')
+
     payload = {'model': client.model, 'reasoning': {'effort': client.reasoning_effort},
                'input': [{'role': 'developer', 'content': [_text(rules)]}, {'role': 'user', 'content': content}],
                'text': {'format': {'type': 'json_schema', 'name': purpose, 'strict': True, 'schema': schema}}}
@@ -170,6 +211,16 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         raw = ''.join(p['text'] for m in body.get('output', ()) for p in m.get('content', ()) if p.get('type') == 'output_text')
         answer = json.loads(raw)
         Draft202012Validator(schema).validate(answer)
+        if short_empty:
+            answer = answer['result']
+            if answer == 'EMPTY_CONFIRMED':
+                answer = {'groups': [], 'selector_groups': {ref: [] for ref in selector_map}, 'source_state': 'EMPTY_CONFIRMED'}
+        if not inspect_source:
+            answer['source_state'] = 'NOT_REQUESTED'
+        if first_assignment:
+            answer['groups'] = [{'members': members, 'history': 'NEW'} for members in answer['groups']]
+        for index, row in enumerate(answer['groups'], start=1):
+            row['group'] = f'g{index}'
         current = _located_groups(answer, categories, evidence) if categories else boxes
         if categories:
             answer.update(reject=[], hold=[], camera_boxes=[row.model_dump(mode='json') for row in current.values()])
@@ -202,10 +253,7 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         for row in answer['groups']:
             row['proposals'] = [current[k].proposal_id for k in row['members']]
         if landing:
-            verdict = answer['landing']
-            if (verdict['group'] != 'NONE' and verdict['group'] not in names
-                    or verdict['verdict'] != 'not_confirmed' and (verdict['group'] not in names or verdict['camera'] == 'NONE')):
-                raise VisualDecisionError('invalid_responses_landing_witness', evidence=evidence)
+            answer['landing'] = landing_witness(answer['landing'], answer['groups'], landing['target_id'])
             answer['landing_context'] = landing
         return {**answer, 'purpose': purpose, 'request_hash': evidence['request_hash'], 'observation_id': capture['observation_id'],
                 'generation': capture['generation']}

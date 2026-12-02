@@ -629,18 +629,16 @@ class PolicyController(RobotOperations):
         skip_role_binding = (return_motion or release_frame and (context.get('single_transfer') or checkpoint == 'post_place')
             or retained_transfer_roles(context['initial_plan'], context.get('grounded_refs'), self.task_progress))
         capture = await self.capture_observation(context, capture=capture)
-        from ..robot_skills.placement_resolution import digest
-        from .memory import perception_motion_context
-        from .observation_inputs import observation_inputs
+        from .observation_inputs import analysis_key
 
-        def analysis_key():
-            inputs = observation_inputs(context)
-            return digest({'capture_id': capture['observation_id'], 'checkpoint': checkpoint, 'scene_only': skip_role_binding, 'return_motion': return_motion, 'inputs': inputs,
-                'cad_motion_context': perception_motion_context(self.object_memory, self.spatial_memory)})
+        def current_key():
+            return analysis_key(context, capture['observation_id'], checkpoint, skip_role_binding, return_motion,
+                self.object_memory, self.spatial_memory)
 
-        key = analysis_key()
+        key = current_key()
         previous = context.get('_observation_analysis', {})
-        if previous.get('key') == key:
+        verified_return = purpose == 'return_motion' and release_frame and previous.get('verified_return_key') == key
+        if previous.get('key') == key or verified_return:
             if previous.get('failure'):
                 raise DiagnosticError('observation_unchanged_since_failed_analysis', {
                     'previous_failure': previous['failure'], 'observation_id': capture['observation_id'],
@@ -655,7 +653,7 @@ class PolicyController(RobotOperations):
                 camera_ids=['1', '2', '3'], purpose='geometry')
         except (ValueError, RuntimeError) as error:
             if any(word in str(error) for word in ('unknown', 'uncertain', 'identity_unresolved')):
-                context['_observation_analysis'] = {'key': analysis_key(), 'failure': str(error)}
+                context['_observation_analysis'] = {'key': current_key(), 'failure': str(error)}
             raise
         # A configured work area is an explicit prior, not a visually invented marker.
         plan = context['initial_plan']
@@ -674,7 +672,7 @@ class PolicyController(RobotOperations):
             self.planning_regions[identifier] = copy.deepcopy(region)
         context.update(observation=observation, objects_observation=copy.deepcopy(observation))
         self.sync_memory(context)
-        context['_observation_analysis'] = {'key': analysis_key()}
+        context['_observation_analysis'] = {'key': current_key()}
         return observation
 
     async def _record_observed_landing(self, context, observation, target_id):
@@ -830,9 +828,11 @@ class PolicyController(RobotOperations):
                 or not self.is_observation_pose(context)):
             raise DiagnosticError('next_selection_requires_observation_pose', {})
         completed = self.task_progress.completed_input_ids()
-        if not completed or set(self.task_progress.input_ids) - completed:
-            return {'status': 'unknown', 'reason': 'delivery_not_verified'}
         spec = self.task_spec
+        outstanding = set(self.task_progress.input_ids) - completed
+        if (not self.task_progress.input_ids or outstanding and (
+                spec.scope != 'ids' or not all(self.task_progress.verified_staging(i) for i in outstanding))):
+            return {'status': 'unknown', 'reason': 'delivery_not_verified'}
         if spec.scope == 'ids':
             more = bool(set(spec.target_refs) - completed)
         elif spec.scope == 'count':
@@ -1047,10 +1047,10 @@ class PolicyController(RobotOperations):
             if self.state['destination_id'].startswith(('table-region:', 'surface-region:')):
                 self._bind_region(context['observation'])
             return await perceive_for_controller(self, context)
-        if skill == 'identify_target' and self.task_progress.completed_input_ids():
+        if skill == 'identify_target' and self.task_progress.input_ids:
             identifier = arguments['target_id']
             root = self.task_progress.records.get(identifier, {}).get('root_input_id') or identifier
-            if root not in self.task_progress.input_ids:
+            if root not in self.task_progress.input_ids or (root == identifier and self.task_progress.verified_staging(root)):
                 self._require_next_input_view(context)
         if skill == 'identify_target' and self.object_tasks:
             identifier = arguments['target_id']
@@ -1089,7 +1089,8 @@ class PolicyController(RobotOperations):
             self.state['facts'].update(pose_facts)
         if skill == 'identify_target':
             identifier = arguments['target_id']
-            task = self.active_object_task or self.object_tasks.get(identifier) or self.task_spec
+            # A shared staging transfer uses the root source; a later owned pickup can require its new location.
+            task = self.active_object_task or self.task_spec
             self._refresh_observed_support(context, identifier, task)
         if skill == 'vla_unpack':
             return await self._vla_unpack(context)
@@ -1153,6 +1154,11 @@ class PolicyController(RobotOperations):
             if (result.get('release_feedback_id') != receipt['release_feedback_id'] or
                     result.get('observation_id') != observation['observation_id'] or result.get('status') != 'inside'):
                 raise DiagnosticError('post_release_landing_unverified', result)
+            if not context.get('pending_landings') and context.get('post_place_processed') == frame['observation_id']:
+                # The receipt changed transport status. The verified scene still measures this exact exposure.
+                from .observation_inputs import analysis_key
+                context['_observation_analysis']['verified_return_key'] = analysis_key(
+                    context, frame['observation_id'], 'post_place', True, False, self.object_memory, self.spatial_memory)
             self.state['facts']['table_release_verified'] = receipt['destination_id'] == self.task_bindings.get('work_area_id')
             return {'status': 'success', 'success': True, 'observed_landing': result}
         if skill == 'identify_destination':
@@ -1459,7 +1465,16 @@ class PolicyController(RobotOperations):
             if (returned.get('release_id') != context['post_place_capture']['observation_id']
                     or returned.get('epoch') != self.observation_epoch or not self.is_observation_pose(context)):
                 raise DiagnosticError('completion_requires_verified_return', {})
-        if (set(completed) != set(self.task_progress.input_ids)
+        initial_hold = context.get('initial_hold_evidence')
+        if initial_hold:
+            frame = initial_hold['observation_id']
+            if (self.task_progress.input_ids or completed or context.get('post_place_capture') or context.get('holding')
+                    or self.holding_state is not None or initial_hold['generation'] != self.state['generation']
+                    or frame != context['initial_capture']['observation_id'] or frame != context['latest_capture']['observation_id']
+                    or context.get('capture_epochs', {}).get(frame) != self.observation_epoch
+                    or set(initial_hold['counted_ids']) != set(self.task_spec.target_refs)):
+                raise DiagnosticError('initial_no_motion_evidence_invalidated', {'observation_id': frame})
+        elif (set(completed) != set(self.task_progress.input_ids)
                 or self.task_spec.scope == 'ids' and set(completed) != set(self.task_spec.target_refs)
                 or self.task_spec.quantity is not None and len(completed) != self.task_spec.quantity):
             raise ValueError('policy_finished_with_pending_targets')
@@ -1520,6 +1535,8 @@ class PolicyController(RobotOperations):
             result = {'judgments': {}, 'evidence': {'source': 'verified_task_ledger_and_joint_feedback',
                       'model_called': False}, 'verified_obligations': completion_obligations(
                           self.task_progress.snapshot(), self.object_memory.snapshot())}
+        if initial_hold:
+            result['initial_no_motion'] = copy.deepcopy(initial_hold)
         if reuse_presence:
             requests.append(source_presence_request())
             result['judgments']['source_has_remaining_input'] = copy.deepcopy(

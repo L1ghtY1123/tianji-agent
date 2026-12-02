@@ -27,3 +27,11 @@ def observation_inputs(context):
             for row in reference.get('unresolved_proposals', []) if row.get('status') == 'unknown'],
         'settings': {key: context.get('planning_settings', {}).get(key) for key in ('observation', 'pointcloud_filter')},
     }
+
+
+def analysis_key(context, frame, checkpoint, scene_only, return_motion, object_memory, spatial_memory):
+    from ..robot_skills.placement_resolution import digest
+    from .memory import perception_motion_context
+
+    return digest({'capture_id': frame, 'checkpoint': checkpoint, 'scene_only': scene_only, 'return_motion': return_motion,
+        'inputs': observation_inputs(context), 'cad_motion_context': perception_motion_context(object_memory, spatial_memory)})

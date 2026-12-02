@@ -1,8 +1,10 @@
 """Execute frozen-frame grounding and publish accepted bindings at the runtime boundary."""
+import asyncio
 import hashlib
 import json
 import time
 from copy import deepcopy
+from functools import partial
 
 from ..core.grounding import identity_provenance
 from ..object_memory import restored_object_record
@@ -12,6 +14,33 @@ from ..role_constraints import uses_history
 from ..agent.scene_grounding import resolved_roles
 from .compiled_task import bind_compiled_task
 from .diagnostics import DiagnosticError
+
+
+async def _measure_during_assignment(assignment, measure):
+    """Initial boxes are already frozen. Join their SAM3 work before releasing the shared perception client."""
+    worker = asyncio.create_task(asyncio.to_thread(measure))
+    try:
+        result = await assignment
+        return result, await asyncio.shield(worker)
+    finally:
+        await asyncio.shield(asyncio.gather(worker, return_exceptions=True))
+
+
+def initial_hold_evidence(task, answer, registered_groups, bindings):
+    """A read-only branch needs an explicit user clause and an independent census on the initial exposure."""
+    check = answer['initial_hold']
+    clause = check['clause'].strip()
+    groups = check['groups']
+    ids = [registered_groups.get(group) for group in groups]
+    expected = [bindings.get(ref) for ref in task.target_refs]
+    if (not clause or clause not in task.instruction or not check['source_covered'] or answer['hold']
+            or not answer.get('request_hash') or not ids or not all(isinstance(i, str) for i in ids + expected)
+            or len(set(ids)) != len(ids) or len(expected) != len(ids) or len(ids) != check['count'] or set(ids) != set(expected)):
+        raise DiagnosticError('initial_no_motion_condition_unconfirmed', {
+            'observation_id': answer['observation_id'], 'condition': check})
+    return {'clause': clause, 'counted_ids': ids, 'count': check['count'], 'source_covered': True,
+            'generation': answer['generation'], 'observation_id': answer['observation_id'],
+            'request_hash': answer['request_hash']}
 
 
 def fixed_targets_delivered(spec, progress):
@@ -230,6 +259,14 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         frame_state = (frame, tuple(sorted(allowed_quotes)), tuple(s.ref for s in proposals), source_requested,
                        landing['release_feedback_id'] if landing else None)
         prior_result = context.get('_responses_assignment', {})
+        measured_observation = None
+        # Only an explicitly observation-only graph may discharge a conditional without transfer receipts.
+        count_hold = (first_frame and not scene_only and plan.task.scope == 'ids'
+            and not any((plan.task.destination_ref, plan.task.placement_position, plan.task.processing,
+                         plan.task.work_area_ref, plan.task.allowed_intermediate_refs))
+            and all(scope.task is None for scope in plan.graph.subgraphs)
+            and all(n.type in {'end', 'subgraph'} or n.type == 'skill' and n.skill in {'ground_task', 'verify_task_completion'}
+                    for scope in [plan.graph, *plan.graph.subgraphs] for n in scope.nodes))
         if tracked == set():
             # The local map inherits all unchanged obstacles; there is no identity question on this exposure.
             assignment = {'groups': [], 'hold': [], 'reject': [], 'selector_groups': {},
@@ -239,11 +276,20 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             assignment = prior_result['answer']
         else:
             controller.compiler.audit = audit
-            assignment = await controller.call_algorithm(controller.compiler.assign_instances, capture,
+            assignment_call = controller.call_algorithm(controller.compiler.assign_instances, capture,
                 [] if locate else boxes, {i: active[i] for i in required}, reference, proposals,
                 instruction=controller.state['instruction'], task=plan.task, bound_refs=grounded_refs,
                 inspect_source=source_requested, post_release=bool(settled or later or context.get('pending_landings')),
-                landing=landing, subjects=declarations if locate else (), empty_source_finishes=next_input and source_requested)
+                landing=landing, subjects=declarations if locate else (), empty_source_finishes=next_input and source_requested,
+                count_hold=count_hold)
+            if first_frame and boxes:
+                measure = partial(perception.measure_grounding_candidates, capture, reference=reference,
+                    inventory=plan.scene_inventory, current_inventory=current_inventory,
+                    proposal_observation_id=origin['observation_id'], declared_objects=declarations,
+                    initial_probe_quotes=initial_probe_quotes)
+                assignment, measured_observation = await _measure_during_assignment(assignment_call, measure)
+            else:
+                assignment = await assignment_call
             _check_capture(controller, context, capture, run_id)
             if locate:
                 from ..agent.schema import SceneProposal
@@ -276,7 +322,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         result = await controller.call_algorithm(perception.ground, capture, entities={i: active[i] for i in required}, reference=reference,
             inventory=plan.scene_inventory, current_inventory=current_inventory,
             declared_objects=declarations, initial_probe_quotes=initial_probe_quotes,
-            proposal_observation_id=context['initial_capture']['observation_id'])
+            proposal_observation_id=context['initial_capture']['observation_id'], measured_observation=measured_observation)
         _check_capture(controller, context, capture, run_id)
         searched_ids = set(active) if settled else None
         if tracked is not None:
@@ -311,6 +357,8 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             names = result.evidence['scene']['group_names']
             role_ids = {name: registration['group_ids'][key] for name, key in names.items() if key in registration['group_ids']}
             roles = resolved_roles(assignment, proposals, role_ids, grounded_refs)
+            if count_hold:
+                context['initial_hold_evidence'] = initial_hold_evidence(plan.task, assignment, role_ids, roles['identifiers'])
             context['responses_target_order'] = [role_ids[g] for s in proposals if s.selection.role == 'target'
                 for g in assignment['selector_groups'][s.ref] if g in role_ids]
             context['responses_source'] = {'status': assignment['source_state'], 'observation_id': capture['observation_id'],

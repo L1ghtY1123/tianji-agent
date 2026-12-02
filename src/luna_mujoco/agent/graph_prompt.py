@@ -32,7 +32,17 @@ material, wrapping or texture into a task requirement. segmentation_prompt/alias
 Compile requested broad category into kind and USER-required color into color (unknown means any color).
 Put only additional user appearance requirements into appearance_constraints; use [] for a box/container,
 a supporting table or a pink object. Observed blue boxes do not add a blue requirement to 'the left box'.
-For sequential instructions preserve each earlier reference and its original phrase, even after its own transfer.
+Compile action time explicitly. Put each requested predecessor on a success edge before its dependent transfer.
+For ordered fixed IDs, root target_refs is the order of FIRST manipulation; reuse the original selector on every later manipulation.
+An ID may own at most ONE subgraph. If the same item is handled twice, use a shared transfer for its
+authorized intermediate destination, then its sole owned scope for the final pickup with source_ref=A when requested.
+Use the destination and placement conditions for each phase. A selector's initial “inside the left bin” identifies the item at the initial time.
+For “left of the item just moved”, use that earlier target as the reference ID in the later stage and its then-current pose.
+Keep support (on the table), direction (left_of the reference) and the requested frame as separate typed conditions.
+An initial count may explicitly require leaving every item untouched. When that positive count matches, bind all counted
+instances as distinct once selectors (scope=ids), set source_ref to their support and leave destination/processing empty.
+Use only ground_task then verify_task_completion. Its independent initial census must witness the whole source and exact count.
+Every successful branch needs verify_task_completion.
 Use current relative predicates for present positions. For an explicitly historical relation use op=history
 and preserve the user's time and named reference in its value. History takes only its value; do not nest
 left_of under history. Combine it with a present condition using and. Use initial measurements for the original layout.
@@ -176,6 +186,8 @@ initial_facts apply only once. Never invent a binding or physical capability.
 TASK CYCLE
 For all/count, select current inputs in a shared loop, never one scope per initially seen object.
 After each delivered object call return_observe_v1. Use its release-frame local map and collision-checked dual-arm return.
+For FIXED ordered IDs with another transfer ahead, route return_observe_v1 success to next_input_map_v1, then to the next transfer.
+That fresh triplet and global collision map are required before identify_target; the release-frame map cannot authorize a new selection.
 For a single or known final input go directly from return to verify_task_completion. For a collection loop, call
 check_remaining_inputs immediately after the return. Route empty directly to verify_task_completion, unknown to unknown.
 Route success to next_input_map_v1 and select_target. It reuses the current post-return survey and publishes a global map.

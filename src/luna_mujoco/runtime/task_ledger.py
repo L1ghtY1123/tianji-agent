@@ -29,6 +29,10 @@ class PolicyTaskProgress(TaskProgress):
             return
         if self.task_spec.scope == 'ids' and root not in self.task_spec.target_refs:
             raise ValueError('target_outside_requested_ids:' + root)
+        if self.task_spec.scope == 'ids' and self.selection_order == 'explicit':
+            remaining = (ref for ref in self.task_spec.target_refs if ref not in self.input_ids)
+            if root != next(remaining, None):
+                raise ValueError('requested_input_order_violated:' + root)
         if self.task_spec.quantity is not None and len(self.input_ids) >= self.task_spec.quantity:
             raise ValueError('requested_quantity_already_selected')
         self.input_ids.append(root)
@@ -190,6 +194,25 @@ class PolicyTaskProgress(TaskProgress):
         return (record.get('current_region') == task.destination_ref
                 and bool(record.get('confirmed_observation_id') or record.get('container_entry'))
                 and all(actual[name] >= count for name, count in required.items()))
+
+    def verified_staging(self, identifier):
+        """An intermediate landing can release the next phase while final delivery remains outstanding."""
+        record = self.records.get(identifier, {})
+        transfers = record.get('transfers') or []
+        if not transfers:
+            return False
+        last = transfers[-1]
+        landing = record.get('observed_landing') or {}
+        allowed = set(self.task_spec.allowed_intermediate_refs)
+        if identifier in self.object_tasks:
+            allowed.update(self.object_tasks[identifier].allowed_intermediate_refs)
+        return (record.get('current_region') in allowed and last.get('destination_ref') == record['current_region']
+                and last.get('transfer_index') is not None and record.get('transfer_index') == last['transfer_index']
+                and landing.get('status') == 'inside' and landing.get('target_id') == identifier
+                and landing.get('destination_id') == last['destination_id']
+                and bool(landing.get('observation_id')) and landing['observation_id'] == record.get('confirmed_observation_id')
+                and bool(last.get('release_feedback_id')) and last['release_feedback_id'] == record.get('release_feedback_id')
+                and last['release_feedback_id'] == landing.get('release_feedback_id'))
 
     def completed_input_ids(self, *, require_landing=True):
         result = set()

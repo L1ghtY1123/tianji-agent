@@ -32,6 +32,9 @@ def source_region_evidence(observation, identifier, expected, support_id):
     fraction = region_contains_xy(points[:, :2], polygon).mean()
     if fraction == 0:
         return False
+    if reference.get('named_position'):
+        # The named patch accepts material touching or occupying it, as on the preceding landing.
+        return True
     return True if fraction >= .5 else None
 
 
@@ -44,7 +47,7 @@ def bound_target_selectors(context, identifier):
             (refs.get(s.ref) == identifier or isinstance(refs.get(s.ref), list) and identifier in refs[s.ref])]
 
 
-def task_source_proofs(context, identifier, task, entities):
+def task_source_proofs(context, identifier, task, entities, *, initial_selection=True):
     """Evaluate the bound physical references without assigning any instance ID."""
     observation = context['observation']
     if any(observation.get(k) != context['latest_capture'].get(k) for k in ('observation_id', 'generation')):
@@ -86,7 +89,7 @@ def task_source_proofs(context, identifier, task, entities):
             return 'no' if 'no' in terms else ('unknown' if 'unknown' in terms else 'yes')
         return 'yes' if 'yes' in terms else ('unknown' if None in terms or 'unknown' in terms else 'no')
 
-    selectors = bound_target_selectors(context, identifier)
+    selectors = bound_target_selectors(context, identifier) if initial_selection else ()
     statuses = [evaluate(s.selection.predicate) for s in selectors]
     # Multiple target selectors can describe different alternatives for the same input.
     selected_status = 'yes' if not statuses or 'yes' in statuses or None in statuses else (
@@ -108,9 +111,12 @@ def check_task_source(controller, context, identifier, task, entities):
     from .diagnostics import DiagnosticError
 
     record = controller.task_progress.records.get(identifier)
-    if record and (record.get('transfers') or record.get('input_entity_id')):
-        return None  # The source constraint describes the original input, before its first transfer.
-    status, proofs = task_source_proofs(context, identifier, task, entities)
+    initial_selection = not record or not (record.get('transfers') or record.get('input_entity_id'))
+    # The original selector is time-bound. An explicitly scoped pickup may impose a new source.
+    if not initial_selection and (
+            task is None or task is not controller.active_object_task or not task.source_ref or identifier not in task.target_refs):
+        return None
+    status, proofs = task_source_proofs(context, identifier, task, entities, initial_selection=initial_selection)
     if not proofs:
         return None
     expected = task.source_ref if task else None
@@ -119,7 +125,7 @@ def check_task_source(controller, context, identifier, task, entities):
     evidence = {**deepcopy(primary), 'status': status, 'tested_relations': proofs}
     if primary['status'] != 'yes':
         evidence['source_id'] = None
-    if record is not None:
+    if initial_selection and record is not None:
         initial = record.setdefault('initial_source', {})
         if initial.get('task_source_evidence') != evidence:
             initial.update(measurement_observation_id=evidence['observation_id'], task_source_evidence=evidence)

@@ -118,6 +118,14 @@ class TaskSpec(StrictModel):
     def consistent_selection(self):
         if self.supported and bool(self.placement_conditions) != (self.placement_position == '空间关系'):
             raise ValueError('relative_placement_requires_explicit_conditions')
+        if self.supported and self.placement_conditions:
+            opposite = {'left_of': 'right_of', 'in_front_of': 'behind', 'above': 'below'}
+            conditions = {(c.reference_ref, c.frame, c.relation) for c in self.placement_conditions}
+            for reference, frame, relation in conditions:
+                if self.scope == 'ids' and self.target_refs == (reference,):
+                    raise ValueError('placement_reference_is_target')
+                if (reference, frame, opposite.get(relation)) in conditions:
+                    raise ValueError('contradictory_placement_conditions')
         if self.supported and self.unsupported_placement_constraints:
             raise ValueError('unsupported_fixed_placement_requirement')
         if self.scope == 'count' and self.quantity is None:
