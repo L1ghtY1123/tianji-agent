@@ -54,7 +54,7 @@ def main():
             return response
 
         events = get(prefix + '/events').json()['events']
-        entry = next(event for event in events if event['kind'] == 'visual_decisions_call'
+        entry = next(event for event in events if event['kind'] == 'vision_model_call'
                      and event.get('data', {}).get('endpoint', '').endswith('/responses'))
         record = get(prefix + '/files/' + entry['artifact']).json()
         original = get(prefix + '/files/' + record['artifact']).json()

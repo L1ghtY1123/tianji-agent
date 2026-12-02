@@ -3,7 +3,7 @@ import { SKILL_LABELS } from './replay-labels.js';
 const words = {pink:'粉色', black:'黑色', blue:'蓝色', white:'白色', gray:'灰色', object:'物体', bin:'盒子', table:'桌面',
   active:'已登记，可继续跟踪', lost:'已记录跟踪中断', removed:'已从场景移除', retired:'已退出跟踪', consumed:'加工已消耗', visible:'已在这次观测中确认此 ID', observed:'已观测',
   unseen:'这次观测未能确认此 ID', occluded:'已记录遮挡', unknown:'尚无判断', held:'夹爪已确认持有', placed:'已放置',
-  confirmed:'交付回执已确认', outside_destination:'放置位置与任务要求不符', position_unconfirmed:'物体当前位置待观测', awaiting_visual_confirmation:'已释放，交付待核验', execution_assumed:'根据到位释放及空爪反馈确认交付', left_of:'左侧', right_of:'右侧',
+  confirmed:'交付回执已确认', outside_destination:'放置位置与任务要求不符', position_unconfirmed:'物体当前位置待观测', release_unconfirmed:'本次开爪未确认', awaiting_visual_confirmation:'已释放，交付待核验', execution_assumed:'根据到位释放及空爪反馈确认交付', left_of:'左侧', right_of:'右侧',
   above:'上方', below:'下方', in_front_of:'前方（近镜头）', behind:'后方（远离镜头）',
   first_head_camera_relations:'首次头部相机方位', head_camera_relations:'头部相机方位',
   scene_visibility:'更新本次身份识别结果', post_release_position_unconfirmed:'释放后未确认当前位置',

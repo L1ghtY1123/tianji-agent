@@ -83,7 +83,7 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
     }
     const rejected = events.filter(event => ['skill_error', 'algorithm_error'].includes(event.kind)
       && event.data?.details?.rejected_proposal);
-    const responses = events.filter(event => event.kind === 'visual_decisions_call'
+    const responses = events.filter(event => event.kind === 'vision_model_call'
       && event.data?.endpoint?.endsWith('/responses'));
     const boxCalls = responses.filter(event => event.data.purpose === 'current_camera_boxes');
     const evidenceLabels = {current_camera_boxes: '三相机框选', scene_identity_and_roles: '实例关联与任务角色',

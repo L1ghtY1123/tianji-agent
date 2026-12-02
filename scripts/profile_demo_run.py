@@ -22,6 +22,9 @@ def main():
     args = parser.parse_args()
     state = json.loads(args.state.read_text(encoding='utf-8'))
     run, events = state['run'], state['events']
+    for event in events:
+        if event.get('kind') == 'visual_decisions_call':
+            event['kind'] = 'vision_model_call'
     duration = run.get('metrics', {}).get('run_duration_s')
     report = {'run_id': run['run_id'], 'status': run['status'], 'error': run.get('error'),
         'total_wall_s': duration, 'goal_wall_s': 180,
@@ -31,7 +34,7 @@ def main():
                   ('time_scale', 'trajectory_collision_clearance_m', 'plan_timeout_s')},
         'skills': grouped(events, 'skill_complete'), 'algorithms': grouped(events, 'algorithm_complete'),
         'execution': grouped(events, 'execution_stage_complete'),
-        'vision_api': grouped(events, 'visual_decisions_call', 'elapsed_s'),
+        'vision_api': grouped(events, 'vision_model_call', 'elapsed_s'),
         'perception': [event['data']['result']['perception_timings_s'] for event in events
                     if event['kind'] == 'algorithm_complete' and event['title'] == 'observe'
                     and 'perception_timings_s' in event['data'].get('result', {})]}

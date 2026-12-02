@@ -23,7 +23,7 @@ class ObjectRetirement(MemoryData):
     entity_id: ObjectId
     reason: Literal['consumed', 'removed']
     observation_id: str = Field(min_length=1)
-    source: Literal['openai_decisions', 'operator']
+    source: Literal['openai_responses', 'openai_decisions', 'operator']
     request_hash: str = Field(min_length=1)
 
 

@@ -8,7 +8,6 @@ from typing import Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from pydantic.json_schema import SkipJsonSchema
 
 from ..agent.decisions import DecisionsJudgments
 from ..agent.registration import ObjectRegistrar
@@ -109,8 +108,6 @@ class ObserveArguments(BaseModel):
 
 class SceneObserveArguments(ObserveArguments):
     analysis_scope: Literal['scene', 'return_motion', 'next_input'] = 'scene'
-    # Saved graphs can carry this retired argument. Scope follows task initialization.
-    full_collision_survey: SkipJsonSchema[bool] = Field(default=False, exclude=True)
 
 
 class ObservationMotionArguments(BaseModel):
@@ -437,7 +434,7 @@ class PolicyController(RobotOperations):
                 self._persist_memory(context, name, result)
             self.sync_memory(context)
             if name.startswith('verify_') or name == 'observe_scene':
-                calls = [event for event in self.events if event['kind'] == 'visual_decisions_call'
+                calls = [event for event in self.events if event['kind'] == 'vision_model_call'
                          and event.get('invocation_id') == self.state['current_step']['invocation_id']]
                 self.emit('objects_snapshot', '时间记忆数据库快照', {
                     'checkpoint': name, 'task_progress': self.state['task_progress'],
@@ -781,14 +778,9 @@ class PolicyController(RobotOperations):
         """Validate only the identities attached to current measured geometry."""
         visual = observation.get('visual_identity', {})
         coverage = visual.get('identity_coverage', {})
-        evidence = visual.get('evidence', {})
         measured = {item['id'] for item in observation['objects']
                     if item.get('kind') not in {'table', 'marker'}}
         if (not bound_identity_coverage_source(observation)
-                or coverage.get('observation_id') != observation['observation_id']
-                or (coverage.get('source') != 'rgbd_instance_association' and (
-                    not coverage.get('request_hash') or coverage['request_hash'] != evidence.get('request_hash')
-                    or coverage.get('selection_rule') != 'probability_argmax'))
                 or not measured.issubset(coverage.get('accepted_entity_ids', []))):
             raise DiagnosticError('source_objects_unknown', {
                 'component': 'current_identity_evidence',
@@ -958,16 +950,7 @@ class PolicyController(RobotOperations):
                     current_object, context['observation']):
                 raise ValueError('collision_geometry_not_committed_to_database:' + current_object['id'])
         memory = self.object_memory.snapshot()
-        observation = context['observation']
         anonymous = set(memory['lost_entity_ids'])
-        if self.spatial_memory.initialized:
-            # The mapping service preserves the parent's obstacle and fuses current
-            # anonymous depth for IDs without an attributable current surface.
-            # The object's database identity remains active for the next observation.
-            measured_ids = {obj['id'] for obj in observation['objects']}
-            anonymous.update(key for key, evidence in context.get('unconfirmed_deliveries', {}).items()
-                             if key not in measured_ids and evidence['observation_id'] == observation['observation_id']
-                             and evidence['generation'] == observation['generation'] and evidence['measured_release_views'])
         from ..container_occupancy import completed_box_entries
 
         retired_geometry = set(memory['retired_entity_ids']) | completed_box_entries(records).keys()
@@ -1642,12 +1625,11 @@ class PolicyController(RobotOperations):
             self.state['task_progress'] = execution_snapshot(
                 self.task_progress, self.object_memory, self.geometry_measurements, self.planning_regions)
             self.state['current_step'] = None
-            response_calls = [event['data'].get('purpose') for event in self.events
-                              if event['kind'] == 'visual_decisions_call' and event['data'].get('endpoint') == '/v1/responses']
+            endpoints = [event['data'].get('endpoint') for event in self.events if event['kind'] == 'vision_model_call']
             self.state['metrics'] = {'run_duration_s': time.monotonic() - self.run_started_at,
-                'responses_call_count': len(response_calls),
+                'responses_call_count': endpoints.count('/v1/responses'),
                 'compile_responses_call_count': self.compiler.budget.used,
-                'objects_responses_call_count': response_calls.count('update_object_memory'),
+                'decisions_call_count': endpoints.count('/v1/decisions'),
                 'runtime_stages': copy.deepcopy(self.runtime_timings)}
             self.emit('run_end', '任务结束', self.state)
             if self.experiment is not None:

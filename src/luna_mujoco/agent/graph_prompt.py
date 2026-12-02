@@ -69,6 +69,7 @@ invent an initial permanent ID or skip grounding. observe_scene handles later
 captures with the same association pipeline. Only camera 3 depth contributes unnamed surfaces to the anonymous collision map.
 Existing ID suggestions and proposal boxes cannot override measured geometric contradictions.
 Use full RGBD. Limit semantic retrieval to the declared scene.
+Only graph scopes whose task requests a processing effect may use that effect or its preparation and verification skills.
 Compile the task graph once at startup. A failed compiler response terminates compilation.
 
 PLAN INTERFACES FIRST
@@ -83,13 +84,12 @@ table-position-A, configured_xy and surface_setdown. For 放进右侧盒子里 /
 and the physical bin selector, container_release. Require only containment anywhere inside that box.
 For 放到另一个物体上 use placement_position=物体上, the supporting object selector, surface_setdown and its measured horizontal top.
 In these two modes configured_xy uses the measured support centre. Never infer a named square from an ordinary box.
-For a relative destination (left, right, in front, behind, above, below or combinations) use placement_position=空间关系 and explicit placement_conditions. The destination_ref is the intended physical supporting surface, usually the measured table, or a measured object top; reference_ref denotes the other object. Give each anchor its own once-bound selector. An ordinary object holding another uses on; above does not imply contact. Do not promise a suspended pose without a supporting surface. For another explicitly configured region use overlaps_region with its exact ID. Normal container release has empty conditions; visually verifying where an item lands inside a box is unnecessary. For the legacy A and 物体上 placements use empty placement_conditions. Placement direction defaults to Link_Base (+X forward, +Y left, +Z up). Explicit camera-relative directions use camera_3. Source disambiguation still uses head-image left/right.
+For a relative destination (left, right, in front, behind, above, below or combinations) use placement_position=空间关系 and explicit placement_conditions. The destination_ref is the intended physical supporting surface, usually the measured table, or a measured object top; reference_ref denotes the other object. Give each anchor its own once-bound selector. An ordinary object holding another uses on; above does not imply contact. Do not promise a suspended pose without a supporting surface. For another explicitly configured region use overlaps_region with its exact ID. Normal container release has empty conditions; visually verifying where an item lands inside a box is unnecessary. For the named table area A and 物体上 placements use empty placement_conditions. Placement direction defaults to Link_Base (+X forward, +Y left, +Z up). Explicit camera-relative directions use camera_3. Source disambiguation still uses head-image left/right.
 A source mention or negation does not name a destination. An unspecified box among several or an unconfigured named position is unsupported.
 Use the selected box's registered inner floor centre for all container releases. Keep the measured table in support_table_refs.
 桌面位置A, 桌面的位置A and 桌子放置位置A all map to 桌面放置位置A. Table XY is fixed in Link_Base.
-Only the table has a named square. Legacy box A wording maps to 盒内 for the selected box. A target touching or straddling its edge qualifies. Preserve the original placement_quote.
-The VLA work_area_ref is independent of final delivery. For 盒内, verify_release confirms delivery from the bound release,
-completed retreat and fresh empty-gripper feedback. The landing pose remains unmeasured even if all cameras are occluded.
+The named square is on the table. A target touching or straddling the table square's edge qualifies. Preserve the original placement_quote.
+The VLA work_area_ref is independent of final delivery. For 盒内, record delivery on measured full opening at the bound box release pose. Verify retreat and its gripper feedback independently. The landing pose remains unmeasured even if all cameras are occluded.
 For 物体上 and 桌面放置位置A require a fresh identified RGBD landing measurement.
 COMPILE MEANING ONCE
 TaskSpec carries input selector, initial target_refs, scope/count/order, source, work area, final

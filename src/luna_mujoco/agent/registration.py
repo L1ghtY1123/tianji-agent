@@ -57,11 +57,8 @@ class ObjectRegistrar:
                     raise ValueError('candidate_capture_mismatch')
             if not any(observation.candidates[i]['depth_evidence']['status'] == 'measured' for i in group.candidate_indices):
                 raise ValueError('registration_requires_measured_view')
-            correspondence = group.geometry_evidence.get('correspondence_status')
-            known_observation = (correspondence == 'history_only' and match.outcome == 'existing'
-                                 and match.entity_id is not None)
             if (match.outcome not in {'existing', 'new'} or group.geometry_evidence.get('status') != 'measured'
-                    or (correspondence != 'confirmed' and not known_observation)):
+                    or group.geometry_evidence.get('correspondence_status') != 'confirmed'):
                 raise ValueError('selected_group_without_measured_identity')
             if match.entity_id is not None:
                 if match.entity_id in owners:

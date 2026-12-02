@@ -50,11 +50,9 @@ class SettingsRequest(BaseModel):
     expected_revision: str
 
 
-def create_app(simulation=None, algorithms=None, decisions_factory=None, data_dir=None, *,
+def create_app(simulation=None, algorithms=None, *, data_dir=None,
                experiment_dir=None, environment_assumptions=None):
     server_instance_id = str(uuid4())
-    if decisions_factory is not None:
-        raise ValueError("legacy_decisions_factory_not_supported")
     load_dotenv(ROOT / ".env", override=False)
     base_url = os.getenv('LUNA_BASE_URL', 'ws://127.0.0.1:8000')
     if simulation is None:
@@ -86,7 +84,7 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
     catalog = getattr(getattr(getattr(algorithms, 'perception', None), 'cad_resolver', None), 'catalog', None)
     known_assets = {code: {'label': row['display_name']} for row in (catalog.records.values() if catalog else ())
                     for code in {row['asset_id'], row.get('source_asset_id')} if code}
-    runner = PolicyController(simulation, algorithms, decisions_factory, run_directory, known_assets=known_assets,
+    runner = PolicyController(simulation, algorithms, data_dir=run_directory, known_assets=known_assets,
                     planning_settings=settings, experiments=experiments,
                     environment_assumptions=environment_assumptions)
     operations = asyncio.Lock()
@@ -327,7 +325,7 @@ def create_app(simulation=None, algorithms=None, decisions_factory=None, data_di
                               "responses_model": runner.compiler.model,
                               "responses_reasoning_effort": runner.compiler.reasoning_effort,
                               "api_verified": any(
-                                  e["kind"] == "visual_decisions_call" and not e["data"].get("error")
+                                  e["kind"] == "vision_model_call" and not e["data"].get("error")
                                   for e in runner.events)}
             status["tianji_base"] = {"ready": simulation.snapshot().get("available", False), "url": simulation.url}
             health_cache.update(at=time.monotonic(), value=status)

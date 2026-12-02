@@ -33,22 +33,21 @@ def bound_identity_coverage_source(observation):
     """Validate the provenance union without relabeling geometry as a model answer."""
     visual = observation.get('visual_identity', {})
     coverage = visual.get('identity_coverage', {})
-    if (coverage.get('source') == 'current_segmentation'
-            and not coverage.get('accepted_entity_ids')
-            and visual.get('evidence', {}).get('identity_derivation') == 'no_current_identity_candidates'
-            and not visual.get('evidence', {}).get('questions')):
-        return True
-    if coverage.get('source') == 'rgbd_instance_association':
-        evidence = visual.get('evidence', {})
-        return (evidence.get('source') == coverage['source']
-                and evidence.get('registration_basis') == 'responses_scene_assignment'
-                and observation['observation_id'] == evidence.get('observation_id')
-                and observation.get('generation') == evidence.get('generation')
-                and coverage.get('selection_rule') == 'committed_instance_groups'
-                and bool(coverage.get('association_digest'))
-                and coverage['association_digest'] == evidence.get('association_digest')
-                and set(coverage.get('accepted_entity_ids', ())) <= set(evidence.get('committed_group_ids', {}).values()))
-    return False
+    evidence = visual.get('evidence', {})
+    accepted = set(coverage.get('accepted_entity_ids', ()))
+    committed = evidence.get('committed_group_ids', {})
+    if (coverage.get('source') != 'rgbd_instance_association' or evidence.get('source') != coverage['source']
+            or evidence.get('registration_basis') != 'responses_scene_assignment'
+            or coverage.get('observation_id') != observation['observation_id']
+            or evidence.get('observation_id') != observation['observation_id'] or evidence.get('generation') != observation.get('generation')
+            or coverage.get('selection_rule') != 'committed_instance_groups'
+            or not coverage.get('association_digest') or coverage['association_digest'] != evidence.get('association_digest')):
+        return False
+    if evidence.get('component') == 'local_map':
+        return (not accepted and not committed and not coverage.get('request_hash') and not evidence.get('request_hash')
+                and evidence.get('identity_derivation') == 'no_current_identity_candidates')
+    return bool(evidence.get('component') == 'responses' and evidence.get('request_hash')
+                and evidence['request_hash'] == coverage.get('request_hash') and accepted <= set(committed.values()))
 
 
 def current_memory_entities(reference, fallback=None):

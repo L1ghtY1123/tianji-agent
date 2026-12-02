@@ -53,7 +53,7 @@ def validate_work_area(work_area):
 
 def table_release_reference(capture, evidence, owner_id):
     """Small immutable binding; RGBD stays in the existing private capture."""
-    from ..surface_placement import placement_evidence_id
+    from ..demo_transfer_verification import release_execution_evidence_id
     _require(isinstance(capture, dict) and isinstance(evidence, dict)
              and set(capture.get('views', {})) == {'1', '2', '3'}
              and bool(owner_id) and bool(capture.get('observation_id'))
@@ -62,10 +62,9 @@ def table_release_reference(capture, evidence, owner_id):
              and bool(evidence.get('observation_id'))
              and capture['time'] >= evidence['verification_time']
              and capture['captured_perf_counter_ns'] > evidence['verification_perf_counter_ns']
-             and evidence.get('status') in {'released', 'at_destination'}
-             and placement_evidence_id(evidence)
+             and evidence.get('status') == 'released'
+             and release_execution_evidence_id(evidence)
              and evidence.get('identity_source') == 'execution_chain'
-             and evidence.get('placement_outcome') in {'unmeasured', 'execution_assumed', 'direct_success', 'inferred_success'}
              and all(evidence.get(key) for key in ('target_id', 'release_feedback_id', 'binding_id')),
              'table_release_reference_invalid')
     images = {}

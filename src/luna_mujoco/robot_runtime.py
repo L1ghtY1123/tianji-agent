@@ -428,6 +428,12 @@ class RobotRuntime:
                 feedback = self.robot_snapshot()
             except Exception as error:
                 error.executed_gripper_events = receipts
+                details = getattr(error, 'details', None)
+                if steps and isinstance(details, dict):
+                    if 'dispatched' in details:
+                        details['segment_dispatched'] = details['dispatched']
+                    details.update(dispatched=True, completed_steps=len(steps),
+                                   completed_gripper_events=len(receipts))
                 raise
             return {'generation': generation, 'duration_s': time.monotonic() - start,
                     'source': 'tianji_base', 'execution': steps[-1],

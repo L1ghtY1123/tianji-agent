@@ -23,14 +23,42 @@ def _execution_key(evidence):
 
 
 def release_execution_evidence_id(evidence):
+    """Validate a Base release measurement, including a measured failure to open."""
     if (evidence.get('source') != 'bound_release_execution' or not evidence.get('execution_evidence_id')
-            or evidence.get('post_release_metric_pose_measured') is not False
+            or evidence.get('identity_source') != 'execution_chain' or evidence.get('placement_outcome') != 'unmeasured'
+            or evidence.get('post_release_metric_pose_measured') is not False or evidence.get('arm') not in {'A', 'B'}
+            or type(evidence.get('generation')) is not int
             or not all(evidence.get(k) for k in ('observation_id', 'binding_id', 'target_id',
                                                   'destination_id', 'release_feedback_id'))):
+        return None
+    presence = evidence.get('holding_presence') or {}
+    feedback = presence.get('feedback') or {}
+    measured = feedback.get('measured') or {}
+    state = position_state(measured.get('position_counts'))
+    if (presence.get('source') != 'measured_gripper_opening' or measured.get('source') != 'tianji_base'
+            or state is None or state != measured.get('position_state')
+            or any(feedback.get(k) != evidence[k] for k in ('arm', 'generation', 'observation_id'))):
+        return None
+    expected = ('released', 'yes', 'no') if state == 'fully_open' else ('rejected', 'no', 'unknown')
+    if (evidence.get('status'), (evidence.get('judgments') or {}).get('target_released'), presence.get('status')) != expected:
         return None
     receipt = {k: v for k, v in evidence.items() if k != 'execution_evidence_id'}
     digest = _execution_key(receipt)
     return digest if evidence['execution_evidence_id'] == digest else None
+
+
+def measured_container_opening(opening, endpoint, geometry, target, destination):
+    """Bind the actual full-open sample, TCP and measured rim to one container action."""
+    sample = opening.get('opening') or {}
+    tcp = opening.get('actual_tcp_world')
+    return bool(target and destination and opening.get('target_id') == target
+        and opening.get('destination_id') == destination and opening.get('arm') in {'A', 'B'}
+        and opening.get('session_id') and opening.get('scene_token') and type(opening.get('generation')) is int
+        and sample.get('source') == 'tianji_base' and position_state(sample.get('position_counts')) == 'fully_open'
+        and endpoint.get('release_mode') == 'container_release' and endpoint.get('at_release_goal') is True
+        and geometry.get('entity_id') == destination and geometry.get('generation') == opening['generation']
+        and geometry.get('scene_token') == opening['scene_token']
+        and tcp is not None and np.shape(tcp) == (4, 4) and np.array_equal(tcp, endpoint.get('actual_tcp_world')))
 
 
 def valid_container_entry(evidence, target_id, destination_id, feedback_id):
@@ -45,14 +73,13 @@ def valid_container_entry(evidence, target_id, destination_id, feedback_id):
         and evidence.get('target_id') == target_id and evidence.get('destination_id') == destination_id
         and feedback_id and evidence.get('release_feedback_id') == feedback_id
         and all(evidence.get(key) is not None and evidence[key] == visual.get(key) for key in fields)
-        and opening.get('source') == 'tianji_base' and opening.get('session_id') and opening.get('scene_token')
-        and all(opening.get(k) == evidence[k] for k in ('target_id', 'destination_id', 'arm', 'generation'))
-        and position_state((opening.get('opening') or {}).get('position_counts')) == 'fully_open'
-        and endpoint.get('actual_tcp_world') is not None
-        and np.array_equal(opening.get('actual_tcp_world'), endpoint['actual_tcp_world'])
+        and opening.get('source') == 'tianji_base'
+        and all(opening.get(k) == evidence[k] for k in ('arm', 'generation'))
+        and measured_container_opening(opening, endpoint, evidence.get('container_geometry') or {}, target_id, destination_id)
         and evidence.get('placement_outcome') == visual.get('placement_outcome') == 'unmeasured'
         and visual.get('status') == 'released' and visual.get('holding_presence', {}).get('status') == 'no'
-        and evidence.get('post_release_metric_pose_measured') is False and release_execution_evidence_id(visual))
+        and evidence.get('post_release_metric_pose_measured') is False and release_execution_evidence_id(visual)
+        and evidence['receipt_id'] == _execution_key({k: v for k, v in evidence.items() if k not in ('observation_id', 'receipt_id')}))
 
 
 def container_entry_receipt(binding, release_reference, capture, visual):

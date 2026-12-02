@@ -463,13 +463,13 @@ class Algorithms:
 
         return current_mask_points(snapshot, target)
 
-    def generate_grasps(self, snapshot, target_id, *, arm=None, candidate_count=200,
+    def generate_grasps(self, snapshot, target_id, *, arm, candidate_count=200,
                         progress=None, cancelled=None):
         self._check_cancelled(cancelled)
         if type(candidate_count) is not int or not 1 <= candidate_count <= 1000:
             raise ValueError("candidate_count must be an integer from 1 to 1000")
-        if arm not in (None, 'A', 'B'):
-            raise ValueError('invalid_requested_arm')
+        if arm not in ('A', 'B'):
+            raise ValueError('grasp_generation_requires_executing_arm')
         if snapshot.get("source") != "rgbd":
             raise AlgorithmError("GraspGen requires an observed RGBD cloud")
         target = self._target(snapshot, target_id)
@@ -500,7 +500,7 @@ class Algorithms:
                 raise AlgorithmError("GraspGen model changed between candidate batches")
             model = result["model"]
             try:
-                graspgen_tcp_binding(model, arm or 'A')
+                graspgen_tcp_binding(model, arm)
             except ValueError as error:
                 raise AlgorithmError(str(error), code='graspgen_frame_mismatch') from error
             candidates.extend({"source_batch": batch, "source_index": c["index"], "score": c["score"],
@@ -513,11 +513,10 @@ class Algorithms:
         candidates.sort(key=lambda candidate: (-candidate["score"], candidate["source_batch"],
                                                candidate["source_index"]))
         candidates = [{"index": index, **candidate} for index, candidate in enumerate(candidates)]
-        if arm is not None:
-            world = cloud_frame @ np.asarray([candidate['T_object_grasp'] for candidate in candidates])
-            for candidate, model_tcp, tcp in zip(candidates, world, grasp_targets(world, arm), strict=True):
-                candidate['T_world_model_tcp'] = model_tcp.tolist()
-                candidate['T_world_tcp'] = tcp.tolist()
+        world = cloud_frame @ np.asarray([candidate['T_object_grasp'] for candidate in candidates])
+        for candidate, model_tcp, tcp in zip(candidates, world, grasp_targets(world, arm), strict=True):
+            candidate['T_world_model_tcp'] = model_tcp.tolist()
+            candidate['T_world_tcp'] = tcp.tolist()
         all_generated = deepcopy(candidates)
         candidates = candidates[:candidate_count]
         return {"candidates": candidates, "all_generated_candidates": all_generated,
@@ -525,9 +524,8 @@ class Algorithms:
                 "surface_camera_ids": target['measurement_camera_selection']['contributing_camera_ids'],
                 "model": model, "frame": f"cloud:{target_id}",
                 'arm': arm, 'tool_profile_revision': TOOL_PROFILE['revision'],
-                'tcp_frame': TCP_FRAMES.get(arm),
-                'tcp_conversion': {key: graspgen_tcp_binding(model, key)
-                                   for key in ((arm,) if arm else ('A', 'B'))},
+                'tcp_frame': TCP_FRAMES[arm],
+                'tcp_conversion': {arm: graspgen_tcp_binding(model, arm)},
                 "T_world_cloud": cloud_frame.tolist(),
                 "graspgen_input": request,
                 "requested_candidate_count": candidate_count, "candidate_count": len(candidates), "batches": batches,
@@ -624,21 +622,20 @@ class Algorithms:
                       progress=None, cancelled=None, destination_id=None, requested_arm=None, placement_request):
         if requested_arm not in (None, 'A', 'B'):
             raise ValueError('invalid_requested_arm')
-        bound_arm = grasps.get('arm')
-        if bound_arm is not None:
-            if requested_arm not in (None, bound_arm):
-                raise AlgorithmError('grasp_candidate_arm_mismatch')
-            if grasps.get('tool_profile_revision') != TOOL_PROFILE['revision']:
-                raise AlgorithmError('grasp_candidate_tool_profile_changed')
-            if grasps.get('tcp_frame') != TCP_FRAMES.get(bound_arm):
-                raise AlgorithmError('grasp_candidate_tcp_frame_mismatch')
-            requested_arm = bound_arm
+        arm = grasps.get('arm')
+        if arm not in ('A', 'B'):
+            raise AlgorithmError('grasp_candidates_require_executing_arm')
+        if requested_arm not in (None, arm):
+            raise AlgorithmError('grasp_candidate_arm_mismatch')
+        if grasps.get('tool_profile_revision') != TOOL_PROFILE['revision']:
+            raise AlgorithmError('grasp_candidate_tool_profile_changed')
+        if grasps.get('tcp_frame') != TCP_FRAMES[arm]:
+            raise AlgorithmError('grasp_candidate_tcp_frame_mismatch')
         self._check_cancelled(cancelled)
         self._binding(snapshot, target_id, scene)
         settings = PlanningSettings.model_validate(planning_settings or {}).model_dump()
         sampling = ({"sampling_round": grasps["sampling_round"]} if "sampling_round" in grasps else {})
         replay_inputs = self._graspgen_replay_inputs(grasps.get("candidate_replay", {}))
-        target = self._target(snapshot, target_id)
         candidates = grasps["candidates"]
         if not candidates:
             raise AlgorithmError("cannot evaluate an empty grasp candidate set")
@@ -646,43 +643,27 @@ class Algorithms:
         if (any(type(index) is not int for index in indices) or len(set(indices)) != len(indices)
                 or any(not np.isfinite(candidate["score"]) for candidate in candidates)):
             raise AlgorithmError("GraspGen returned invalid candidate indices or scores")
-        cloud_frame = rigid_matrix(grasps.get("T_world_cloud", self._cloud_frame(target)))
-        world = None if bound_arm is not None else cloud_frame @ np.asarray([c["T_object_grasp"] for c in candidates])
-        result = {}
-        for arm in ((requested_arm,) if requested_arm else ('A', 'B')):
-            peer = "B" if arm == "A" else "A"
-            poses = (np.asarray([rigid_matrix(candidate['T_world_tcp']) for candidate in candidates])
-                     if bound_arm is not None else grasp_targets(world, arm))
-            request = {"arm": arm, "start_joints_deg": np.rad2deg(snapshot["arms"][arm]["joints_rad"]).tolist(),
-                       "other_joints_deg": np.rad2deg(snapshot["arms"][peer]["joints_rad"]).tolist(),
-                       "gripper_joint_positions_rad": {a: snapshot['arms'][a]['gripper_position_rad'] for a in ('A', 'B')},
-                       "scene_token": scene["scene_token"], "planning_settings": settings,
-                       "trajectory_collision_clearance_m": settings["trajectory_collision_clearance_m"]}
-            valid = [{**sampling, **{key: candidate[key] for key in
-                      ('source_batch', 'source_index', 'source', 'grasp_id', 'pair_id', 'rag_contact', 'insertion_m') if key in candidate},
-                      'candidate_index': candidate['index'], 'score': candidate['score'],
-                      'T_world_tcp': poses[index].tolist(), 'nominal_T_world_tcp': poses[index].tolist()}
-                     for index, candidate in enumerate(candidates)]
-            batches, destination_screening = [], None
-            result[arm] = {**sampling, **({"graspgen_replay_inputs": replay_inputs} if replay_inputs else {}),
-                           "valid_candidates": valid, "tested_count": len(candidates),
-                           "arm": arm, "target_id": target_id,
-                           "start_joints_deg": request["start_joints_deg"],
-                           "other_joints_deg": request["other_joints_deg"],
-                           "planning_settings": deepcopy(settings), "batches": batches,
-                           "orientation_deg": TOOL_PROFILE[arm]["orientation_deg"],
-                           "scene_token": scene["scene_token"], "generation": snapshot["generation"],
-                           "tool_profile_revision": TOOL_PROFILE["revision"], "tcp_frame": TCP_FRAMES[arm]}
-            if destination_id is not None:
-                observed_object(snapshot, destination_id)
-                # Fixed tool geometry can reject a bounded set of destination
-                # endpoints before closure; carried motion still needs actual feedback.
-                scope = 'nominal_goalset_pending_official_ik_selection'
-                result[arm].update(destination_id=destination_id, feasibility_scope=scope,
-                                   place_planning_stage="after_grasp_attachment")
-                if destination_screening is not None:
-                    result[arm]['destination_screening'] = destination_screening
-        return result
+        peer = 'B' if arm == 'A' else 'A'
+        poses = [rigid_matrix(candidate['T_world_tcp']) for candidate in candidates]
+        valid = [{**sampling, **{key: candidate[key] for key in
+                  ('source_batch', 'source_index', 'source', 'grasp_id', 'pair_id', 'rag_contact', 'insertion_m') if key in candidate},
+                  'candidate_index': candidate['index'], 'score': candidate['score'],
+                  'T_world_tcp': poses[index].tolist(), 'nominal_T_world_tcp': poses[index].tolist()}
+                 for index, candidate in enumerate(candidates)]
+        result = {**sampling, **({"graspgen_replay_inputs": replay_inputs} if replay_inputs else {}),
+                  "valid_candidates": valid, "tested_count": len(candidates),
+                  "arm": arm, "target_id": target_id,
+                  "start_joints_deg": np.rad2deg(snapshot["arms"][arm]["joints_rad"]).tolist(),
+                  "other_joints_deg": np.rad2deg(snapshot["arms"][peer]["joints_rad"]).tolist(),
+                  "planning_settings": deepcopy(settings), "batches": [],
+                  "orientation_deg": TOOL_PROFILE[arm]["orientation_deg"],
+                  "scene_token": scene["scene_token"], "generation": snapshot["generation"],
+                  "tool_profile_revision": TOOL_PROFILE["revision"], "tcp_frame": TCP_FRAMES[arm]}
+        if destination_id is not None:
+            observed_object(snapshot, destination_id)
+            result.update(destination_id=destination_id, feasibility_scope="nominal_goalset_pending_official_ik_selection",
+                          place_planning_stage="after_grasp_attachment")
+        return {arm: result}
 
     @staticmethod
     def _plan_phases(item, arm):

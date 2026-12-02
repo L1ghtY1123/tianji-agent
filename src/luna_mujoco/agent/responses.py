@@ -317,7 +317,7 @@ class ResponsesCompiler(VisualAPI):
             return getattr(error, 'issues', [str(error)])
 
         def validate_control_flow(result):
-            from .schema import validate_batch_policy
+            from .schema import validate_batch_policy, validate_processing_scopes
 
             validate_batch_policy(result.graph, result.task)
             validation_catalog = deepcopy(catalog)
@@ -334,6 +334,7 @@ class ResponsesCompiler(VisualAPI):
                            initial_facts=context.get('initial_facts', {}),
                            require_completion=result.task.supported,
                            required_final_facts=final_facts, single_transfer=direct_single_transfer(result.task.model_dump()))
+            validate_processing_scopes(result.graph, result.task, catalog)
 
         def parse(body, evidence):
             nonlocal rejected_text

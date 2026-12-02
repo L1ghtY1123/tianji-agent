@@ -67,14 +67,6 @@ class ObjectMemory:
         self.observation_id = update.observation_id
         self.revision += 1
 
-    def retire(self, receipt: ObjectRetirement):
-        record = self._entities[receipt.entity_id]
-        if record.status == 'consumed' and receipt.reason != 'consumed':
-            raise ValueError('consumed_instance_cannot_be_reactivated')
-        self.update(ObjectRecord.model_validate(record.model_dump() | {
-            'status': receipt.reason, 'retirement': receipt.model_dump(),
-            'visibility': 'unseen', 'current_region': None, 'observed_support': None}))
-
     def record_operation(self, operation: ObjectOperation):
         record = self._entities[operation.entity_id]
         changes = operation.model_dump(exclude_unset=True, exclude={
@@ -103,6 +95,8 @@ class ObjectMemory:
                 return
             raise ValueError('product_identity_already_bound')
         evidence = product.creation_evidence or {}
+        if evidence.get('verification_source') != 'openai_responses':
+            raise ValueError('product_requires_responses_verification')
         if not product.process_id or not product.processing_skill or not all(
                 evidence.get(key) for key in ('observation_id', 'request_hash', 'action_id')):
             raise ValueError('product_requires_confirmed_creation_evidence')
@@ -112,7 +106,7 @@ class ObjectMemory:
             'status': 'consumed', 'output_entity_id': product.id,
             'visibility': 'unseen', 'current_region': None, 'observed_support': None,
             'retirement': ObjectRetirement(entity_id=source.id, reason='consumed',
-                source='openai_decisions', observation_id=evidence['observation_id'],
+                source=evidence['verification_source'], observation_id=evidence['observation_id'],
                 request_hash=evidence['request_hash']).model_dump(),
             'roles': ['process_input']})
         self._entities.update({source.id: retired, product.id: product.model_copy(deep=True)})

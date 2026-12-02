@@ -1,4 +1,4 @@
-"""Bounded presentation of verified history; Decisions still judges completion."""
+"""Task completion checks over verified transfers, source observations and final robot posture."""
 from copy import deepcopy
 
 
@@ -25,9 +25,6 @@ def completion_failures(judgments):
             if answer.get('status') != completion_expected_status(name)}
 
 
-
-
-
 def completion_obligations(snapshot, memory):
     fields = ('id', 'kind', 'color', 'description', 'status', 'destination_id', 'destination_kind',
               'visual_membership', 'input_entity_id', 'output_entity_id', 'root_input_id', 'processing_history',
@@ -44,12 +41,10 @@ def completion_obligations(snapshot, memory):
     result['objects'] = []
     for record in snapshot.get('objects', []):
         summary = {key: deepcopy(record[key]) for key in fields if key in record}
-        for name in ('destination_visual_evidence', 'destination_tracking_evidence'):
-            if name in record:
-                evidence = record[name]
-                summary[name] = {key: deepcopy(evidence[key]) for key in (
-                    'status', 'source', 'identity_source', 'request_hash', 'observation_id', 'generation',
-                    'destination_id', 'target_id', 'region_id', 'binding_id', 'release_feedback_id', 'execution_evidence_id',
-                    'reason', 'confidence', 'answers', 'placement_outcome') if key in evidence}
+        evidence = record.get('destination_visual_evidence')
+        if evidence:
+            summary['destination_visual_evidence'] = {key: deepcopy(evidence[key]) for key in (
+                'status', 'source', 'identity_source', 'observation_id', 'generation', 'destination_id',
+                'target_id', 'region_id', 'binding_id', 'release_feedback_id', 'execution_evidence_id') if key in evidence}
         result['objects'].append(summary)
     return result

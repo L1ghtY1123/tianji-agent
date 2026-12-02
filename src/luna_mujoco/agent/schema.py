@@ -122,6 +122,31 @@ def object_task_specs(graph):
             for scope in data['subgraphs'] if scope['task'] is not None}
 
 
+def validate_processing_scopes(graph, task, catalog):
+    """A shared subgraph inherits the caller's task. An input-owned subgraph has its own task."""
+    data = graph.model_dump()
+    scopes = {scope['id']: scope for scope in data['subgraphs']}
+    pending = [(data, tuple(task.processing))]
+    checked = set()
+    while pending:
+        scope, allowed = pending.pop()
+        if scope.get('task') is not None:
+            allowed = tuple(scope['task']['processing'])
+        key = (scope['id'], allowed)
+        if key in checked:
+            continue
+        checked.add(key)
+        for node in scope['nodes']:
+            if node['type'] == 'subgraph':
+                pending.append((scopes[node['subgraph_id']], allowed))
+            elif node['type'] == 'skill':
+                name = node['skill']
+                contract = catalog[name]
+                effect = name if contract.get('processing_effect') else contract.get('processing_for')
+                if effect and effect not in allowed:
+                    raise ValueError('undeclared_processing_skill:' + scope['id'] + ':' + name)
+
+
 def validate_batch_policy(graph, task):
     """Collection inputs are selected from current sensing through a shared policy."""
     if not task.supported or task.scope == 'ids':

@@ -1,7 +1,7 @@
 """Immutable task requirements and executable graph types; no model or robot calls."""
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 SKILL_ENTITY_FIELDS = ('target_id', 'destination_id', 'entity_ids')
 TASK_REFERENCE_FIELDS = ('target_refs', 'source_ref', 'destination_ref', 'work_area_ref', 'allowed_intermediate_refs')
@@ -66,11 +66,6 @@ class TaskSpec(StrictModel):
         'Use on only for requested contact/support; above and below are distinct from contact.')
     placement_position: Literal['桌面放置位置A', '盒内', '物体上', '空间关系'] | None = Field(default=None,
         description='Final placement requirement: the requested named square, containment 盒内, or physical support 物体上. Null when no final placement applies.')
-    @field_validator('placement_position', mode='before')
-    @classmethod
-    def migrate_box_position(cls, value):
-        return '盒内' if value == '盒子放置位置A' else value
-
     placement_quote: str = Field(default='', description='Exact affirmative final placement action clause from the user task, including the placement verb and destination. Empty if no final placement.')
     work_area_ref: str | None = Field(default=None, description=(
         'Intermediate processing or staging area only. Null for direct pick-and-place with no '

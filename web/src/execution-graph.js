@@ -149,7 +149,7 @@ export function buildObjectTimeline(graph) {
     const source = node.events.find(event => SKILL_EVENTS.has(event.kind)) ?? node.events[0];
     const skill = source.data?.skill ?? source.title;
     let phase = Object.entries(OBJECT_PHASES).find(([, names]) => names.slice(1).includes(skill))?.[0];
-    if (!phase && node.events.some(event => event.kind === 'visual_decisions_call' || event.kind?.startsWith('observation_'))) phase = 'observe';
+    if (!phase && node.events.some(event => event.kind === 'vision_model_call' || event.kind?.startsWith('observation_'))) phase = 'observe';
     phase ??= SKILL_EVENTS.has(source.kind) ? `skill:${skill}` : 'system';
     const group = groups.get(key);
     let stage = group.stages.at(-1);

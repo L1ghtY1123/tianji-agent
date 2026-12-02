@@ -119,7 +119,7 @@ class PlanningSettings(BaseModel):
     motion_position_tolerance_rad: float = setting(.005, "运动到位误差", "轨迹结束后关节位置误差上限；不改变沿途跟踪保护。", "execution", unit="°", scale=180 / math.pi, step=.1, gt=0, le=.02)
     motion_settle_timeout_s: float = setting(3., "运动到位超时", "轨迹结束后的最大等待时间；超时失败。", "execution", unit="s", step=.1, gt=0, le=15)
     grasp_goalset_size: int = setting(32, "抓取候选批大小", "每次 goalset 请求的候选上限，通过完整数值检查的首条轨迹结束搜索。", "grasp", ge=1, le=128, strict=True)
-    rag_grasp_insertion_m: float = setting(.010, "Tianji 指端抓取深度", "TSDF 抓姿转换为执行臂的 RAG 前端 TCP 后，沿其局部 +Z 伸入，再进行指面、IK 和碰撞检查。", "grasp", unit="mm", scale=1000, step=1, ge=0, le=.020)
+    rag_grasp_insertion_m: float = setting(.010, "Tianji 指端抓取深度", "实测目标点云生成的抓姿转换为执行臂的 RAG 前端 TCP 后，沿其局部 +Z 伸入，再进行指面、IK 和碰撞检查。", "grasp", unit="mm", scale=1000, step=1, ge=0, le=.020)
     cad_grasp_insertion_m: float = setting(0., "CAD 抓取伸入深度", "CAD 离线库已设定抓取深度，默认额外伸入 0mm。工作台显式调整后，沿执行臂末端局部 +Z 在 IK 前应用一次。仅工作台配置可修改，Responses 无覆盖权限。", "grasp", unit="mm", scale=1000, step=1, ge=-.02, le=.03)
 
     ik_num_seeds: int = setting(32, "IK 优化 seeds", "官方 plan_grasp 内部 goalset IK 的优化起点数。",

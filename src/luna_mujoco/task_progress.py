@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import numpy as np
 
-from .observation_geometry import SOURCE_BIN_MIN_XY_FRACTION, measured_position
+from .observation_geometry import measured_position
 
 
 def confirmed_task_source(record):
@@ -19,41 +19,6 @@ def confirmed_task_source(record):
             and evidence['observation_id'] == initial.get('measurement_observation_id')):
         return evidence
     return None
-
-
-def original_source_bin(record):
-    """A tiny floor-hull overlap is not a source-box identity."""
-    initial = record.get('initial_source', {})
-    if 'task_source_evidence' in initial:
-        confirmed = confirmed_task_source(record)
-        return confirmed['source_id'] if confirmed and confirmed['source_kind'] == 'bin' else None
-    if initial.get('identity_source') == 'openai_responses' and initial.get('initial_parent_kind') == 'bin':
-        return initial.get('initial_parent_id')
-    candidates = {item['object_id'] for item in record.get('initial_source', {}).get('measured_relationships', [])
-                  if item.get('relation') == 'above_observed_bin_floor'
-                  and item.get('visible_xy_fraction', 0.) >= SOURCE_BIN_MIN_XY_FRACTION}
-    return next(iter(candidates)) if len(candidates) == 1 else None
-
-
-def source_region_geometry(record, objects):
-    """Expose measured separation for membership judgment, not hidden box extents."""
-    position = measured_position(record)
-    if position is None:
-        return []
-    result = []
-    for obj in objects:
-        reference = obj.get('placement_reference', {})
-        polygon = np.asarray(reference.get('observed_floor_hull_world_xy_m',
-                                           reference.get('region_polygon_world_xy_m')), dtype=float)
-        if (obj.get('kind') != 'bin' or polygon.ndim != 2 or polygon.shape[1] != 2
-                or len(polygon) < 3 or not np.isfinite(polygon).all()):
-            continue
-        gap = np.maximum(np.maximum(polygon.min(axis=0) - position[:2],
-                                    position[:2] - polygon.max(axis=0)), 0.)
-        result.append({'bin_id': obj['id'],
-            'centroid_to_observed_floor_xy_bounds_gap_m': round(float(np.linalg.norm(gap)), 6),
-            'source': 'measured_centroid_and_visible_floor_polygon', 'complete_box_bounds': False})
-    return result
 
 
 class TaskProgress:
@@ -251,13 +216,13 @@ class TaskProgress:
                     and evidence.get('destination_id') == release['destination_id']
                     and bool(evidence.get('observation_id'))
                     and release_execution_evidence_id(evidence)
-                    and evidence.get('status') in {'released', 'at_destination'})
+                    and evidence.get('status') == 'released')
         record['destination_visual_evidence'] = deepcopy(evidence)
         confirmed = (region_matches and bool(record.get('release_feedback_id'))
                      and release.get('transfer_index') == self.transfer_index(identifier)
                      and release.get('destination_id') == record.get('destination_id')
                      and release_execution_evidence_id(evidence)
-                     and evidence.get('status') in {'released', 'at_destination'}
+                     and evidence.get('status') == 'released'
                      and evidence.get('destination_id') == record.get('destination_id')
                      and bool(evidence.get('observation_id')))
         if confirmed:
@@ -265,19 +230,8 @@ class TaskProgress:
             release['confirmed_observation_id'] = evidence['observation_id']
             record['transport_status'] = 'released'
         else:
-            record['transport_status'] = 'awaiting_visual_confirmation'
+            record['transport_status'] = 'release_unconfirmed'
         return confirmed
-
-    def record_visual_progress(self, identifier, evidence):
-        """Keep verified release evidence and later observations separately."""
-        record = self.records[identifier]
-        release = record.get('visual_release', {})
-        confirmed = (release.get('confirmed_observation_id')
-                     and release.get('destination_id') == record.get('destination_id')
-                     and release.get('transfer_index') == self.transfer_index(identifier))
-        field = ('destination_tracking_evidence' if confirmed
-                 else 'destination_visual_evidence')
-        record[field] = deepcopy(evidence)
 
     def snapshot(self):
         members = {key: item for key, item in self.records.items()

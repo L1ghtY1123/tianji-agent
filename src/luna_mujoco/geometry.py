@@ -1,9 +1,7 @@
 """Known simulation geometry, object-local surface cache and explicit tool frames."""
 
 import hashlib
-import json
 from copy import deepcopy
-from functools import lru_cache
 
 import numpy as np
 
@@ -68,13 +66,6 @@ def rigid_matrix(value):
     return matrix
 
 
-def scene_object_rotation(item):
-    """Authored scene pitch about local Y, followed by yaw about world Z."""
-    yaw, pitch = np.radians([item['yaw_deg'], item.get('pitch_deg', 0.)])
-    cy, sy, cp, sp = np.cos(yaw), np.sin(yaw), np.cos(pitch), np.sin(pitch)
-    return np.array([[cy * cp, -sy, cy * sp], [sy * cp, cy, sy * sp], [-sp, 0., cp]])
-
-
 def primitive_sdf(points, kind, size):
     """Exact signed distance, metres; negative inside known primitive geometry."""
     points = np.asarray(points, dtype=float)
@@ -95,58 +86,6 @@ def primitive_sdf(points, kind, size):
                           np.abs(points[..., 2]) - half[2]], axis=-1)
         return np.linalg.norm(np.maximum(delta, 0), axis=-1) + np.minimum(np.max(delta, axis=-1), 0)
     raise ValueError(f"unsupported geometry kind: {kind}")
-
-
-@lru_cache(maxsize=128)
-def _surface_cloud(kind, size, count=4096):
-    """Sample once at scene-geometry boundary, never in GraspGen inference."""
-    half = np.asarray(size) / 2
-    rng = np.random.default_rng(42)
-    if kind in {"cube", "box"}:
-        points = rng.uniform(-half, half, (count, 3))
-        areas = np.array([half[1]*half[2], half[0]*half[2], half[0]*half[1]])
-        axes = rng.choice(3, count, p=areas / areas.sum())
-        points[np.arange(count), axes] = half[axes] * rng.choice([-1, 1], count)
-    elif kind == "sphere":
-        points = rng.normal(size=(count, 3))
-        points *= half[0] / np.linalg.norm(points, axis=1, keepdims=True)
-    elif kind == "cylinder":
-        angle = rng.uniform(0, 2*np.pi, count)
-        radius = np.full(count, half[0])
-        z = rng.uniform(-half[2], half[2], count)
-        cap = rng.random(count) < half[0] / (half[0] + 2*half[2])
-        radius[cap] *= np.sqrt(rng.random(np.count_nonzero(cap)))
-        z[cap] = half[2] * rng.choice([-1, 1], np.count_nonzero(cap))
-        points = np.column_stack([radius*np.cos(angle), radius*np.sin(angle), z])
-    else:
-        raise ValueError(f"unsupported geometry kind: {kind}")
-    primitive_sdf(points[:1], kind, size)
-    cloud = points.astype(np.float32)
-    cloud.setflags(write=False)
-    return cloud
-
-
-class GeometryCache:
-    def object_cloud(self, obj):
-        return _surface_cloud(obj["kind"], tuple(obj["size"]))
-
-    def reference(self, obj):
-        cloud = self.object_cloud(obj)
-        return {"id": hashlib.sha256(cloud.tobytes()).hexdigest(), "frame": f"object:{obj['id']}",
-                "point_count": len(cloud), "source": "simulation_surface_geometry"}
-
-    def clouds_in_object_frame(self, snapshot, target):
-        object_points = self.object_cloud(target)
-        target_inverse = np.linalg.inv(rigid_matrix(target["T_world_object"]))
-        groups = []
-        for obj in snapshot["objects"]:
-            local = self.object_cloud(obj)
-            transform = target_inverse @ rigid_matrix(obj["T_world_object"])
-            groups.append(local @ transform[:3, :3].T + transform[:3, 3])
-        table = snapshot["table"]
-        table_points = _surface_cloud("box", tuple(table["size"])) + np.asarray(table["position"])
-        groups.append(table_points @ target_inverse[:3, :3].T + target_inverse[:3, 3])
-        return np.concatenate(groups).astype(np.float32), object_points
 
 
 def grasp_targets(world_grasps, arm):
@@ -181,17 +120,3 @@ def graspgen_tcp_binding(model, arm):
         'semantics': 'Service applies model base +Z 195mm once. Coincide model contact TCP with '
             'the selected arm front TCP; its URDF mount is 185mm behind it. '
             'Different jaw geometry still requires actual-robot contact and collision checks.'}
-
-
-def geometry_payload(snapshot, target_id):
-    objects = snapshot["objects"]
-    if target_id not in {obj["id"] for obj in objects}:
-        raise ValueError("target does not exist in the scene")
-    if len({obj["id"] for obj in objects}) != len(objects):
-        raise ValueError("object identifiers must be unique")
-    payload = {"generation": snapshot["generation"], "target_id": target_id,
-               "objects": [{key: obj[key] for key in ("id", "kind", "size", "position", "quaternion")}
-                           for obj in objects], "table": snapshot["table"], "voxel_size_m": .02}
-    encoded = json.dumps(payload, sort_keys=True, allow_nan=False).encode()
-    payload["scene_token"] = "geometry:" + hashlib.sha256(encoded).hexdigest()
-    return payload

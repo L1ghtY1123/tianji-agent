@@ -3,6 +3,7 @@ from collections import Counter
 from copy import deepcopy
 
 from ..core.placement import ReleaseLedgerSnapshot
+from ..demo_transfer_verification import release_execution_evidence_id, valid_container_entry
 from ..task_progress import TaskProgress, confirmed_task_source
 
 
@@ -133,7 +134,6 @@ class PolicyTaskProgress(TaskProgress):
 
     def confirm_container_transfer(self, identifier, evidence):
         """Record the target container from the bound release receipt."""
-        from ..demo_transfer_verification import valid_container_entry
 
         record = self.records[identifier]
         if not valid_container_entry(evidence, identifier, record.get('destination_id'),
@@ -165,20 +165,33 @@ class PolicyTaskProgress(TaskProgress):
             if (not measured or measured.get('requested_source_id') != expected_source
                     or pickup.get('requested_source_id') != expected_source
                     or pickup.get('transfer_index') != 0 or any(pickup.get(key) != measured.get(key)
-                    for key in ('target_id', 'source_id', 'observation_id', 'generation', 'measurement_digest'))):
+                    for key in ('target_id', 'source_id', 'relation', 'observation_id', 'generation', 'measurement_digest'))):
                 return False
         landing = record.get('observed_landing') or {}
         if landing.get('status') == 'outside' and landing.get('release_feedback_id') == record.get('release_feedback_id'):
             return False
         actual = Counter(record.get('processing_history', []))
         from ..named_positions import IN_BOX
-        from ..demo_transfer_verification import valid_container_entry
         entry = record.get('container_entry') or {}
         bound_box = valid_container_entry(entry, identifier, record.get('destination_id'), record.get('release_feedback_id'))
-        if task.placement_position == IN_BOX or (not task.placement_position and bound_box):
-            if not bound_box:
+        box_goal = task.placement_position == IN_BOX or (bound_box and not task.placement_position and not task.placement_conditions)
+        if box_goal and not bound_box:
+            return False
+        if task.destination_ref:
+            release = entry if box_goal else (record.get('destination_visual_evidence') or {})
+            if not box_goal and (release.get('status') != 'released' or not release_execution_evidence_id(release)):
                 return False
-        elif require_landing and task.placement_conditions:
+            transfers = record.get('transfers') or []
+            if (not transfers or release.get('target_id') != identifier
+                    or release.get('destination_id') != record.get('destination_id')
+                    or release.get('release_feedback_id') != record.get('release_feedback_id')):
+                return False
+            fields = ('arm', 'observation_id', 'release_feedback_id', 'destination_id')
+            if box_goal:
+                fields += ('receipt_id',)
+            if any(release.get(key) != transfers[-1].get(key) for key in fields):
+                return False
+        if require_landing and not box_goal and task.placement_conditions:
             proofs = landing.get('condition_results', [])
             if (landing.get('source') != 'post_release_spatial_predicates' or landing.get('status') != 'inside'
                     or landing.get('target_id') != identifier or landing.get('destination_id') != record.get('destination_id')
@@ -190,7 +203,7 @@ class PolicyTaskProgress(TaskProgress):
                         or any(proof.get(k) != v for k, v in condition.model_dump().items())
                         or any(proof.get(k) != landing.get(k) for k in ('target_id', 'generation', 'observation_id'))):
                     return False
-        elif require_landing and task.destination_ref:
+        elif require_landing and not box_goal and task.destination_ref:
             from ..named_positions import ON_OBJECT, TABLE_NAME
             proof = landing.get('measured_relation') or {}
             named = task.placement_position == TABLE_NAME

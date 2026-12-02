@@ -1,5 +1,6 @@
 {
   "id": "verify_unpack",
+  "processing_for": "vla_unpack",
   "description": "Use original full before/current camera RGB to visually verify the new separate product and removal of the bound wrapper. Do not crop, overlay, project or add a meta-sufficiency question. Retain separately bound visual outcomes and action receipts before registering an independent product ID and retiring the input. Subsequent numerical SAM3/RGBD localization and graph observation establish product geometry for planning.",
   "inputs": [
     "confirmed_work_area_release_rgb_reference",

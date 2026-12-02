@@ -220,7 +220,7 @@ export function confidenceLabel(confidence) {
 }
 
 export function performanceSummary(metrics, events = []) {
-  const calls = events.filter(event => event.kind === 'visual_decisions_call');
+  const calls = events.filter(event => event.kind === 'vision_model_call');
   const durations = calls.map(event => event.data?.elapsed_s).filter(Number.isFinite);
   const total = durations.reduce((sum, seconds) => sum + seconds, 0);
   return {

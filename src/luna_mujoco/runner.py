@@ -84,10 +84,8 @@ def public_summary(value):
 
 
 class Runner:
-    def __init__(self, simulation, algorithms, decisions_factory, data_dir, *,
+    def __init__(self, simulation, algorithms, *, data_dir,
                  planning_settings=None, experiments=None):
-        if decisions_factory is not None:
-            raise ValueError("legacy_decisions_factory_not_supported")
         self.simulation = simulation
         self.algorithms = algorithms
         self.data_dir = Path(data_dir)
@@ -151,18 +149,16 @@ class Runner:
         summary['image_count'] = decision_image_count(evidence['request'])
         title = 'Decisions 图片判断'
         if summary['endpoint'] == '/v1/responses':
-            revision = (summary.get('model_call') or {}).get('attempt', 0)
             title = ('Responses 当前框选、同物关联与任务角色' if summary['purpose'] == 'locate_and_assign_instances' else
                      'Responses 同物关联与任务角色' if summary['purpose'] == 'scene_identity_and_roles' else
                      'Responses 图分支条件' if summary['purpose'] == 'evaluate_graph_condition' else
                      'Responses 拆包产物与原包装' if summary['purpose'] == 'verify_unpacking' else
                      'Responses 额外视觉验收' if summary['purpose'] == 'verify_task_visual_conditions' else
-                     'Responses 物体记忆更新' if summary['purpose'] == 'update_object_memory' else
-                     f'Responses 图校验修订 {revision}' if revision else 'Responses 初始任务编排')
+                     'Responses 初始任务编排' if summary['purpose'] == 'compile_task' else f"Responses {summary['purpose']}")
         if evidence.get('missing_required_subjects'):
             summary['missing_required_subjects'] = evidence['missing_required_subjects']
             title = 'Responses 首帧未见任务所需物体'
-        self.emit('visual_decisions_call', title, summary)
+        self.emit('vision_model_call', title, summary)
 
     @staticmethod
     def idle_state():
@@ -717,9 +713,6 @@ class Runner:
                 membership = {key: value for key, value in visual_identity.get('membership', {}).items()
                               if key in self.task_progress.records}
                 self.task_progress.assess_observed_membership(membership)
-                for identifier, evidence in visual_identity.get('progress', {}).items():
-                    if identifier in self.task_progress.records:
-                        self.task_progress.record_visual_progress(identifier, evidence)
                 self.emit('visual_identity', 'Responses 场景实例与身份记录', visual_identity)
                 self.update_objects_labels(observation)
             context['objects_observation'] = copy.deepcopy(observation)
@@ -1097,8 +1090,6 @@ class Runner:
         from .motion_sequence import build_sequence
         from .robot_errors import joint_feedback_matches
         arm = self.state['arm']
-        settings = context['planning_settings']
-        order = ('approach', 'grasp', 'lift') if kind == 'grasp' else ('approach', 'place', 'retreat')
         planned = context['plan' if kind == 'grasp' else 'place_plan']
         self.require_plan_binding(context, planned)
         await self.verify_scene(context)
@@ -1113,10 +1104,9 @@ class Runner:
                 'approach_grasp' if kind == 'grasp' else 'approach', command, binding,
                 measured_observation=fresh, **options)
             phases['approach'] = command
-        prefix_only = kind == 'place'
-        sequence = build_sequence(phases, order[:2] if prefix_only else order,
-            gripper_events={} if prefix_only else {kind: {'closed': True}},
-            gripper_transition_s=settings['post_gripper_hold_s'])
+        # End the first arm motion at contact. Closing the jaw can change the next measured start.
+        sequence = build_sequence(phases, ('approach', kind),
+            gripper_events={'grasp': {'closed': True}} if kind == 'grasp' else {}, gripper_transition_s=0.)
         try:
             executed = await self.execution_stage(context, kind + '_sequence', self.motor,
                 self.simulation.execute_trajectory, arm, sequence['positions_rad'], phases['approach']['dt'],
@@ -1137,15 +1127,44 @@ class Runner:
                         'meaning': 'The previous support must be observed again.'})
             raise
 
-        if prefix_only:
+        if kind == 'place':
             return await self._release_and_retreat(context, motion_id, phases['retreat'], binding, checks, executed)
-        return executed
+        try:
+            return await self._depart_after_gripper(context, motion_id, 'lift', phases['lift'], checks, executed)
+        except Exception as error:
+            try:
+                self.record_motion_receipt(context, 'grasp_execution_unconfirmed', {
+                    'source': 'grasp_closed_before_lift_failure', 'reason': str(error)[:500]})
+            except Exception as receipt_error:
+                error.add_note(f'Grasp contact record: {receipt_error}')
+            raise
+
+    async def _depart_after_gripper(self, context, motion_id, phase, planned, checks, preceding):
+        arm = self.state['arm']
+        measured = self.measured_state(context, motion_only=True)
+        command = self.prepare_command(planned, feedback=measured)
+        hold = context['planning_settings']['post_gripper_hold_s']
+        positions = command['positions_rad']
+        times = (np.arange(len(positions)) * command['dt']).tolist()
+        if hold > 0.:
+            positions = [positions[0], *positions]
+            times = [0., *(t + hold for t in times)]
+            command = {**command, 'positions_rad': positions}
+        checks[phase] = await self.validate_motion(context, 'grasp_lift' if phase == 'lift' else 'retreat',
+            command, measured_observation=measured, previous_check=checks.get(phase))
+        result = await self.execution_stage(context, 'grasp_lift' if phase == 'lift' else 'place_retreat',
+            self.motor, self.simulation.execute_trajectory, arm, positions, command['dt'],
+            times_s=times, motion_id=motion_id)
+        result['gripper_events'] = preceding['gripper_events']
+        result['execution_steps'] = preceding['execution_steps'] + result['execution_steps']
+        result['duration_s'] += preceding['duration_s']
+        return result
 
     async def _release_and_retreat(self, context, motion_id, planned_retreat, binding, checks, transport):
         from .container_occupancy import record_release_opening
         from .demo_placement import release_endpoint_evidence
 
-        arm, settings = self.state['arm'], context['planning_settings']
+        arm = self.state['arm']
         self.require_plan_binding(context, context['place_plan'])
         await self.verify_scene(context)
         measured = self.measured_state(context, motion_only=True)
@@ -1157,26 +1176,18 @@ class Runner:
         checks['release_collision_check'] = await self.validate_motion(context, 'open',
             {'positions_rad': [current['joints_rad']], 'dt': planned_retreat['dt']},
             binding, measured_observation=measured, gripper_end_position_rad=opened)
-        retreat = self.prepare_command(planned_retreat, feedback=measured)
-        current.update(gripper_position_rad=opened, gripper_pose_source='planned_open_for_collision_check')
-        checks['retreat'] = await self.validate_motion(context, 'retreat', retreat, measured_observation=measured)
-        positions = list(retreat['positions_rad'])
-        times = (np.arange(len(positions)) * retreat['dt']).tolist()
-        hold = settings['post_gripper_hold_s']
-        if hold > 0.:
-            positions.insert(0, positions[0])
-            times = [0., *(t+hold for t in times)]
         try:
-            result = await self.execution_stage(context, 'place_open_and_retreat', self.motor,
-                self.simulation.execute_trajectory, arm, positions, retreat['dt'], times_s=times,
-                gripper_events=[{'phase': 'place', 'closed': False, 'time_s': 0.}], motion_id=motion_id)
+            opening = await self.execution_stage(context, 'place_open', self.motor,
+                self.simulation.execute_trajectory, arm, [current['joints_rad']], planned_retreat['dt'],
+                times_s=[0.], gripper_events=[{'phase': 'place', 'closed': False, 'time_s': 0.}], motion_id=motion_id)
         except Exception as error:
             try:
                 record_release_opening(self, context, getattr(error, 'executed_gripper_events', ()))
             except Exception as receipt_error:
                 error.add_note(f'Gripper event receipt: {receipt_error}')
             raise
-        record_release_opening(self, context, result['gripper_events'])
+        record_release_opening(self, context, opening['gripper_events'])
+        result = await self._depart_after_gripper(context, motion_id, 'retreat', planned_retreat, checks, opening)
         result['transport_before_release'] = transport
         result['duration_s'] += transport['duration_s']
         return result

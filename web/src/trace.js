@@ -90,7 +90,7 @@ export function createTraceList(container, counter) {
         event.kind.startsWith('planning_batch_') ? event.title ?? PLANNING_BATCH_LABELS[event.kind] : PLANNING_BATCH_LABELS[event.kind]);
       const ikBatch = ['ik_batch_start', 'ik_batch_complete'].includes(event.kind);
       const ikSkill = skillLabel && [event.title, event.data?.skill, event.data?.id].includes('evaluate_arms');
-      const category = isJev ? 'jev' : event.kind === 'visual_decisions_call' ? 'visual' : stageLabel || skillLabel ? 'skill' : batchLabel || algorithmEvent || placementLabel ? 'algorithm' : 'system';
+      const category = isJev ? 'jev' : event.kind === 'vision_model_call' ? 'visual' : stageLabel || skillLabel ? 'skill' : batchLabel || algorithmEvent || placementLabel ? 'algorithm' : 'system';
       const batchFailed = ['planning_batch_complete', 'ik_batch_complete'].includes(event.kind) && event.data?.success_count === 0;
       const card = element('details', `trace-card ${failed ? 'trace-error' : batchFailed || event.kind === 'planning_attempt_failed' ? 'trace-warning' : ''}`);
       card.open = expanded.has(key);

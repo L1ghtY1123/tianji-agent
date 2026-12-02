@@ -117,7 +117,7 @@ def _geometry_binding(capture, result, registration, entities, sam3_queries):
         {'group_id': group.group_id, 'kind': result.observation.candidates[group.candidate_indices[0]]['kind'],
          'camera_ids': [result.observation.candidates[n]['camera_id'] for n in group.candidate_indices]}
         for group in result.groups if group.group_id in pending]
-    visual.update(membership=registration['membership'], registered_entities={}, progress={})
+    visual.update(membership=registration['membership'], registered_entities={})
     # Unbound silhouettes can measure a surface at a fixed location without assigning an entity ID.
     unbound = (result.observation.candidates[i] for group in result.groups if group.group_id in pending
                for i in group.candidate_indices)
@@ -384,7 +384,6 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         (*registration['entities'].values(), *registration['lost_entities'].values())))
     controller.object_memory.observation_id = capture['observation_id']
     entities = controller.object_memory.entities()
-    context['unconfirmed_deliveries'] = registration['unconfirmed_deliveries']
     context['grounded_refs'] = refs
     context['grounded_observation'] = _geometry_binding(capture, result,
         registration, entities, perception.segmentation_evidence)

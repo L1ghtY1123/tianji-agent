@@ -4,6 +4,6 @@ Bind a current measured destination, fixed operator region and explicit release 
 
 Support regions require surface_setdown. Containers require container_release with fingertip TCP Z equal to measured rim Z plus pre-grasp object height along base Z plus the configured margin. Gentle placement on a container floor is unsupported.
 
-The executable parameter schema, facts, result bindings and outcomes come from the registered contract. See [current visual decision policy](../../docs/raw-decisions-20261111.md).
+The executable parameter schema, facts, result bindings and outcomes come from the registered contract. See [current skill and model responsibilities](../../docs/luna-skills-guide.md).
 
-「放进右侧盒子里」绑定目标盒的永久 ID，释放 XY 取实测 CAD 内底面多边形顶点在基座 XY 的平均值。到达绑定释放点、开爪撤退成功并确认空爪后登记入盒。三台相机均看不到物体时保留身份、目标盒和释放回执，实际落点记为未测量。桌面位置 A 使用基座固定 XY，释放后的同步 RGBD 核对桌面承托，Decisions 判断是否占到 A 区，包括压线。
+普通投盒绑定物理盒 ID。释放中心来自实测盒底，释放高度取盒口、原件高度和冗余。同一开爪事件的实测 TCP 到位且开度大于 10000 就记录交付。桌面 A 使用基座固定区域，放后由 Responses 找回原件并判断是否占到 A，实测 RGBD 核对承托。

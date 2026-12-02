@@ -9,6 +9,7 @@ from ..memory_contracts import (
     ObjectObservation,
     PositionMeasurement,
 )
+from ..memory_reference import bound_identity_coverage_source
 from ..object_memory import restored_object_record
 from ..observation_geometry import current_table_measurements, measured_position
 
@@ -60,7 +61,7 @@ def release_memory_changes(entity, execution, attempt, result):
         release['assessment'] = {key: deepcopy(visual[key]) for key in (
             'observation_id', 'generation', 'request_hash', 'measurement_hash', 'execution_evidence_id', 'source', 'judgments', 'diagnostic_checks',
             'support_entity_id', 'placement_outcome') if key in visual}
-    confirmed = result.get('success') is True and visual.get('status') in {'released', 'at_destination'} and bound_visual
+    confirmed = result.get('success') is True and visual.get('status') == 'released' and bound_visual
     if confirmed and not release.get('confirmed_observation_id'):
         observation_id = visual['observation_id']
         destination_ref = execution.get('destination_ref', execution['destination_id'])
@@ -70,7 +71,7 @@ def release_memory_changes(entity, execution, attempt, result):
                 'destination_ref': destination_ref, 'transfer_index': release['transfer_index'],
                 'arm': execution['arm'], 'observation_id': observation_id, 'release_feedback_id': feedback},))
     elif not release.get('confirmed_observation_id') and bound_visual:
-        changes['transport_status'] = 'awaiting_visual_confirmation'
+        changes['transport_status'] = 'release_unconfirmed'
     if bound_visual and visual.get('region_id'):
         release['region_id'] = visual['region_id']
     if confirmed and visual.get('placement_region'):
@@ -101,10 +102,7 @@ def observation_update(observation, existing):
     positions = {}
     visible = set()
     evidence = observation.get('visual_identity', {}).get('evidence', {})
-    if (evidence.get('source') == 'rgbd_instance_association'
-            and evidence.get('registration_basis') == 'responses_scene_assignment'
-            and evidence.get('observation_id') == observation['observation_id']
-            and evidence.get('generation') == observation.get('generation')):
+    if bound_identity_coverage_source(observation):
         for group_id, identifier in evidence.get('committed_group_ids', {}).items():
             proposal = (entities.get(identifier) or {}).get('current_identity_proposal') or {}
             if (proposal.get('source') == 'confirmed_rgbd_group' and proposal.get('group_id') == group_id

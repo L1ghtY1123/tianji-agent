@@ -7,7 +7,7 @@ from copy import deepcopy
 from ..agent.visual_conditions import evaluate_visual_conditions
 from ..core.decisions import JudgmentRequest
 from ..observation_requirements import assessment
-from ..surface_placement import placement_evidence_id
+from ..demo_transfer_verification import release_execution_evidence_id
 from ..vla_configuration import vla_processing_effect
 from .evidence import (
     _require,
@@ -83,10 +83,10 @@ def verify_unpacking(client, capture, *, target_id, release_evidence, action_evi
                      source='mock_vla')
     _require(active_target_ids == [target_id], 'single_active_target_required')
     table = release_evidence
-    receipt_id = placement_evidence_id(table)
+    receipt_id = release_execution_evidence_id(table)
     _require(bool(action_evidence.get('table_release_feedback_id'))
              and table.get('release_feedback_id') == action_evidence['table_release_feedback_id']
-             and table.get('target_id') == target_id and table.get('status') in {'released', 'at_destination'}
+             and table.get('target_id') == target_id and table.get('status') == 'released'
              and table.get('identity_source') == 'execution_chain'
              and bool(receipt_id) and bool(table.get('binding_id')), 'table_release_required')
     validate_table_release_reference(table_release_capture, table_release_reference, capture,

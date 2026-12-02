@@ -205,7 +205,7 @@ class ExperimentSession:
     def event(self, event, data):
         # These records index data already archived at their actual source.
         index_only = {'ik_batch_start', 'planning_batch_start',
-                      'visual_decisions_call', 'observation_recorded',
+                      'vision_model_call', 'observation_recorded',
                       'observation_annotated', 'collision_scene_archived', 'run_start', 'run_end'}
         if event['kind'] in index_only:
             self._submit('event', (event, None))
@@ -517,7 +517,12 @@ class ExperimentStore:
         events = []
         for line in content.splitlines():
             try:
-                events.append(json.loads(line))
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    continue
+                if event.get('kind') == 'visual_decisions_call':
+                    event['kind'] = 'vision_model_call'
+                events.append(event)
             except (ValueError, UnicodeDecodeError):
                 continue
         return events, len(content)

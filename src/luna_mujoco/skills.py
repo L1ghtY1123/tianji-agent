@@ -100,6 +100,7 @@ class Contract(BaseModel):
     captures_observation: bool = False
     repeatable: bool = False
     processing_effect: bool = False
+    processing_for: str | None = None
     inputs: list[str] = Field(default_factory=list)
     requires: dict[str, bool]
     provides: list[str]
@@ -157,6 +158,8 @@ class Registry:
             if self.handlers and name not in self.handlers:
                 continue
             description = contract.model_dump()
+            if contract.processing_for is None:
+                description.pop('processing_for')
             description['capability'] = contract.capability or contract.description
             description['outputs'] = contract.outputs or contract.provides
             description['arguments'] = self.argument_models.get(name, NoArguments).model_json_schema()

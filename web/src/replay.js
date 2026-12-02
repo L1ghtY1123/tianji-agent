@@ -62,7 +62,7 @@ export function decisionObservations(events = []) {
     const source = event.data?.object_labels?.overlay_source;
     const overlay = event.kind === 'observation_annotated'
       && ['responses_boxes', 'sam3_box_masks'].includes(source) && event.data?.annotated_rgb;
-    const modelCall = event.kind === 'visual_decisions_call'
+    const modelCall = event.kind === 'vision_model_call'
       && ['/v1/responses', '/v1/decisions'].includes(event.data?.endpoint);
     if (!overlay && !modelCall) continue;
     const id = event.data.observation_id ?? `request-${event.id}`;
@@ -411,7 +411,7 @@ export function mountReplayPage(root, parameters) {
     byId('experiment-meta').textContent = `${formatDate(manifest.created_at)} · ${RESULT_NAMES[manifest.status] ?? manifest.status}`;
     const progress = state.events.findLast(event => event.kind === 'run_end')?.data?.task_progress;
     if (progress) byId('experiment-meta').textContent += ` · ${taskProgressSummary(progress)}`;
-    const calls = state.events.filter(event => event.kind === 'visual_decisions_call').map(modelCallInfo);
+    const calls = state.events.filter(event => event.kind === 'vision_model_call').map(modelCallInfo);
     const metrics = byId('replay-metrics');
     metrics.replaceChildren();
     for (const [label, value] of [['任务用时', Number.isFinite(manifest.duration_s) ? `${manifest.duration_s.toFixed(1)} 秒` : '未归档'],
@@ -492,7 +492,7 @@ export function mountReplayPage(root, parameters) {
       const origin = byId('objects-origin');
       origin.replaceChildren();
       if (!database.available) origin.append(element('span', 'muted', '此实验仅保留归档快照。'));
-      const initial = state.events.find(item => item.kind === 'visual_decisions_call' && item.data?.purpose === 'initialize_objects');
+      const initial = state.events.find(item => item.kind === 'vision_model_call' && item.data?.purpose === 'initialize_objects');
       if (initial) {
         const button = element('button', 'button', '初始识别依据');
         button.addEventListener('click', () => openModelEvent(initial));
@@ -685,7 +685,7 @@ export function mountReplayPage(root, parameters) {
     state.eventId = event?.id != null ? String(event.id) : null;
     updateUrl();
     const events = event ? [event] : node.events;
-    const model = event?.kind === 'visual_decisions_call' ? modelCallInfo(event) : null;
+    const model = event?.kind === 'vision_model_call' ? modelCallInfo(event) : null;
     byId('node-title').textContent = model ? `${model.type} · ${model.purpose}` : event?.title ?? node.title;
     byId('node-meta').textContent = `${node.callId ? `算法调用 ${node.callId}` : node.invocationId ? `调用 ${node.invocationId}` : `事件 ${events[0]?.id ?? '—'}`}${node.parentInvocationId ? ` · 父调用 ${node.parentInvocationId}` : ''} · ${events.length} 条记录`;
     const time = event ? event.t_s : node.startTime;
@@ -730,7 +730,7 @@ export function mountReplayPage(root, parameters) {
       }
       byId('node-artifacts').append(list);
     }
-    for (const call of events.filter(item => item.kind === 'visual_decisions_call' && item !== event && !calls.length)) {
+    for (const call of events.filter(item => item.kind === 'vision_model_call' && item !== event && !calls.length)) {
       const info = modelCallInfo(call);
       const button = element('button', `button model-link ${info.type.toLowerCase()}`, `${info.type} · ${info.purpose}`);
       button.addEventListener('click', () => showNode(node, call));

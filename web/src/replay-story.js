@@ -88,7 +88,7 @@ export function buildReplayStages(graph) {
     if (!stage.targetId && targetId) { stage.targetId = targetId; stage.displayId = group.displayId; }
     stage.nodes.push(node);
     stage.events.push(...node.events);
-    stage.models.push(...node.events.filter(event => event.kind === 'visual_decisions_call'));
+    stage.models.push(...node.events.filter(event => event.kind === 'vision_model_call'));
   }
   // Initial run metadata precedes the first skill; fold it into the first actual stage.
   if (stages[0]?.phase === 'system' && stages.length > 1) {

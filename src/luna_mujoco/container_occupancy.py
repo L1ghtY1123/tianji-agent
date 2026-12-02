@@ -33,7 +33,7 @@ def published_container_occupancy(entity, container, scene, invalidated_ids=()):
 
 def completed_box_entries(entities):
     """A recorded entry ends identity tracking for the lifetime of the physical ID."""
-    from .demo_transfer_verification import valid_container_entry
+    from .demo_transfer_verification import measured_container_opening, valid_container_entry
 
     entries = {}
     for identifier, entity in entities.items():
@@ -41,7 +41,9 @@ def completed_box_entries(entities):
         if not valid_container_entry(receipt, identifier, receipt.get('destination_id'), receipt.get('release_feedback_id')):
             receipt = entity.get('box_release_feedback') or {}
             if (receipt.get('source') != 'measured_open_at_container_goal'
-                    or receipt.get('target_id') != identifier or not receipt.get('destination_id')):
+                    or receipt.get('post_release_metric_pose_measured') is not False
+                    or not measured_container_opening(receipt, receipt.get('release_endpoint') or {},
+                        receipt.get('container_geometry') or {}, identifier, receipt.get('destination_id'))):
                 continue
         entries[identifier] = receipt
     return entries

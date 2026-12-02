@@ -86,9 +86,6 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                     if edge['source'] == node['id'] and edge['on'] not in allowed:
                         issues.append('skill_outcome_not_declared:' + node['id'] + ':' + edge['on'])
                 arguments = node['arguments']
-                # Saved graphs may include the retired boolean from a previous skill contract.
-                if node['skill'] == 'observe_scene' and isinstance(arguments.get('full_collision_survey'), bool):
-                    arguments = {key: value for key, value in arguments.items() if key != 'full_collision_survey'}
                 for error in Draft202012Validator(catalog[node['skill']]['arguments']).iter_errors(arguments):
                     issues.append('invalid_skill_arguments:' + node['id'] + ':' + error.json_path + ':' + error.message)
                 unknown = refs(node['arguments']) - derived - {'$target', '$source', '$destination', '$work_area'}

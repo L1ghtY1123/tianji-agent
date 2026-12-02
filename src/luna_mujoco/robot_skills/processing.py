@@ -45,7 +45,7 @@ def unpack_product_proposal(input_id, action, result, capture, *, owner_id, sour
             or not np.allclose(points, deproject_view(view, mask), atol=1e-6, rtol=0)):
         raise ValueError('product_reference_measurement_mismatch')
     output = vla_processing_effect()['output']
-    evidence = {'source': 'confirmed_unpack_process_output', 'processing_skill': 'vla_unpack',
+    evidence = {'source': 'confirmed_unpack_process_output', 'verification_source': visual['visibility_source'], 'processing_skill': 'vla_unpack',
         'process_id': action['process_id'], 'input_entity_id': input_id,
         'owner_id': owner_id, 'observation_id': capture['observation_id'], 'generation': capture['generation'],
         'request_hash': result['request_hash'], 'action_id': action['action_id'],
@@ -79,15 +79,15 @@ class ProcessingSkills:
         release = verification.get('visual_evidence', {})
         pending = context.get('pending_transfer')
         if pending is None:
-            from ..surface_placement import placement_evidence_id
-            if (not placement_evidence_id(release) or
+            from ..demo_transfer_verification import release_execution_evidence_id
+            if (not release_execution_evidence_id(release) or
                     context.get('release_execution_evidence', {}).get('owner_id') != self.run_id):
                 raise ValueError('unpack_requires_verified_table_release_and_empty_hands')
             pending = {'target_id': release.get('target_id'),
                        'destination_id': release.get('destination_id'), 'verified': True}
         work_area_id = self.task_bindings.get('work_area_id')
         if (context.get('holding') or verification.get('success') is not True
-                or release.get('status') not in {'released', 'at_destination'} or release.get('target_id') != target
+                or release.get('status') != 'released' or release.get('target_id') != target
                 or release.get('destination_id') != work_area_id or not work_area_id
                 or pending.get('target_id') != target or pending.get('destination_id') != work_area_id
                 or pending.get('verified') is not True or not release.get('release_feedback_id')
