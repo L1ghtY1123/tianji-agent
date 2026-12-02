@@ -106,6 +106,8 @@ Put only EXTRA unresolved CURRENT visual completion facts in visual_completion_c
 delivery, processing, count, action order and joint-feedback posture are checked from their bound
 verified receipts; do not re-ask them per object and again globally. Original completion_conditions
 retain the user's requirements but are not a list of automatic extra Decisions requests.
+For a plain container transfer template, visual_completion_conditions must be empty. If the user
+also explicitly asks to inspect an independent visual fact, use a custom graph for that added goal.
 
 COLLISION SCENE
 The initial global map checks both arms at capture, all three exposures and publication against measured
@@ -127,7 +129,8 @@ Record a conflicting explicit orientation in unsupported_placement_constraints.
 verify_release verifies opening from fresh Base counts for this action and arm. The task ledger separately
 accepts a container delivery from a measured full opening at the bound container TCP and retires that item.
 For all other destinations, verify_placement is an independent skill after release. It observes the identified original target,
-checks all compiled relations and only then settles the item. A marked area can ask Decisions once about overlap.
+checks all compiled relations and only then settles the item. For a marked area, the post-release
+Responses grouping call reports overlap for that same identified group and an observing camera.
 Depth independently measures support and directions. Never infer landing from a successful release.
 All semantic observations use the same synchronized three RGB images twice: Responses proposes per-camera boxes,
 then Responses groups numbered boxes across cameras, matches active history, binds task roles and ranks current source inputs.

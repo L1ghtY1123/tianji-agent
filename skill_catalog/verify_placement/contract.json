@@ -1,6 +1,6 @@
 {
   "id": "verify_placement",
-  "description": "使用本次释放后的观测找回原件，核对编译的支撑、区域或相对方位条件并登记落点。",
+  "description": "使用本次释放后的观测找回原件，核对编译的支撑、区域或相对方位条件并登记落点。未移动且与本次落点无关的 CAD 障碍沿用父图。来源盒仅在它也是本步支撑或方位参照时才是落点证据。实际发生几何变化的障碍仍需更新。",
   "requires": {
     "release_verified": true,
     "container_release_mode": false,

@@ -186,6 +186,8 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
     if mapping_world is not None:
         identity['mapping_world'] = deepcopy(mapping_world)
     local = strategy['requested_scope'] == 'local'
+    if local and (not previous_scene_token or not previous or not previous[0].get('global_observation_id')):
+        raise ValueError('local_mapping_requires_global_parent')
     if not isinstance(max_retained_voxel_bytes, int) or max_retained_voxel_bytes <= 0:
         raise ValueError('objects_voxel_byte_budget_invalid')
     retired = set(retired_entity_ids)
@@ -289,8 +291,7 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
         'retained_visible_sources': dict(retained_visible), 'retired_entity_ids': sorted(retired),
         'lost_entity_ids': sorted(lost), 'retained_obstacle_ids': retained,
         'observed_entity_ids': sorted(observed), 'previous_scene_token': previous_scene_token,
-        'rebuild_policy': ('refresh_global_scene' if not local else
-                           'patch_local_scene' if previous_scene_token else 'initialize_local_scene')}
+        'rebuild_policy': 'patch_local_scene' if local else 'refresh_global_scene'}
     identity['global_observation_id'] = (previous_identity.get('global_observation_id') if local
                                          else identity['observation_id'])
     identity['coverage'] = {'objects_complete': not missing and not stale,

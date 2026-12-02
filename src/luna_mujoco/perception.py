@@ -549,9 +549,9 @@ class Perception:
                 stationary = bool(hint.get('local_geometry_only') and anchor and not change and same_head_surface(
                     anchor.get('head_surface'), head_surface(views.get('3'), head_entry.get('mask'))))
                 local = hint.get('local_geometry_only') and anchor and not change
-                passive_partial = (local and prior_cad and 'current_geometry_ids' in hint
-                                   and instance['id'] not in hint['current_geometry_ids']
-                                   and not head_entry)
+                retain_passive_cad = (local and prior_cad and 'current_geometry_ids' in hint
+                                      and instance['id'] not in hint['current_geometry_ids']
+                                      and (not head_entry or hint.get('landing_geometry_only')))
                 if stationary:
                     instance['retained_geometry_observation_id'] = anchor['observation_id']
                     if anchor.get('obb') and not prior_cad and instance.get('obb'):
@@ -560,7 +560,7 @@ class Perception:
                             'observation_id': capture['observation_id'], 'geometry_observation_id': anchor['observation_id']}
                         instance['position'] = np.asarray(instance['obb']['T_world_obb'])[:3, 3].tolist()
                         instance['position_source'] = instance['obb']['source'] + '_center'
-                if passive_partial:
+                if retain_passive_cad:
                     # Map-only historical CAD. No current release reference or grasp pose is certified here.
                     instance['cad'] = deepcopy(prior_cad)
                     instance.pop('obb', None)

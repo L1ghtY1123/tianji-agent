@@ -4,6 +4,16 @@ import numpy as np
 from .support_geometry import measured_relation
 
 
+def landing_geometry_ids(records, receipts):
+    required = set()
+    for receipt in receipts:
+        target = receipt['target_id']
+        required.update((target, receipt['support_entity_id']))
+        goal = records[target].get('placement_goal') or receipt.get('placement_goal') or {}
+        required.update(rule['reference_ref'] for rule in goal.get('conditions', ()))
+    return required
+
+
 def visible_identity(observation, identifier):
     for view in observation['views'].values():
         for field in ('instance_masks', 'identity_masks'):
@@ -60,24 +70,23 @@ def placement_evidence(receipt, observation, *, goal=None):
                'goal_quote': goal.get('quote') or name, 'source': 'post_release_rgbd', 'reason': 'fresh_bound_observation_required'}
     coverage = observation.get('visual_identity', {}).get('identity_coverage', {})
     frames = observation.get('observation_provenance', {})
-    table = current_table_surface(observation, support)
     if (not release_execution_evidence_id(receipt) or receipt.get('judgments', {}).get('target_released') != 'yes'
             or not release_frame_is_current(receipt, observation) or coverage.get('observation_id') != obs_id
-            or any(set(frames.get(k, ())) != {'1','2','3'} for k in ('acquired_camera_ids','analyzed_camera_ids'))
-            or (not table and support not in coverage.get('accepted_entity_ids', ()))):
+            or any(set(frames.get(k, ())) != {'1','2','3'} for k in ('acquired_camera_ids','analyzed_camera_ids'))):
         return pending, {}
-    target_visible = target in coverage.get('accepted_entity_ids', ()) and visible_identity(observation, target)
+    accepted = coverage.get('accepted_entity_ids', ())
+    if target not in accepted or not visible_identity(observation, target):
+        return {**pending, 'reason': 'current_target_identity_missing'}, {}
+    table = current_table_surface(observation, support)
+    if not table and support not in accepted:
+        return {**pending, 'reason': 'support_not_remeasured'}, {}
     if goal.get('conditions'):
-        if not target_visible:
-            return {**pending, 'reason': 'current_target_identity_missing'}, {}
         from .placement_relations import measure_conditions
         proofs = measure_conditions(observation, target, goal['conditions'])
         states = {row['status'] for row in proofs}
         status = 'outside' if 'no' in states else 'inside' if states == {'yes'} else 'unconfirmed'
         return {**pending, 'source': 'post_release_spatial_predicates', 'condition_results': proofs, 'status': status,
                 'reason': 'compiled_placement_conditions'}, {}
-    if not target_visible:
-        return {**pending, 'reason': 'current_target_identity_missing'}, {}
     plain = name in (IN_BOX, ON_OBJECT)
     relation = 'in' if name == IN_BOX else 'on'
     proof = measured_relation(observation, target, support, relation)

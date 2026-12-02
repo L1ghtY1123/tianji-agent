@@ -27,6 +27,8 @@ def expand_transfer_root(graph, task):
         raise ValueError('transfer_root_does_not_cover_task')
     if (choice.destination_kind == 'container') != (choice.release_mode == 'container_release'):
         raise ValueError('transfer_root_destination_release_mismatch')
+    if choice.release_mode == 'container_release' and task.get('visual_completion_conditions'):
+        raise ValueError('container_transfer_root_cannot_add_visual_completion')
     if choice.template == 'transfer_once':
         if task.get('scope') != 'ids' or list(task.get('target_refs', ())) != [choice.target_id]:
             raise ValueError('transfer_root_requires_single_bound_target')

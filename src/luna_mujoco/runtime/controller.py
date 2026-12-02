@@ -1143,8 +1143,17 @@ class PolicyController(RobotOperations):
                 return context['grasps']
         if skill == 'verify_placement':
             target = self.state['target_id']
-            receipt = context.get('pending_landings', {}).get(target)
             record = self.task_progress.records[target]
+            if record.get('release_mode') == 'container_release':
+                from ..demo_transfer_verification import valid_container_entry
+
+                entry = record.get('container_entry') or {}
+                if (entry.get('source') != 'bound_container_release'
+                        or not valid_container_entry(entry, target, record.get('destination_id'), record.get('release_feedback_id'))):
+                    raise DiagnosticError('container_release_unconfirmed', {'target_id': target})
+                return {'success': True, 'status': 'success', 'verification_scope': 'bound_container_release',
+                        'target_id': target, 'receipt_id': entry['receipt_id']}
+            receipt = context.get('pending_landings', {}).get(target)
             if not receipt or receipt.get('release_feedback_id') != record.get('release_feedback_id'):
                 raise DiagnosticError('release_receipt_missing', {'target_id': target})
             frame = await self._post_release_frame(context)

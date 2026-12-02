@@ -175,7 +175,8 @@ class SpatialMemory:
             refresh_required=self._refresh_required)
 
     def request_update(self, request: CollisionUpdate):
-        if request.requested_scope == 'local' and (not self._initialized or not self._scene.get('scene_token')):
+        if request.requested_scope == 'local' and (not self._initialized or not self._scene.get('scene_token')
+                                                   or not self._scene.get('global_observation_id')):
             raise ValueError('local_collision_update_requires_complete_global_parent')
         self._lifecycle = CollisionLifecycle.model_validate(self._lifecycle.model_dump() | request.model_dump())
 
@@ -202,6 +203,9 @@ class SpatialMemory:
         if (scene.get('mapping_strategy', {}).get('requested_scope') != scope
                 or scene.get('object_layers', {}).get('previous_scene_token') != self._scene.get('scene_token')):
             raise ValueError('collision_publication_scope_or_parent_changed')
+        expected_global = observation['observation_id'] if scope == 'global' else self._scene.get('global_observation_id')
+        if not expected_global or scene.get('global_observation_id') != expected_global:
+            raise ValueError('collision_publication_global_observation_changed')
         published = scene.get('object_layers', {})
         if set(published.get('lost_entity_ids', ())) != set(self._lifecycle.lost_entity_ids):
             raise ValueError('collision_publication_tracking_loss_mismatch')

@@ -651,9 +651,14 @@ class Runner:
             strategy, _ = self._mapping_scope(context, capture, capture)
             hint['local_geometry_only'] = strategy['requested_scope'] == 'local'
             if hint['local_geometry_only'] and self.task_progress is not None:
-                current_ids = set(self.task_progress.current_geometry_ids(history))
-                for receipt in context.get('pending_landings', {}).values():
-                    current_ids.update(i for i in (receipt['target_id'], receipt.get('support_entity_id')) if i in history)
+                from .observed_landing import landing_geometry_ids
+
+                receipts = (context.get('pending_landings') or {}).values()
+                current_ids = landing_geometry_ids(self.task_progress.records, receipts)
+                hint['landing_geometry_only'] = checkpoint == 'post_place' and bool(receipts)
+                if not hint['landing_geometry_only']:
+                    current_ids.update(self.task_progress.current_geometry_ids(history))
+                current_ids.update(hint['invalid_geometry_ids'])
                 hint['current_geometry_ids'] = sorted(current_ids)
         hint['fixed_table_landing_ids'] = sorted({r['support_entity_id'] for r in context.get('pending_landings', {}).values()
             if r.get('support_entity_id')})
@@ -825,8 +830,17 @@ class Runner:
 
         real = context.get('initial', {}).get('runtime_mode') == 'real'
         frame = observation.get('observation_id')
-        next_global = (frame and (context.get('delivery_return') or {}).get('next_capture_id') == frame
-                       and self.spatial_memory.scene.get('global_observation_id') != frame)
+        returned = context.get('delivery_return') or {}
+        next_input = bool(frame and returned.get('next_capture_id') == frame)
+        release_frame = (context.get('post_place_capture') or {}).get('observation_id')
+        if next_input and (returned.get('epoch') != self.observation_epoch
+                           or returned.get('generation') != observation.get('generation')
+                           or not release_frame or returned.get('release_id') != release_frame
+                           or release_frame == frame):
+            raise ValueError('collision_mapping_return_evidence_stale')
+        if not self.spatial_memory.initialized and release_frame and not next_input:
+            raise ValueError('release_mapping_requires_global_parent')
+        next_global = next_input and self.spatial_memory.scene.get('global_observation_id') != frame
         return collision_mapping_scope(observation, feedback, context['planning_settings'],
             initialized=self.spatial_memory.initialized and not next_global,
             initial_reference=context['initial_joint_reference'] if real and not next_global else None)
@@ -846,7 +860,8 @@ class Runner:
         lifecycle = self.spatial_memory.lifecycle()
         required = set(lifecycle.get('required_entity_ids', ()))
         covered = set((scene or {}).get('object_layers', {}).get('entities', {}))
-        if (scene and self.spatial_memory.initialized and not self.spatial_memory.refresh_required
+        strategy, pose = self._mapping_scope(context, observation, observation)
+        if (strategy['requested_scope'] == 'local' and scene and self.spatial_memory.initialized and not self.spatial_memory.refresh_required
                 and scene.get('generation') == observation['generation']
                 and scene.get('observation_id') == observation['observation_id']
                 and scene.get('database_revision') == self.spatial_memory.database_revision
@@ -855,7 +870,6 @@ class Runner:
             self.state['facts'].update(scene_available=True, collision_map_initialized=self.spatial_memory.initialized,
                                        scene_ready=exclusion_state == 'selected', observation_map_ready=exclusion_state == 'observation')
             return scene
-        strategy, pose = self._mapping_scope(context, observation, observation)
         if strategy['requested_scope'] == 'global':
             feedback = await asyncio.to_thread(self.simulation.joint_feedback, self.state['generation'])
             strategy, pose = self._mapping_scope(context, observation, feedback)
