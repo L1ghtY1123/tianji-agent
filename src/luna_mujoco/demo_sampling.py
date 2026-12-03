@@ -11,7 +11,7 @@ from .geometry import TCP_FRAMES, TOOL_PROFILE
 def grasp_candidate_count(sampling_round):
     if type(sampling_round) is not int or sampling_round != 1:
         raise ValueError("invalid_grasp_sampling_round")
-    return 100
+    return 200
 
 
 def validate_grasp_budget(grasps, sampling_round):

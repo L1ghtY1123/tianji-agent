@@ -158,12 +158,16 @@ class DemoAlgorithms(Algorithms):
                 "camera_id": result["camera_id"],
                 "synthetic_point_count": 0}
         all_generated = result.pop('all_generated_candidates', result['candidates'])
-        candidates, evidence = prepare_grasp_candidates(all_generated,
+        candidates, evidence = prepare_grasp_candidates(all_generated, arm=arm,
             planning_settings=settings.model_dump(),
             target_surface=None if offline else target['points_world_m'],
             uncertainty_m=None if offline else target['uncertainty_m'])
         if not candidates:
-            raise AlgorithmError('No measured grasp passed the Tianji physical jaw opening check',
+            if evidence['rejected_candidates'] and all(
+                    row['reason'] == 'grasp_tcp_axis_limit' for row in evidence['rejected_candidates']):
+                raise AlgorithmError('No candidate passed the executing arm TCP axis limits',
+                                     code='no_grasp_within_tcp_axis_limits', details=evidence)
+            raise AlgorithmError('No measured grasp passed both the TCP axis and physical jaw checks',
                 code='no_tianji_contact_candidate', details=evidence)
         replay = {"stage": "before_ik", "target_id": target_id, "sampling_round": sampling_round,
             "all_generated_candidates": all_generated, "prepare_all_generated": True,

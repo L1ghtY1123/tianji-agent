@@ -119,6 +119,15 @@ class PlanningSettings(BaseModel):
     motion_position_tolerance_rad: float = setting(.005, "运动到位误差", "轨迹结束后关节位置误差上限；不改变沿途跟踪保护。", "execution", unit="°", scale=180 / math.pi, step=.1, gt=0, le=.02)
     motion_settle_timeout_s: float = setting(3., "运动到位超时", "轨迹结束后的最大等待时间；超时失败。", "execution", unit="s", step=.1, gt=0, le=15)
     grasp_goalset_size: int = setting(32, "抓取候选批大小", "每次 goalset 请求的候选上限，通过完整数值检查的首条轨迹结束搜索。", "grasp", ge=1, le=128, strict=True)
+    grasp_tcp_x_inward_limit_deg: float = setting(
+        60., "抓取 TCP +X 向内最大夹角", "左臂 +X 相对基座 −Y、右臂 +X 相对基座 +Y 的最大夹角。",
+        "grasp", unit="°", ge=0, le=90)
+    grasp_tcp_z_sector_limit_deg: float = setting(
+        30., "抓取 TCP +Z 偏离前下扇区上限", "相对基座正前（+X）到正下（−Z）之间最近方向的最大夹角。",
+        "grasp", unit="°", ge=0, le=89)
+    grasp_tcp_z_outward_limit_deg: float = setting(
+        20., "抓取 TCP +Z 最大外偏角", "相对基座前后竖直平面，限制左臂向左、右臂向右的外偏。",
+        "grasp", unit="°", ge=0, le=90)
     rag_grasp_insertion_m: float = setting(.010, "Tianji 指端抓取深度", "实测目标点云生成的抓姿转换为执行臂的 RAG 前端 TCP 后，沿其局部 +Z 伸入，再进行指面、IK 和碰撞检查。", "grasp", unit="mm", scale=1000, step=1, ge=0, le=.020)
     cad_grasp_insertion_m: float = setting(0., "CAD 抓取伸入深度", "CAD 离线库已设定抓取深度，默认额外伸入 0mm。工作台显式调整后，沿执行臂末端局部 +Z 在 IK 前应用一次。仅工作台配置可修改，Responses 无覆盖权限。", "grasp", unit="mm", scale=1000, step=1, ge=-.02, le=.03)
 
@@ -171,8 +180,8 @@ class PlanningSettings(BaseModel):
     container_release_bottom_clearance_m: float = setting(.02, "盒口释放高度冗余", "指端 TCP 释放高度 = 实测盒口最高点 Z + 实测目标物高 + 此冗余。", "place", unit="mm", scale=1000, step=1, ge=0, le=1)
     container_release_pitch_deg: float = setting(45., "容器释放俯角", "夹爪 TCP +Z 从基座正前方朝下倾斜。0° 朝前，45° 朝前下方，90° 朝下。桌面放置保持闭爪实测姿态。",
         "place", unit="°", step=.1, ge=0, le=90, strict=True)
-    table_position_a_x_m: float = setting(.5016, "桌面放置位置A · X", "机器人基座 Link_Base 中固定的 X。", "place", unit="mm", scale=1000, step=1, ge=-2, le=2)
-    table_position_a_y_m: float = setting(.11646, "桌面放置位置A · Y", "机器人基座 Link_Base 中固定的 Y。", "place", unit="mm", scale=1000, step=1, ge=-2, le=2)
+    table_position_a_x_m: float = setting(.48, "桌面放置位置A · X", "机器人基座 Link_Base 中固定的 X。", "place", unit="mm", scale=1000, step=1, ge=-2, le=2)
+    table_position_a_y_m: float = setting(.18, "桌面放置位置A · Y", "机器人基座 Link_Base 中固定的 Y。", "place", unit="mm", scale=1000, step=1, ge=-2, le=2)
     table_position_a_size_m: float = setting(.30, "桌面放置位置A · 边长", "以固定 XY 为中心、平行基座轴的验收正方形。", "place", unit="mm", scale=1000, step=1, ge=.02, le=1)
     place_bottom_clearance_m: float = setting(.02, "桌面释放高度冗余", "指端 TCP 释放高度 = 实测桌面 Z + 实测目标物高 + 此冗余。",
                                        "place", unit="mm", scale=1000, step=1, ge=0, le=1)

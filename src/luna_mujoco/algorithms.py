@@ -116,7 +116,7 @@ def solver_payload(body):
     # Jaw insertion and container pitch are encoded in TCP goals. Base applies the optional
     # post-gripper dwell. Hash and send the same planner request.
     settings = {k: v for k, v in body['planning_settings'].items()
-                if not k.startswith(('table_position_', 'box_position_'))
+                if not k.startswith(('table_position_', 'box_position_', 'grasp_tcp_'))
                 and k not in {'rag_grasp_insertion_m', 'post_gripper_hold_s', 'container_release_pitch_deg'}}
     return {**body, 'planning_settings': settings}
 
