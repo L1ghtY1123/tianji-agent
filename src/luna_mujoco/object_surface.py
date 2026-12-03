@@ -19,6 +19,11 @@ def first_voxel_indices(points, resolution):
     return np.sort(np.unique(keys, return_index=True)[1])
 
 
+def ranked_mask_views(camera_ids, valid_pixels):
+    """Rank eligible views by valid source pixels; ties use head, left wrist, right wrist."""
+    return sorted(camera_ids, key=lambda camera: (-valid_pixels[camera], ('3', '2', '1').index(camera)))
+
+
 def _surface_components(points):
     """Label touching occupied cells once across all registered views."""
     cells = np.ascontiguousarray(np.floor(points / COMPONENT_CELL_M), dtype=np.int64)
@@ -32,7 +37,7 @@ def _surface_components(points):
     return components[inverse]
 
 
-def measured_mask_surface(group, table, observation, *, fuse_views):
+def measured_mask_surface(group, table, observation, *, fuse_views, depth_counts):
     identifier = group[0].get('entity_id')
     if not isinstance(identifier, str) or not identifier or any(row.get('entity_id') != identifier for row in group):
         raise ValueError('visual_identity_entity_required')
@@ -48,7 +53,7 @@ def measured_mask_surface(group, table, observation, *, fuse_views):
     parts, pixels, origins = [], [], []
     assumptions = ['visible_surface_only']
     if fuse_views:
-        # Stable order only defines which real sample owns a shared 1 mm voxel.
+        # Evaluate each registered view before choosing which samples share a world voxel.
         order = [c for c in ('3', '2', '1') if counts.get(c, 0)]
     else:
         order = []
@@ -109,13 +114,15 @@ def measured_mask_surface(group, table, observation, *, fuse_views):
         points, cameras, coordinates = points[keep], cameras[keep], coordinates[keep]
     else:
         agreements[str(cameras[0])] = {'status': 'selected_for_registration'}
-    if len(parts) > 1:
-        unique = first_voxel_indices(points, SAMPLE_SPACING_M)
-        points, cameras, coordinates = points[unique], cameras[unique], coordinates[unique]
     camera_ids = list(dict.fromkeys(cameras.tolist()))
     if fuse_views:
-        camera_ids.sort(key=lambda camera: (bool(by_camera[camera].get('sparse_depth')),
-                                             -counts[camera], camera))
+        camera_ids = ranked_mask_views(camera_ids, depth_counts)
+    if len(camera_ids) > 1:
+        # The grasp view owns shared voxels, so all its cleaned mask points survive fusion.
+        ordered = np.concatenate([np.flatnonzero(cameras == camera) for camera in camera_ids])
+        unique = ordered[first_voxel_indices(points[ordered], SAMPLE_SPACING_M)]
+        points, cameras, coordinates = points[unique], cameras[unique], coordinates[unique]
+        camera_ids = [camera for camera in camera_ids if np.any(cameras == camera)]
     selection = {'policy': 'connected_multiview_mask_depth' if fuse_views else 'single_view_registered_depth',
                  'selected_camera_id': camera_ids[0], 'contributing_camera_ids': camera_ids,
                  'associated_camera_ids': list(by_camera), 'filtered_mask_points_by_camera': counts,
@@ -125,7 +132,7 @@ def measured_mask_surface(group, table, observation, *, fuse_views):
     return points, cameras, coordinates, selection, assumptions
 
 
-def current_mask_points(observation, target):
+def current_mask_points(observation, target, *, camera_id=None):
     source = target.get('point_sources') or {}
     if (source.get('source') != 'associated_mask_rgbd' or source.get('frame') != 'world'
             or source.get('instance_id') != target['id'] or not observation.get('observation_id')
@@ -137,6 +144,11 @@ def current_mask_points(observation, target):
             or not np.isfinite(points).all() or cameras.shape != (len(points),)
             or pixels.shape != (len(points), 2) or pixels.dtype.kind not in 'iu'):
         raise ValueError('invalid_mask_surface_points')
+    if camera_id is not None:
+        chosen = cameras == camera_id
+        if np.count_nonzero(chosen) < MINIMUM_DEPTH_POINTS:
+            raise ValueError('grasp_view_has_insufficient_mask_points')
+        points, cameras, pixels = points[chosen], cameras[chosen], pixels[chosen]
     for camera in np.unique(cameras):
         view = observation['views'][camera]
         mask = view['instance_masks'].get(target['id'])
@@ -145,4 +157,8 @@ def current_mask_points(observation, target):
                 or mask is None or rows.min() < 0 or cols.min() < 0
                 or rows.max() >= mask.shape[0] or cols.max() >= mask.shape[1] or not mask[rows, cols].all()):
             raise ValueError('grasp_points_outside_current_instance_mask')
+        if camera_id is not None:
+            depth = view['depth_m'][rows, cols]
+            if not (view['valid_depth'][rows, cols] & np.isfinite(depth) & (depth > 0)).all():
+                raise ValueError('grasp_view_depth_invalid')
     return points

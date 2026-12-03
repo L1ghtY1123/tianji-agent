@@ -444,10 +444,12 @@ class RobotRuntime:
                     'gripper_events': receipts, 'feedback': feedback}
         return self._motion([arm], generation, execute, motion_id=motion_id)
 
-    def execute_dual_trajectory(self, paths, dt, generation, *, execution_settings=None, motion_id=None):
+    def execute_dual_trajectory(self, paths, dt, generation, *, execution_settings=None, motion_id=None, arrival_tolerance_deg=None):
         settings = execution_settings or {}
+        if arrival_tolerance_deg is None:
+            arrival_tolerance_deg = float(np.rad2deg(settings.get('motion_position_tolerance_rad', .005)))
         return self._motion(['A', 'B'], generation, lambda: self.gateway.execute_trajectory_program(paths, dt, generation,
-            tolerance_deg=float(np.rad2deg(settings.get('motion_position_tolerance_rad', .005))),
+            tolerance_deg=arrival_tolerance_deg,
             arrival_timeout_s=settings.get('motion_settle_timeout_s', 3.)), motion_id=motion_id)
 
     def set_gripper(self, arm, closed, generation, *, execution_settings=None, motion_id=None):

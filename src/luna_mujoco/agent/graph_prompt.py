@@ -44,7 +44,7 @@ Use current relative predicates for present positions. For an explicitly histori
 and preserve the user's time and named reference in its value. History takes only its value; do not nest
 left_of under history. Combine it with a present condition using and. Use initial measurements for the original layout.
 Describe the initially visible attributes and locations in inventory as dated hypotheses.
-The second Responses call groups the first frame’s numbered boxes across cameras, assigns history and ranks task roles. The registrar alone allocates IDs. Use no Decisions for selection or history.
+Follow initial_instance_binding for cross-camera identity and task ordering. The registrar alone allocates permanent IDs. Use no Decisions for selection or history.
 Use proposal_refs only as hypotheses linking a selector to inventory proposals. Only declared subjects belong in scene_inventory. Do not generate synthetic tracking selectors for historical physical objects.
 Use selection.role for target/source/destination/support/reference. Task directions and ordinal order use the head image (camera 3): x right, y down, optical depth z away. Front means closer to the lens. Left-to-right = ascending x; above-to-below = ascending y; front-to-back = ascending z. The program verifies requested on/inside relations on current registered geometry. When the instruction gives no source, leave source_ref null.
 Compile spatial constraints into selection.predicate (and/or/not, robot_left/right, relative axes,
@@ -130,8 +130,7 @@ For all other destinations, verify_placement is an independent skill after relea
 checks all compiled relations and only then settles the item. For a marked area, the post-release
 Responses grouping call reports overlap for that same identified group and an observing camera.
 Depth independently measures support and directions. Never infer landing from a successful release.
-At initialization, compilation proposes boxes on the synchronized triplet. The second Responses call groups those numbered boxes,
-matches history, binds task roles and ranks current inputs. Each later semantic observation uses one Responses call for boxes and assignment.
+At initialization compile the graph once on the synchronized triplet. Follow initial_instance_binding to supply boxes and roles. After startup the graph is fixed. Later calls measure only the facts requested at its existing nodes.
 SAM3 segments inside those boxes. Only independently measured views contribute points. A valid singleton is enough.
 On an all-input batch check_remaining_inputs obtains a new frame after return. Its source coverage and ranking are reused by observe_scene.
 Only complete source coverage with EMPTY_CONFIRMED closes an unbounded batch. For ids/count, check the ledger.

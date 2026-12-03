@@ -85,6 +85,71 @@ def landing_witness(value, groups, target_id):
     return {'group': group, 'camera': 'NONE', 'verdict': 'not_confirmed'}
 
 
+def _validate_assignment(answer, current, selector_map, entities, inspect_source, evidence):
+    names, used_ids = set(), set()
+    accounted = [*answer['reject'], *answer['hold']]
+    for row in answer['groups']:
+        name, members, old = row['group'], row['members'], row['history']
+        if name in names or not members or not set(members) <= current.keys():
+            raise VisualDecisionError('invalid_responses_instance_group', evidence=evidence)
+        if len({current[k].camera_id for k in members}) != len(members) or len({current[k].scene_quote for k in members}) != 1:
+            raise VisualDecisionError('incompatible_responses_group_members', evidence=evidence)
+        if old in used_ids:
+            raise VisualDecisionError('duplicate_responses_history_assignment', evidence=evidence)
+        if old in entities:
+            used_ids.add(old)
+        names.add(name)
+        accounted.extend(members)
+    if sorted(accounted) != sorted(current):
+        raise VisualDecisionError('responses_box_accounting_mismatch', evidence=evidence)
+    for key, assigned in answer['selector_groups'].items():
+        if not set(assigned) <= names or len(set(assigned)) != len(assigned):
+            raise VisualDecisionError('invalid_responses_role_group', evidence=evidence)
+        if selector_map[key].selection.binding_mode == 'once' and len(assigned) > 1:
+            raise VisualDecisionError('ambiguous_responses_single_role', evidence=evidence)
+    if inspect_source and answer['source_state'] == 'NOT_REQUESTED':
+        raise VisualDecisionError('source_survey_not_answered', evidence=evidence)
+    if answer['source_state'] == 'EMPTY_CONFIRMED' and any(answer['selector_groups'][s.ref]
+            for s in selector_map.values() if s.selection.role == 'target'):
+        raise VisualDecisionError('responses_nonempty_source_declared_empty', evidence=evidence)
+    for row in answer['groups']:
+        row['proposals'] = [current[k].proposal_id for k in row['members']]
+
+
+def initial_scene_assignment(plan, capture, evidence, box_instances, role_instances, source_state):
+    """Turn the compiler's frame-local instance numbers into checked SAM3 proposal and role bindings."""
+    current = {}
+    groups = {}
+    held = []
+    for proposal in plan.scene_inventory:
+        number = box_instances[proposal.proposal_id]
+        if proposal.bbox is None:
+            if number is not None:
+                raise VisualDecisionError('initial_instance_requires_camera_box', evidence=evidence)
+            continue
+        key = proposal.proposal_id
+        current[key] = proposal
+        if number is None:
+            held.append(key)
+        else:
+            name = f'g{number}'
+            group = groups.setdefault(name, {'group': name, 'history': 'NEW', 'members': []})
+            group['members'].append(key)
+    roles = {s.ref: [f'g{n}' for n in numbers] for s, numbers in zip(plan.task_selectors, role_instances, strict=True)}
+    survey = plan.task.scope == 'all'
+    if not survey and source_state != 'NOT_REQUESTED':
+        raise VisualDecisionError('unexpected_initial_source_survey', evidence=evidence)
+    answer = {'groups': list(groups.values()), 'hold': held, 'reject': [], 'selector_groups': roles,
+              'source_state': source_state, 'request_hash': evidence['request_hash'], 'purpose': 'compile_task',
+              'observation_id': capture['observation_id'], 'generation': capture['generation']}
+    _validate_assignment(answer, current, {s.ref: s for s in plan.task_selectors}, {}, survey, evidence)
+    for selector in plan.task_selectors:
+        for name in roles[selector.ref]:
+            if current[groups[name]['members'][0]].scene_quote != selector.scene_quote:
+                raise VisualDecisionError('initial_role_instance_category_mismatch', evidence=evidence)
+    return answer
+
+
 def scene_assignments(client, capture, rows, entities, reference, selectors, *, instruction, task, bound_refs,
                       inspect_source, post_release, landing=None, subjects=(), empty_source_finishes=False, count_hold=False):
     boxes = {}
@@ -224,34 +289,7 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         current = _located_groups(answer, categories, evidence) if categories else boxes
         if categories:
             answer.update(reject=[], hold=[], camera_boxes=[row.model_dump(mode='json') for row in current.values()])
-        names, used_ids = set(), set()
-        accounted = [*answer['reject'], *answer['hold']]
-        for row in answer['groups']:
-            name, members, old = row['group'], row['members'], row['history']
-            if name in names or not members or not set(members) <= current.keys():
-                raise VisualDecisionError('invalid_responses_instance_group', evidence=evidence)
-            if len({current[k].camera_id for k in members}) != len(members) or len({current[k].scene_quote for k in members}) != 1:
-                raise VisualDecisionError('incompatible_responses_group_members', evidence=evidence)
-            if old in used_ids:
-                raise VisualDecisionError('duplicate_responses_history_assignment', evidence=evidence)
-            if old in entities:
-                used_ids.add(old)
-            names.add(name)
-            accounted.extend(members)
-        if sorted(accounted) != sorted(current):
-            raise VisualDecisionError('responses_box_accounting_mismatch', evidence=evidence)
-        for key, assigned in answer['selector_groups'].items():
-            if not set(assigned) <= names or len(set(assigned)) != len(assigned):
-                raise VisualDecisionError('invalid_responses_role_group', evidence=evidence)
-            if selector_map[key].selection.binding_mode == 'once' and len(assigned) > 1:
-                raise VisualDecisionError('ambiguous_responses_single_role', evidence=evidence)
-        if inspect_source and answer['source_state'] == 'NOT_REQUESTED':
-            raise VisualDecisionError('source_survey_not_answered', evidence=evidence)
-        if answer['source_state'] == 'EMPTY_CONFIRMED' and any(answer['selector_groups'][s.ref]
-                for s in selectors if s.selection.role == 'target'):
-            raise VisualDecisionError('responses_nonempty_source_declared_empty', evidence=evidence)
-        for row in answer['groups']:
-            row['proposals'] = [current[k].proposal_id for k in row['members']]
+        _validate_assignment(answer, current, selector_map, entities, inspect_source, evidence)
         if landing:
             answer['landing'] = landing_witness(answer['landing'], answer['groups'], landing['target_id'])
             answer['landing_context'] = landing

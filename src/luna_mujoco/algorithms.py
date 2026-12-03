@@ -235,17 +235,17 @@ class Algorithms:
         return self.perception.prepare_gripper_evidence(capture, arms, entities)
 
     @staticmethod
-    def _cloud_reference(target):
-        points = np.asarray(target["points_world_m"], dtype=np.float32)
+    def _cloud_reference(target, points=None):
+        points = np.ascontiguousarray(target["points_world_m"] if points is None else points, dtype=np.float32)
         if points.ndim != 2 or points.shape[1] != 3 or len(points) < 16 or not np.isfinite(points).all():
             raise AlgorithmError("target has insufficient measured depth", code="perception_depth_insufficient")
         return {"id": hashlib.sha256(points.tobytes()).hexdigest(), "frame": f"cloud:{target['id']}",
-                "point_count": len(points), "source": "rgbd_visible_surface"}
+                "point_count": len(points), "hash_frame": "world", "source": "rgbd_visible_surface"}
 
     @staticmethod
-    def _cloud_frame(target):
+    def _cloud_frame(points):
         """A numerical point-cloud origin, not an estimated physical object pose."""
-        points = np.asarray(target["points_world_m"], dtype=np.float64)
+        points = np.asarray(points, dtype=np.float64)
         if points.ndim != 2 or points.shape[1] != 3 or len(points) < 16 or not np.isfinite(points).all():
             raise AlgorithmError("target has insufficient measured depth", code="perception_depth_insufficient")
         frame = np.eye(4)
@@ -457,12 +457,6 @@ class Algorithms:
         return {**result, "generation": snapshot["generation"], "target_id": target_id,
                 "observation_id": snapshot["observation_id"], "exclusion_state": exclusion_state}
 
-    @staticmethod
-    def _graspgen_object_points(snapshot, target):
-        from .object_surface import current_mask_points
-
-        return current_mask_points(snapshot, target)
-
     def generate_grasps(self, snapshot, target_id, *, arm, candidate_count=200,
                         progress=None, cancelled=None):
         self._check_cancelled(cancelled)
@@ -475,12 +469,14 @@ class Algorithms:
         target = self._target(snapshot, target_id)
         if target.get('cad') is not None:
             return self._generate_cad_grasps(snapshot, target, arm)
-        reference = self._cloud_reference(target)
-        cloud_frame = self._cloud_frame(target)
-        inverse = np.linalg.inv(cloud_frame)
-        object_points = (self._graspgen_object_points(snapshot, target) @ inverse[:3, :3].T
-                         + inverse[:3, 3]).astype(np.float32)
-        camera = target['measurement_camera_selection']['selected_camera_id']
+        from .object_surface import current_mask_points, ranked_mask_views
+
+        selection = target['measurement_camera_selection']
+        camera = ranked_mask_views(selection['contributing_camera_ids'], selection['valid_depth_pixels_by_camera'])[0]
+        measured = current_mask_points(snapshot, target, camera_id=camera)
+        reference = self._cloud_reference(target, measured)
+        cloud_frame = self._cloud_frame(measured)
+        object_points = (measured - cloud_frame[:3, 3]).astype(np.float32)
         request = {"scene_points_camera_m": np.empty((0, 3), dtype=np.float32),
                    "object_points_camera_m": object_points, "gripper_config_id": "robotiq_2f_140"}
         candidates, batches = [], []
@@ -520,8 +516,8 @@ class Algorithms:
         all_generated = deepcopy(candidates)
         candidates = candidates[:candidate_count]
         return {"candidates": candidates, "all_generated_candidates": all_generated,
-                "graspgen_input_source": "associated_mask_rgbd", "camera_id": camera,
-                "surface_camera_ids": target['measurement_camera_selection']['contributing_camera_ids'],
+                "graspgen_input_source": "best_single_mask_rgbd", "camera_id": camera,
+                "surface_camera_ids": [camera],
                 "model": model, "frame": f"cloud:{target_id}",
                 'arm': arm, 'tool_profile_revision': TOOL_PROFILE['revision'],
                 'tcp_frame': TCP_FRAMES[arm],

@@ -116,6 +116,7 @@ class ResponsesCompiler(VisualAPI):
         self.original_task = None
         self._initial_key = None
         self._initial_plan = None
+        self.initial_assignment = None
         self.last_evidence = {}
         self._graph_proposal = None
 
@@ -123,12 +124,20 @@ class ResponsesCompiler(VisualAPI):
         """Start a new task without carrying its budget, identities, goal or cached responses."""
         self.budget = ResponsesBudget()
         self.original_task = None
+        self.initial_assignment = None
         self._initial_key = self._initial_plan = None
         self.last_evidence = {}
         self._graph_proposal = None
         self.cache.clear()
 
     def request(self, payload, capture, purpose, parse, *, model_call=None):
+        if purpose != 'compile_task':
+            if purpose not in {'scene_identity_and_roles', 'locate_and_assign_instances', 'evaluate_graph_condition',
+                               'verify_task_visual_conditions', 'verify_unpacking'}:
+                raise VisualDecisionError('unsupported_task_evidence_purpose')
+            return super().request(payload, capture, purpose, parse, model_call=model_call)
+        if self._initial_key is not None:
+            raise VisualDecisionError('task_graph_already_compiled')
         audit = self.audit
         self._graph_proposal = None
 
@@ -161,6 +170,8 @@ class ResponsesCompiler(VisualAPI):
         key = (capture['observation_id'], capture.get('generation'), instruction)
         if self._initial_plan is not None and key == self._initial_key:
             return self._initial_plan.model_copy(deep=True)
+        if self._initial_key is not None:
+            raise VisualDecisionError('task_graph_already_compiled')
         catalog = skill_catalog(self.registry)
         regions = self.configured_regions if configured_regions is None else configured_regions
         context = {'instruction': instruction, 'skill_catalog': catalog,
@@ -218,6 +229,29 @@ class ResponsesCompiler(VisualAPI):
             context['compilation_memory'] = self.compilation_memory.snapshot(catalog)
         schema = response_schema(model, catalog)
         schema['properties']['graph'] = {'anyOf': [TransferRoot.model_json_schema(), schema['properties']['graph']]}
+        combine_instances = not self.memory_reference.get('entities')
+        if combine_instances:
+            from .scene_grounding import SOURCE_STATES
+
+            proposal = schema['$defs']['SceneProposal']
+            proposal['properties']['instance'] = {'type': ['integer', 'null'], 'minimum': 1,
+                'description': 'Frame-local physical object number shared across views. Null for an ambiguous box.'}
+            proposal['required'].append('instance')
+            selector = schema['$defs']['TaskSelector']
+            selector['properties']['instances'] = {'type': 'array', 'items': {'type': 'integer', 'minimum': 1},
+                'description': 'Frame-local instances selected for this role in task order. Empty if none are identifiable.'}
+            selector['required'].append('instances')
+            schema['properties']['source_state'] = {'type': 'string', 'enum': list(SOURCE_STATES)}
+            schema['required'].append('source_state')
+            protocol['initial_instance_binding'] = (
+                'This is a fresh task. In the same response group visible boxes by physical instance number, '
+                'at most one box per camera per instance. Use the head to resolve left/right and the wrists for detail. '
+                'Keep identical-looking separate objects distinct. Assign the matching numbers to each selector, respecting '
+                'source, ordinal and region. Preserve requested order; for all with no stated order put the most accessible first. '
+                'scope=all requires HAS_MATCH, EMPTY_CONFIRMED only for a fully visible empty source, or NOT_COVERED. '
+                'For every other scope use NOT_REQUESTED. The program allocates permanent IDs after measuring masks.')
+        else:
+            protocol['initial_instance_binding'] = 'Active prior identities exist. Supply camera boxes for the dated-reference comparison.'
         root_task = deepcopy(schema['$defs']['TaskSpec'])
         # The original instruction is an immutable input. Fill it from the frozen request.
         del root_task['properties']['instruction']
@@ -360,6 +394,11 @@ class ResponsesCompiler(VisualAPI):
                                           'responses_call_limit': 1}
                     return result
                 revision_allowed = True
+                if combine_instances:
+                    box_instances = {f'p{i}': row.pop('instance') for i, row in enumerate(
+                        self._graph_proposal['scene_inventory'], 1)}
+                    role_instances = [row.pop('instances') for row in self._graph_proposal['task_selectors']]
+                    source_state = self._graph_proposal.pop('source_state')
                 self._graph_proposal['task']['instruction'] = context['instruction']
                 for i, proposal in enumerate(self._graph_proposal['scene_inventory'], 1):
                     proposal['proposal_id'] = f'p{i}'
@@ -455,6 +494,11 @@ class ResponsesCompiler(VisualAPI):
                     evidence={'validation_errors': details, 'rejected_proposal': rejected,
                               'validation_paths': paths,
                               'graph_revision_allowed': False}) from None
+            if combine_instances:
+                from .scene_grounding import initial_scene_assignment
+
+                self.initial_assignment = initial_scene_assignment(
+                    result, capture, evidence, box_instances, role_instances, source_state)
             self._graph_proposal = result.model_dump(mode='json')
             self.last_evidence = {**evidence, 'responses_calls_used': self.budget.used,
                                   'subgraph_library': protocol['subgraph_library'],

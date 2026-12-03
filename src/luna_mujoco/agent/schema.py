@@ -38,8 +38,8 @@ class CameraBox(StrictModel):
 class DeclaredObject(StrictModel):
     scene_quote: str = Field(min_length=1, description='Use the exact task phrase or a description grounded in visible boxes.')
     kind: Literal['table', 'bin', 'marker', 'object']
-    color: ColorName = Field(description='Color observed in the images or explicitly requested, else unknown. Keep its wording in color_quote.')
-    color_quote: str | None = Field(default=None, description='Exact color word from scene_quote, or null if unspecified.')
+    color: ColorName = Field(description='Color measured visually or given in the task, else unknown.')
+    color_quote: str | None = Field(default=None, description='Exact color word when scene_quote names it. Null is valid for color seen only in a current camera box.')
     declared_count: int | None = Field(default=None, ge=1, description='Explicit object count in scene_quote, else null.')
 
     segmentation_prompt: str = Field(min_length=1, max_length=256, description='Short natural English object noun with intrinsic declared visual qualifiers. Omit initial location, count and support so moved subjects remain retrievable. CAD is metadata: use black mechanical part for a black CAD object. Omit articles and inferred colors.')
@@ -48,9 +48,8 @@ class DeclaredObject(StrictModel):
 
     @model_validator(mode='after')
     def explicit_color(self):
-        if self.color == 'unknown' and self.color_quote is None:
-            return self
-        if self.color == 'unknown' or not self.color_quote or self.color_quote not in self.scene_quote:
+        if self.color_quote is not None and (self.color == 'unknown' or not self.color_quote.strip()
+                                             or self.color_quote not in self.scene_quote):
             raise ValueError('declared_color_requires_scene_quote')
         return self
 
@@ -195,6 +194,9 @@ class InitialPlan(StrictModel):
         if task is not None:
             if not set(object_task_specs(graph)) <= set(task.target_refs):
                 raise ValueError('object_task_outside_candidate_objects')
+            for spec in (task, *(s.task for s in graph.subgraphs if s.task is not None)):
+                if any(not clause.strip() or clause not in task.instruction for clause in spec.visual_completion_conditions):
+                    raise ValueError('visual_completion_requires_task_clause')
             for scope in (graph, *graph.subgraphs):
                 for node in scope.nodes:
                     if node.type == 'router' and (not node.condition.strip() or node.condition not in task.instruction):
@@ -219,6 +221,8 @@ class InitialPlan(StrictModel):
             for selector in self.task_selectors:
                 selector.proposal_refs = tuple(key for key in selector.proposal_refs if key not in wrist_tables)
         visible = {p.scene_quote for p in self.scene_inventory if p.bbox}
+        if any(d.color != 'unknown' and d.color_quote is None and d.scene_quote not in visible for d in self.declared_objects):
+            raise ValueError('unseen_color_requires_text_evidence')
         allowed = all(q in action or q in visible for q in declared)
         if len(declared) != len(self.declared_objects) or not allowed:
             raise ValueError('scene_class_requires_unique_exact_scene_quote')

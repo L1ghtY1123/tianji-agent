@@ -14,6 +14,7 @@ import numpy as np
 from pydantic import BaseModel
 
 from .observation_motion import (
+    OBSERVATION_RETURN_TOLERANCE_DEG,
     near_observation_goal,
     initial_view_evidence,
     observation_poses,
@@ -154,7 +155,7 @@ class Runner:
                      'Responses 图分支条件' if summary['purpose'] == 'evaluate_graph_condition' else
                      'Responses 拆包产物与原包装' if summary['purpose'] == 'verify_unpacking' else
                      'Responses 额外视觉验收' if summary['purpose'] == 'verify_task_visual_conditions' else
-                     'Responses 初始任务编排' if summary['purpose'] == 'compile_task' else f"Responses {summary['purpose']}")
+                     'Responses 首帧编排与场景定位' if summary['purpose'] == 'compile_task' else f"Responses {summary['purpose']}")
         if evidence.get('missing_required_subjects'):
             summary['missing_required_subjects'] = evidence['missing_required_subjects']
             title = 'Responses 首帧未见任务所需物体'
@@ -1587,7 +1588,7 @@ class Runner:
         self.state['facts']['place_evidence_pending'] = False
         return result
 
-    async def dispatch_observation_path(self, context, scene, plan, stage, **validation):
+    async def dispatch_observation_path(self, context, scene, plan, stage, *, arrival_tolerance_deg=None, **validation):
         paths = {arm: np.asarray(plan['paths'][arm], dtype=float) for arm in ('A', 'B')}
         if len(paths['A']) != len(paths['B']):
             raise ValueError('dual_trajectory_sample_counts_differ')
@@ -1605,7 +1606,7 @@ class Runner:
             await self.verify_scene(context)
             return await self.execution_stage(context, stage, self.motor,
                 self.simulation.execute_dual_trajectory, checked, plan['dt'],
-                execution_settings=context['planning_settings'], motion_id=motion_id)
+                execution_settings=context['planning_settings'], arrival_tolerance_deg=arrival_tolerance_deg, motion_id=motion_id)
 
     async def move_to_observe(self, context, *, joint_goals=None):
         if context.get("holding") or self.holding_state is not None:
@@ -1636,7 +1637,8 @@ class Runner:
                 plan = await self.call_algorithm(self.algorithms.plan_dual_observation_motion,
                     self.measured_state(context), motion_scene, poses,
                     planning_settings=context["planning_settings"])
-                results = await self.dispatch_observation_path(context, motion_scene, plan, 'observe_pose_AB')
+                results = await self.dispatch_observation_path(context, motion_scene, plan, 'observe_pose_AB',
+                    arrival_tolerance_deg=OBSERVATION_RETURN_TOLERANCE_DEG if joint_goals is None else None)
             # Keep the prior world for collision checks until a complete
             # fresh scene replaces it. It must not authorize manipulation.
             self.spatial_memory.invalidate([])

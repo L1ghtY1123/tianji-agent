@@ -1,6 +1,6 @@
 {
   "id": "move_to_observe",
-  "description": "Check both arms against the configured observation pose. With empty hands and a current map, execute a collision-checked return only if a joint differs by more than one degree. A physically completed Base return establishes the new observation view.",
+  "description": "Check both arms against the configured observation pose. With empty hands and a current map, execute a collision-checked return only if a joint differs by more than three degrees. A physically completed Base return establishes the new observation view.",
   "inputs": [
     "current_robot_feedback",
     "latest_collision_scene",

@@ -269,6 +269,12 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             # The local map inherits all unchanged obstacles; there is no identity question on this exposure.
             assignment = {'groups': [], 'hold': [], 'reject': [], 'selector_groups': {},
                 'source_state': 'NOT_REQUESTED', 'request_hash': None, 'observation_id': frame[1], 'generation': frame[0]}
+        elif first_frame and not count_hold and controller.compiler.initial_assignment is not None:
+            seed = controller.compiler.initial_assignment
+            if (seed['generation'], seed['observation_id']) != frame:
+                raise DiagnosticError('initial_assignment_frame_changed', {'observation_id': frame[1]})
+            assignment = {**seed, 'selector_groups': {s.ref: seed['selector_groups'][s.ref] for s in proposals},
+                          'source_state': seed['source_state'] if source_requested else 'NOT_REQUESTED'}
         elif (not locate and prior_result.get('key', ())[:4] == frame_state[:4]
               and (landing is None or prior_result['key'] == frame_state)):
             assignment = prior_result['answer']

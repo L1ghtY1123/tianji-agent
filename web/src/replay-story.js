@@ -8,7 +8,7 @@ const PURPOSES = {
   object_held: '夹持检查', held_object_is_target: '持物目标身份',
   scene_identity_and_roles: '跨视角分组、原件和任务角色判定',
   locate_and_assign_instances: '当前框、实例身份与任务角色',
-  current_camera_boxes: '当前三相机框选', compile_task: '理解任务并生成总编排', revise_graph: '根据新事件修订总编排',
+  current_camera_boxes: '当前三相机框选', compile_task: '首帧任务编排与场景定位',
   current_instance_correspondence: '跨相机掩码对应', instance_temporal: '跨时刻实例对应',
   instance_archive: '历史档案身份恢复', instance_novelty: '新实例确认',
   initialize_objects: '登记初始实例与任务图', associate_objects: '关联当前观测与时间记忆',

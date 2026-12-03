@@ -8,8 +8,8 @@
     "unknown"
   ],
   "id": "ground_task",
-  "description": "第二轮 Responses 对三机框分组、匹配活动历史并输出任务角色；登记器提交当前实测身份。",
-  "capability": "第二轮 Responses 对三机框分组、匹配活动历史并输出任务角色；登记器提交当前实测身份。",
+  "description": "普通新任务直接使用初始 Responses 给出的三路框、同物分组、任务角色和顺序。已有活动历史 ID 时单独核对历史，按初始数量原地结束的分支单独核验计数。登记器校验同帧分组并在 SQLite 分配永久 ID。后续按原图节点申请所需的当前观测事实。",
+  "capability": "普通新任务直接使用初始 Responses 给出的三路框、同物分组、任务角色和顺序。已有活动历史 ID 时单独核对历史，按初始数量原地结束的分支单独核验计数。登记器校验同帧分组并在 SQLite 分配永久 ID。后续按原图节点申请所需的当前观测事实。",
   "inputs": [
     "scene_inventory",
     "compiled_selection_rules",

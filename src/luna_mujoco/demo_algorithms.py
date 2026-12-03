@@ -147,14 +147,15 @@ class DemoAlgorithms(Algorithms):
             result["sampling_input_digest"] = digest.hexdigest()
             # Identity and frame origin retain the measured cloud separately.
             # The inference digest/count describe the exact submitted array.
-            result["measured_cloud_reference"] = result["cloud"]
+            result["measured_cloud_reference"] = self._cloud_reference(target)
             input_points = graspgen_request["object_points_camera_m"]
             result["cloud"] = {
                 "id": hashlib.sha256(input_points.tobytes()).hexdigest(),
                 "frame": f"cloud:{target_id}", "hash_frame": f"cloud:{target_id}",
                 "point_count": len(input_points),
                 "source": input_source,
-                "measured_point_count": len(target["points_world_m"]),
+                "measured_point_count": len(input_points),
+                "camera_id": result["camera_id"],
                 "synthetic_point_count": 0}
         all_generated = result.pop('all_generated_candidates', result['candidates'])
         candidates, evidence = prepare_grasp_candidates(all_generated,

@@ -85,13 +85,11 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
       && event.data?.details?.rejected_proposal);
     const responses = events.filter(event => event.kind === 'vision_model_call'
       && event.data?.endpoint?.endsWith('/responses'));
-    const boxCalls = responses.filter(event => event.data.purpose === 'current_camera_boxes');
-    const evidenceLabels = {current_camera_boxes: '三相机框选', scene_identity_and_roles: '实例关联与任务角色',
-      locate_and_assign_instances: '框选、实例关联与任务角色', update_object_memory: '物体记忆更新'};
+    const evidenceLabels = {current_camera_boxes: '三相机框选', scene_identity_and_roles: '实例或初始数量核验',
+      locate_and_assign_instances: '当前实例、任务角色及空间证据', update_object_memory: '物体记忆更新',
+      evaluate_graph_condition: '当前分支条件', verify_task_visual_conditions: '额外视觉验收', verify_unpacking: '加工结果核验'};
     const evidenceCalls = responses.filter(event => Object.hasOwn(evidenceLabels, event.data.purpose));
-    const jointCalls = responses.filter(event => event.data.purpose === 'locate_and_assign_instances');
-    const associations = evidenceCalls.filter(event => event.data.purpose === 'scene_identity_and_roles');
-    const proposals = responses.filter(event => !Object.hasOwn(evidenceLabels, event.data.purpose));
+    const proposals = responses.filter(event => event.data.purpose === 'compile_task');
     const sources = [...(proposals.length ? proposals : rejected.slice(0, 1)), ...accepted];
     container.replaceChildren(element(container, 'p', sources.length ? '正在读取归档编排…' : '此实验尚未归档 Responses 编排。', 'muted'));
     const versions = await Promise.all(sources.map(async (event, index) => {
@@ -132,12 +130,10 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
         validationErrors ??= value?.validation_errors ?? value?.details?.validation_errors;
       } catch (failure) { error = failure.message; }
       const end = index + 1 < sources.length ? events.indexOf(sources[index + 1]) : events.length;
-      const attempt = event.data?.model_call?.attempt ?? 0;
-      const draft = attempt ? `开局 Responses 图修订 ${attempt}` : '开局 Responses 初稿';
-      const result = validationErrors ? '校验未通过' : event.data?.error ? '编排失败' : '已校验完整编排 · 实例未绑定';
+      const result = validationErrors ? '校验未通过' : event.data?.error ? '编排失败' : '已校验编排';
       return { event, path, graph, bindings, original, error, proposed, validationErrors, templates, templateArchive,
         execution: proposed ? null : events.slice(0, end),
-        title: `${event.kind === 'terminal_recovery_started' ? '系统失败回位图' : proposed ? `${draft} · ${result}` : '执行图 · 已绑定永久 ID'} · 事件 #${event.id}` };
+        title: `${event.kind === 'terminal_recovery_started' ? '系统失败回位图' : proposed ? `开局 Responses · ${result}` : '执行图'} · 事件 #${event.id}` };
     }));
     if (operation !== revision || !versions.length) return;
     // Execution graphs retain the declaration labels from their archived model
@@ -151,10 +147,9 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
     }
     container.replaceChildren();
     const executionStart = events.findIndex(event => event.kind === 'policy_node_started');
-    const duringExecution = proposals.filter(event => executionStart >= 0 && events.indexOf(event) > executionStart).length;
-    container.append(element(container, 'p', executionStart < 0
-      ? `Responses ${proposals.length} 次；尚无工作流节点执行记录。初稿与修订版本分别保留。`
-      : `Responses：开局编译 ${proposals.length - duringExecution} 次（含图校验修订），执行中编排 ${duringExecution} 次，单独框选 ${boxCalls.length} 次，编号图关联 ${associations.length} 次，联合框选与关联 ${jointCalls.length} 次。第一个 graph 节点从事件 #${events[executionStart].id} 开始。`, 'graph-view-note'));
+    const start = executionStart < 0 ? '' : ` · 首个执行节点在事件 #${events[executionStart].id}`;
+    container.append(element(container, 'p',
+      `开局编排 ${proposals.length} 次 · 独立视觉取证 ${evidenceCalls.length} 次${start}`, 'graph-view-note'));
     for (const call of evidenceCalls) {
       const params = new URLSearchParams({view: 'observations', run: runId,
         observation: call.data.observation_id ?? `request-${call.id}`, call: String(call.id)});

@@ -77,12 +77,12 @@ class TaskSpec(StrictModel):
         'Exact user placement clauses that the fixed operator TCP and bound release-mode orientation cannot satisfy. '
         'Nonempty requires supported=false. No runtime language judgment or coordinate search.'))
     visual_completion_conditions: tuple[str, ...] = Field(default=(), description=(
-        'Only EXTRA current visual conditions not already proved by verify_grasp/verify_release/verify_unpack receipts. '
+        'Copy verbatim only EXTRA visual conditions explicitly requested by the operator. '
         'Do not repeat delivery, processing, count, ordering or robot posture. Empty for ordinary transfer/unpack tasks.'))
     selection_order: Literal['visual', 'explicit', 'left_to_right', 'right_to_left'] = Field(description=(
         'Use left_to_right or right_to_left for requested spatial execution order across multiple objects. '
         'A single m-th object instead uses an ordinal selector and scope ids. Use explicit for ordered refs. Otherwise use visual: '
-        'The second Responses call ranks eligible current objects from database-backed candidates each round. '
+        'Initial grounding ranks current matches. A later source survey ranks the newly observed candidates. '
         'An initial proposal order is not an execution queue.'))
     processing: tuple[str, ...] = Field(description=(
         'Required object transformations only, declared processing_effect=true in the skill catalog. '

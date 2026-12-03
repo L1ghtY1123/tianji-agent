@@ -199,16 +199,18 @@ export function candidateRows(replay) {
 export function candidateCloudSources(replay) {
   const sources = [];
   const available = reference => Array.isArray(reference) || reference?.type === 'ndarray';
+  const cameraNames = {'1': '右腕', '2': '左腕', '3': '头部'};
+  const camera = cameraNames[replay.graspgen_input_cloud?.camera_id];
   const composition = {
+    best_single_mask_rgbd: [camera ?? '单视角', '从合格掩码中选取有效深度像素最多的一路。点云中心和模型输入均由该路实测点计算。'],
     height_completed: ['测量 + 先验补全', '真实提交数组包含测量点和按高度先验构造的点，不是全部实测。'],
     associated_mask_rgbd: ['实测点', '该实例当帧掩码内的实测深度点。T_world_cloud 将请求点还原到世界系。'],
     measured: ['实测点', '真实提交数组使用测量点；按归档的 T_world_cloud 还原世界坐标。'],
   }[replay.graspgen_input_source] ?? ['构成未归档', '使用归档的真实请求数组；输入构成未归档，无法断言全部为实测。'];
   const contributions = replay.measurement_camera_selection?.contributed_points_by_camera;
   if (contributions && replay.graspgen_input_source === 'associated_mask_rgbd') {
-    const names = {'1': '右腕', '2': '左腕', '3': '头部'};
     composition[1] += ' 去重后' + Object.entries(contributions)
-      .map(([camera, count]) => `${names[camera] ?? camera} ${count} 点`).join('，') + '。';
+      .map(([camera, count]) => `${cameraNames[camera] ?? camera} ${count} 点`).join('，') + '。';
   }
   if (replay.T_world_cloud) {
     for (const [id, title, key] of [

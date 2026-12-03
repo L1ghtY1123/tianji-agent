@@ -10,6 +10,10 @@ import numpy as np
 from .geometry import rigid_matrix
 
 
+# Maximum supported arrival tolerance in the Base joint trajectory command.
+OBSERVATION_RETURN_TOLERANCE_DEG = 3.
+
+
 def collision_mapping_scope(observation, feedback, *, initialized=False):
     from .collision_objects import CAPTURE_JOINT_DRIFT_DEG, capture_joint_errors_deg, measured_arm_joints
 
@@ -165,7 +169,7 @@ def near_observation_goal(feedback, goals):
     """An optional shortcut before sending a return motion."""
 
     # Include the boundary after converting configured angles to radians.
-    tolerance = np.deg2rad(1. + 1e-9)
+    tolerance = np.deg2rad(OBSERVATION_RETURN_TOLERANCE_DEG + 1e-9)
     for arm, goal in goals.items():
         joints = np.asarray(feedback.get('arms', {}).get(arm, {}).get('joints_rad'), dtype=float)
         if joints.shape != (7,) or not np.allclose(joints, goal, atol=tolerance, rtol=0):

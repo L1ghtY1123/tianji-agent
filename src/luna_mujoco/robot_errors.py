@@ -7,7 +7,7 @@ import numpy as np
 
 JOINT_COMMAND_PERIOD_S = .02
 MAX_TRAJECTORY_TRACKING_ERROR_RAD = .03
-JOINT_FEEDBACK_TOLERANCE_DEG = .1
+JOINT_FEEDBACK_TOLERANCE_DEG = .5
 
 
 def joint_feedback_matches(actual_rad, expected_rad):

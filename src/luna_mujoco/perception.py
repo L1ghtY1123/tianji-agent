@@ -208,9 +208,19 @@ def _estimate_object(group, table, *, color='unknown', observation_provenance=No
     from .object_surface import measured_mask_surface
 
     provenance = deepcopy(observation_provenance or {})
+    depth_counts = {}
+    for entry in group:
+        camera = entry['camera_id']
+        if views is None:
+            depth_counts[camera] = len(entry['points'])
+        else:
+            view = views[camera]
+            mask = entry['silhouette_mask']
+            depth_counts[camera] = int(np.count_nonzero(
+                mask & view['valid_depth'] & np.isfinite(view['depth_m']) & (view['depth_m'] > 0)))
     try:
         points, camera_ids, pixels_rc, selection, assumptions = measured_mask_surface(
-            group, table, provenance, fuse_views=fuse_views)
+            group, table, provenance, fuse_views=fuse_views, depth_counts=depth_counts)
     except ValueError as error:
         raise PerceptionError(str(error)) from error
     identifier = group[0]['entity_id']
@@ -222,16 +232,6 @@ def _estimate_object(group, table, *, color='unknown', observation_provenance=No
     point_sources = {'source': 'associated_mask_rgbd', 'frame': 'world', 'instance_id': identifier,
                      'camera_ids': _readonly(camera_ids), 'pixels_rc': _readonly(pixels_rc),
                      'generation': provenance['generation'], 'observation_id': provenance['observation_id']}
-    depth_counts = {}
-    for entry in group:
-        camera = entry['camera_id']
-        if views is None:
-            depth_counts[camera] = len(entry['points'])
-        else:
-            view = views[camera]
-            mask = entry['silhouette_mask']
-            depth_counts[camera] = int(np.count_nonzero(
-                mask & view['valid_depth'] & np.isfinite(view['depth_m']) & (view['depth_m'] > 0)))
     entries = [entry for entry in group if entry['camera_id'] in contributing]
     result = {"id": identifier, "kind": kind, "color": color,
               "visible_centroid_world": centroid, "position": list(centroid),
