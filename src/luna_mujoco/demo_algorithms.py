@@ -10,7 +10,7 @@ import numpy as np
 import yaml
 
 from .algorithms import AlgorithmError, Algorithms
-from .demo_grasp import prepare_grasp_candidates
+from .demo_grasp import prepare_graspgen_candidates
 from .demo_placement import fixed_release_goal
 from .demo_sampling import grasp_candidate_count
 from .geometry import TCP_FRAMES, front_tcp_offset, rigid_matrix
@@ -158,19 +158,25 @@ class DemoAlgorithms(Algorithms):
                 "camera_id": result["camera_id"],
                 "synthetic_point_count": 0}
         all_generated = result.pop('all_generated_candidates', result['candidates'])
-        candidates, evidence = prepare_grasp_candidates(all_generated, arm=arm,
-            planning_settings=settings.model_dump(),
-            target_surface=None if offline else target['points_world_m'],
-            uncertainty_m=None if offline else target['uncertainty_m'])
-        if not candidates:
-            if evidence['rejected_candidates'] and all(
-                    row['reason'] == 'grasp_tcp_axis_limit' for row in evidence['rejected_candidates']):
-                raise AlgorithmError('No candidate passed the executing arm TCP axis limits',
-                                     code='no_grasp_within_tcp_axis_limits', details=evidence)
-            raise AlgorithmError('No measured grasp passed both the TCP axis and physical jaw checks',
-                code='no_tianji_contact_candidate', details=evidence)
+        if offline:
+            # The library already expresses each grasp at this arm's finger-front TCP.
+            candidates = result['candidates']
+            evidence = {'input_count': len(all_generated), 'prepared_count': len(candidates),
+                        'candidate_order': 'cad_library_order', 'rejected_candidates': [],
+                        'operation_order': ['registered_cad_arm_library', 'official_plan_grasp_goalset']}
+        else:
+            candidates, evidence = prepare_graspgen_candidates(
+                all_generated, arm=arm, planning_settings=settings,
+                target_surface=target['points_world_m'], uncertainty_m=target['uncertainty_m'])
+            if not candidates:
+                if evidence['rejected_candidates'] and all(
+                        row['reason'] == 'grasp_tcp_axis_limit' for row in evidence['rejected_candidates']):
+                    raise AlgorithmError('No candidate passed the executing arm TCP axis limits',
+                                         code='no_grasp_within_tcp_axis_limits', details=evidence)
+                raise AlgorithmError('No measured grasp passed both the TCP axis and physical jaw checks',
+                                     code='no_tianji_contact_candidate', details=evidence)
         replay = {"stage": "before_ik", "target_id": target_id, "sampling_round": sampling_round,
-            "all_generated_candidates": all_generated, "prepare_all_generated": True,
+            "all_generated_candidates": all_generated, "prepare_all_generated": not offline,
             "requested_candidate_count": candidate_count, "raw_candidate_count": result["raw_candidate_count"],
             "measured_points_world_m": np.asarray(target["points_world_m"]).copy(),
             "T_world_cloud": result.get("T_world_cloud"), "candidates_before_ik": candidates,

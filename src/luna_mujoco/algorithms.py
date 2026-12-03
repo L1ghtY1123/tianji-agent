@@ -19,6 +19,9 @@ from .planning_settings import PlanningSettings
 from .trajectory_postprocessing import build_execution_phases
 
 
+GRASPGEN_CANDIDATE_COUNT = 400
+
+
 class AlgorithmError(RuntimeError):
     def __init__(self, message, *, code="algorithm_error", details=None):
         super().__init__(message)
@@ -457,7 +460,7 @@ class Algorithms:
         return {**result, "generation": snapshot["generation"], "target_id": target_id,
                 "observation_id": snapshot["observation_id"], "exclusion_state": exclusion_state}
 
-    def generate_grasps(self, snapshot, target_id, *, arm, candidate_count=200,
+    def generate_grasps(self, snapshot, target_id, *, arm, candidate_count=GRASPGEN_CANDIDATE_COUNT,
                         progress=None, cancelled=None):
         self._check_cancelled(cancelled)
         if type(candidate_count) is not int or not 1 <= candidate_count <= 1000:

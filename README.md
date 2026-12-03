@@ -265,7 +265,7 @@ VLA 效果定义统一来自 resources/vla_unpack.json 的 effect：粉色包装
 
 身份问题明确写出当前 mask、待比较永久实例和该实例的日期参考描述。已确认同采集位置与历史位置分开措辞；容器与内容物即使框重叠也不是同一实例。RGB、掩码、深度和状态不变，只修改问题表述；二值结果按较大概率采用，正例与反例共同验证。
 
-Responses 只编排已注册技能并填写其任务参数，不能修改技能实现、抓姿补偿或数值规划设置。generate_grasps 不接受模型调参字段；CAD 离线抓姿默认额外伸入 0 mm。GraspGen 的实测点云抓姿候选转换到执行臂 RAG 指端，沿局部 +Z 默认伸入 10 mm（可调 0–20 mm），按候选位姿检查实测点是否落在天机夹爪的张开范围内。指垫带内须有实测深度，且沿闭合轴的两端都在张开指垫内沿之间。盒内、盒外都按 GraspGen 分数顺序分批进行 IK 和碰撞检查。抓取前使能执行臂，持物核验和放置规划期间持续保持，放置撤退结束后下使能。夹爪反馈稳定后继续下一段，默认额外停留 0 秒。
+Responses 只编排已注册技能并填写其任务参数，不能修改技能实现、抓姿补偿或数值规划设置。generate_grasps 不接受模型调参字段；CAD 离线抓姿使用库中标定的抓取深度。GraspGen 的实测点云抓姿候选转换到执行臂 RAG 指端，沿局部 +Z 默认伸入 10 mm（可调 0–20 mm），按候选位姿检查实测点是否落在天机夹爪的张开范围内。指垫带内须有实测深度，且沿闭合轴的两端都在张开指垫内沿之间。盒内、盒外都按 GraspGen 分数顺序分批进行 IK 和碰撞检查。抓取前使能执行臂，持物核验和放置规划期间持续保持，放置撤退结束后下使能。夹爪反馈稳定后继续下一段，默认额外停留 0 秒。
 
 
 
@@ -332,7 +332,7 @@ Responses 按当前三图、任务角色、历史参考和动作回执分组、�
 ## 2026-11-12 association and planning update
 
 
-For an unknown object, one generation node combines two native 100-candidate GraspGen batches on the same cloud, sorts all 200 by score, and filters the executing arm’s TCP axes and physical jaw opening before planning. Each cuRoboV2-Fast grasp request contains the configured grasp_goalset_size ranked candidates. Fully rejected candidates are removed, later batches remain available, and the first grasp that passes all numerical checks ends planning. After a confirmed table release, voxel geometry retains its occupied cells with stale provenance until graph-controlled RGBD remapping.
+For an unknown object, one generation node combines four native 100-candidate GraspGen batches on the same cloud, sorts all 400 by score, and filters the executing arm’s TCP axes and physical jaw opening before planning. Each cuRoboV2-Fast grasp request contains the configured grasp_goalset_size ranked candidates. Fully rejected candidates are removed, later batches remain available, and the first grasp that passes all numerical checks ends planning. After a confirmed table release, voxel geometry retains its occupied cells with stale provenance until graph-controlled RGBD remapping.
 
 Command-validation profiling isolated 15-22 seconds in full closure-range lift sweeps after an early collision. Validation now stops on a proven invalid chunk and records partial evaluation. Successful paths still complete all checks. Coverage bounds use the same numerical inputs in bounded chunks, including each next endpoint.
 
@@ -359,7 +359,7 @@ verify_grasp 在抬升后读取执行臂的 Base 实测开度。超过 10000 判
 
 未知物体按闭爪时的实测 TCP 变换 OBB 的八个角点，用分块外接球覆盖盒体，沿用本次抓取绑定的永久 ID。
 
-GraspGen 候选按执行臂转换到实际 Tianji 指端 TCP，沿指端局部 +Z 前移配置的距离（默认 10 mm），保持该臂换算后的朝向。GraspGen 与 CAD 都先对照基座筛选执行臂的指端轴向。默认左臂 TCP +X 距基座 −Y、右臂 +X 距 +Y 均在 60° 内。TCP +Z 距正前到正下这段扇区最多 30°，向本臂外侧偏出基座前后竖直平面最多 20°。合格抓姿保留原朝向和分数顺序。 同一物体从抓取前开爪到放置后撤退共用一次位置模式使能。放置下降期间维持原夹持命令，到达释放点后按实测关节角复核张开和撤退。CAD 使用离线抓姿。可行性由 cuRoboV2-Fast 的 IK、机器人自身及环境碰撞、实际 FK 与目标位姿误差检查决定。抓取 Lift 仍沿世界 +Z 150 mm，并用公开 FK 检查插值点的横向偏移和提升高度。Lift 完成并通过持物核验后建立 attachment。
+GraspGen 候选按执行臂转换到实际 Tianji 指端 TCP，沿指端局部 +Z 前移配置的距离（默认 10 mm），保持该臂换算后的朝向。GraspGen 候选先对照基座筛选执行臂的指端轴向。默认左臂 TCP +X 距基座 −Y、右臂 +X 距 +Y 均在 60° 内。TCP +Z 距正前到正下这段扇区最多 30°，向本臂外侧偏出基座前后竖直平面最多 20°。合格抓姿保留原朝向和分数顺序。 同一物体从抓取前开爪到放置后撤退共用一次位置模式使能。放置下降期间维持原夹持命令，到达释放点后按实测关节角复核张开和撤退。CAD 取执行臂的全部离线抓姿，按实测物体位姿变换到基座后，直接交给规划器。可行性由 cuRoboV2-Fast 的 IK、机器人自身及环境碰撞、实际 FK 与目标位姿误差检查决定。抓取 Lift 仍沿世界 +Z 150 mm，并用公开 FK 检查插值点的横向偏移和提升高度。Lift 完成并通过持物核验后建立 attachment。
 
 Decisions 输入以实际发送图片的顺序编号，每张图标明相机角色、观测 ID、代次、时刻、CURRENT/历史/静态目录角色及归一化框坐标约定。当前图片与请求采集绑定检查通过后才发送。跨时刻身份选项给出当前与历史实例之间的一对一指派，同一帧约束一对一。裁剪和单主体掩码元数据只列出本图主体。支撑或包含证明绑定当帧几何，放置核验读取本次执行绑定的目标和目的地，逐物体完成条件绑定对应目标及子任务。回放同时显示选项代码、完整选项概率分布及单独的 confidence 字段。
 

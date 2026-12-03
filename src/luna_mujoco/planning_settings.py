@@ -120,16 +120,15 @@ class PlanningSettings(BaseModel):
     motion_settle_timeout_s: float = setting(3., "运动到位超时", "轨迹结束后的最大等待时间；超时失败。", "execution", unit="s", step=.1, gt=0, le=15)
     grasp_goalset_size: int = setting(32, "抓取候选批大小", "每次 goalset 请求的候选上限，通过完整数值检查的首条轨迹结束搜索。", "grasp", ge=1, le=128, strict=True)
     grasp_tcp_x_inward_limit_deg: float = setting(
-        60., "抓取 TCP +X 向内最大夹角", "左臂 +X 相对基座 −Y、右臂 +X 相对基座 +Y 的最大夹角。",
+        60., "GraspGen TCP +X 向内最大夹角", "左臂 +X 相对基座 −Y、右臂 +X 相对基座 +Y 的最大夹角。",
         "grasp", unit="°", ge=0, le=90)
     grasp_tcp_z_sector_limit_deg: float = setting(
-        30., "抓取 TCP +Z 偏离前下扇区上限", "相对基座正前（+X）到正下（−Z）之间最近方向的最大夹角。",
+        30., "GraspGen TCP +Z 偏离前下扇区上限", "相对基座正前（+X）到正下（−Z）之间最近方向的最大夹角。",
         "grasp", unit="°", ge=0, le=89)
     grasp_tcp_z_outward_limit_deg: float = setting(
-        20., "抓取 TCP +Z 最大外偏角", "相对基座前后竖直平面，限制左臂向左、右臂向右的外偏。",
+        20., "GraspGen TCP +Z 最大外偏角", "相对基座前后竖直平面，限制左臂向左、右臂向右的外偏。",
         "grasp", unit="°", ge=0, le=90)
     rag_grasp_insertion_m: float = setting(.010, "Tianji 指端抓取深度", "实测目标点云生成的抓姿转换为执行臂的 RAG 前端 TCP 后，沿其局部 +Z 伸入，再进行指面、IK 和碰撞检查。", "grasp", unit="mm", scale=1000, step=1, ge=0, le=.020)
-    cad_grasp_insertion_m: float = setting(0., "CAD 抓取伸入深度", "CAD 离线库已设定抓取深度，默认额外伸入 0mm。工作台显式调整后，沿执行臂末端局部 +Z 在 IK 前应用一次。仅工作台配置可修改，Responses 无覆盖权限。", "grasp", unit="mm", scale=1000, step=1, ge=-.02, le=.03)
 
     ik_num_seeds: int = setting(32, "IK 优化 seeds", "官方 plan_grasp 内部 goalset IK 的优化起点数。",
                                "shared", ge=1, le=64, strict=True)
@@ -204,6 +203,7 @@ class PlanningSettings(BaseModel):
         # GraspGen already returns its contact TCP. Align it with the actual
         # arm's front TCP; a saved legacy insertion must never move it again.
         migrated.pop('grasp_insertion_m', None)
+        migrated.pop('cad_grasp_insertion_m', None)
         migrated.pop('rag_bin_forward_min_insertion_m', None)
         old_transition = migrated.pop('gripper_transition_s', None)
         if old_transition is not None and old_transition != .4:

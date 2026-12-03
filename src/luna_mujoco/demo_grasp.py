@@ -58,12 +58,13 @@ def tcp_axis_angles(pose, inward_y):
     }
 
 
-def prepare_grasp_candidates(candidates, *, arm, planning_settings=None,
-                             target_surface=None, uncertainty_m=None):
+def prepare_graspgen_candidates(candidates, *, arm, target_surface, uncertainty_m, planning_settings=None):
     """Screen the signed arm-front axes, then apply insertion and check the physical opening."""
     settings = PlanningSettings.model_validate(planning_settings or {})
     if arm not in ('A', 'B'):
         raise ValueError('grasp_preparation_requires_executing_arm')
+    if target_surface is None or not uncertainty_m or uncertainty_m <= 0:
+        raise ValueError('rag_contact_requires_current_target_surface')
     inward_y = -1 if arm == 'A' else 1
     limits = {
         'x_from_inward_deg': settings.grasp_tcp_x_inward_limit_deg,
@@ -85,25 +86,19 @@ def prepare_grasp_candidates(candidates, *, arm, planning_settings=None,
         prepared = deepcopy(candidate)
         prepared['tcp_axis_angles_deg'] = angles
         prepared["T_world_tcp_before_insertion"] = pose.tolist()
-        offline = candidate.get('source') == 'cad_offline_library'
-        insertion_m = settings.cad_grasp_insertion_m if offline else settings.rag_grasp_insertion_m
+        insertion_m = settings.rag_grasp_insertion_m
         insertion = insertion_m * pose[:3, 2]
         pose[:3, 3] += insertion
         prepared.update(insertion_applied=bool(insertion_m), insertion_m=insertion_m,
                         insertion_offset_world_m=insertion.tolist(), T_world_tcp=pose.tolist())
-        if not offline:
-            if target_surface is None or not uncertainty_m or uncertainty_m <= 0:
-                raise ValueError('rag_contact_requires_current_target_surface')
-            contact = rag_contact_geometry(pose, target_surface, uncertainty_m)
-            prepared.update(execution_gripper='tianji_rag100_050', rag_contact=contact)
-            if not contact['accepted']:
-                rejected.append({'index': candidate['index'], **contact})
-                continue
+        contact = rag_contact_geometry(pose, target_surface, uncertainty_m)
+        prepared.update(execution_gripper='tianji_rag100_050', rag_contact=contact)
+        if not contact['accepted']:
+            rejected.append({'index': candidate['index'], **contact})
+            continue
         prepared_candidates.append(prepared)
     return prepared_candidates, {
-        "insertion_m": (settings.cad_grasp_insertion_m if candidates and candidates[0].get("source") == "cad_offline_library"
-                        else settings.rag_grasp_insertion_m), "rejected_candidates": rejected,
-        "cad_insertion_m": settings.cad_grasp_insertion_m,
+        "insertion_m": settings.rag_grasp_insertion_m, "rejected_candidates": rejected,
         "candidate_order": "generator_order",
         "tcp_axes": {"arm": arm, "reference_frame": "Link_Base", "inward_y_sign": inward_y,
                      "limits_deg": limits},

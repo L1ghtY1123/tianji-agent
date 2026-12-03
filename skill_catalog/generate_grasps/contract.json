@@ -1,6 +1,6 @@
 {
   "id": "generate_grasps",
-  "description": "For CAD, use the execution-arm offline library and current FoundationPose, with 0 mm extra insertion by default. For an unknown object, send only its eligible single-camera mask cloud with the most valid depth pixels to GraspGen for two native batches of 100, merged by score into one pool of 200. Convert the model contact frame to the actual Tianji gripper_front_A/B. The model base-to-contact offset is 195 mm and the robot mount-to-front offset is 185 mm. Screen the signed execution-arm TCP axes in Link_Base for both CAD and GraspGen. TCP +X points inward (left arm toward -Y, right toward +Y). TCP +Z approaches from above or behind, with bounded deviation from the forward-to-down sector and a separate outward limit for each side. Apply the configured local +Z insertion (default 10 mm, range 0–20 mm) and check the measured target against the physical Tianji jaw opening. Preserve GraspGen score order for every source, including containers. Numerical endpoint, collision and sampled FK checks cover the three-phase trajectory and the 150 mm world +Z lift. Remain bound to the arm, target, capture and scene.",
+  "description": "For CAD, transform every execution-arm offline pose by the current FoundationPose estimate and pass the complete library to planning in its original order. For an unknown object, send only its eligible single-camera mask cloud with the most valid depth pixels to GraspGen for four native batches of 100, merged by score into one pool of 400. Convert the model contact frame to the actual Tianji gripper_front_A/B. The model base-to-contact offset is 195 mm and the robot mount-to-front offset is 185 mm. Screen the signed execution-arm TCP axes of GraspGen candidates in Link_Base. TCP +X points inward (left arm toward -Y, right toward +Y). TCP +Z approaches from above or behind, with bounded deviation from the forward-to-down sector and a separate outward limit for each side. Apply the configured local +Z insertion (default 10 mm, range 0–20 mm) and check the measured target against the physical Tianji jaw opening. Preserve GraspGen score order for every source, including containers. Numerical endpoint, collision and sampled FK checks cover the three-phase trajectory and the 150 mm world +Z lift. Remain bound to the arm, target, capture and scene.",
   "requires": {
     "target_selected": true,
     "arm_selected": true,
@@ -20,7 +20,7 @@
     "placement_request",
     "planning_settings"
   ],
-  "capability": "For CAD use the execution-arm offline library with current FoundationPose and default extra insertion 0 mm; RGBD GraspGen poses use the actual arm front TCP with the configured local +Z insertion, applied once before IK",
+  "capability": "For CAD transform the complete execution-arm offline library by the current FoundationPose estimate. RGBD GraspGen poses use the actual arm front TCP with the configured local +Z insertion, applied once before IK",
   "outputs": [
     "grasps_ready",
     "execution_or_evidence_record"

@@ -12,7 +12,7 @@ def release_mode(request):
 
 
 def configure_release_region(destination, settings, *, position=None):
-    """Bind configured XY to the measured container support, with explicit bounds."""
+    """Bind release XY to the measured inner-floor center of the target container."""
     from .named_positions import IN_BOX
 
     reference = destination['placement_reference']

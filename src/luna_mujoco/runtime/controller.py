@@ -501,8 +501,7 @@ class PolicyController(RobotOperations):
             raise DiagnosticError('robot_world_identity_unavailable', {})
         self._database_committed(self.object_database.changes_since(0))
         self.compiler.scene_context['grasp_parameter_defaults'] = {
-            key: context['planning_settings'][key] for key in
-            ('cad_grasp_insertion_m', 'rag_grasp_insertion_m')}
+            'rag_grasp_insertion_m': context['planning_settings']['rag_grasp_insertion_m']}
         from ..named_positions import TABLE_NAME, position_settings
         self.compiler.scene_context['environment_assumptions'] = copy.deepcopy(self.environment_assumptions)
         self.compiler.scene_context['completion_requirements'] = copy.deepcopy(
@@ -1116,12 +1115,13 @@ class PolicyController(RobotOperations):
             self.state['facts'].update(plan_ready=False, grasps_ready=False)
             for key in ('plan', 'plan_binding', 'plan_observation_id', 'grasps', 'grasps_observation_id'):
                 context.pop(key, None)
-            self.emit('skill_configuration', '本次抓取使用工作台配置', {
-                'source': 'operator_configuration',
-                'parameters': {key: context['planning_settings'][key] for key in (
-                    'cad_grasp_insertion_m', 'rag_grasp_insertion_m')},
-                'target_id': self.state['target_id'], 'arm': self.state['arm']})
             observation = context['observation']
+            if observed_object(observation, self.state['target_id']).get('cad') is None:
+                self.emit('skill_configuration', 'GraspGen 使用工作台抓取参数', {
+                    'source': 'operator_configuration',
+                    'parameters': {k: v for k, v in context['planning_settings'].items()
+                                   if k == 'rag_grasp_insertion_m' or k.startswith('grasp_tcp_')},
+                    'target_id': self.state['target_id'], 'arm': self.state['arm']})
             destination = observed_object(observation, self.state['destination_id'])
             if destination['kind'] == 'bin':
                 self._bind_region(observation)

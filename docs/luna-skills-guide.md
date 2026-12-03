@@ -48,7 +48,7 @@ TaskSpec 一次绑定来源、目标、处理要求、顺序、允许中间区�
 | identify_destination | 校验编译目的引用与当前身份，不再问语言许可 |
 | choose_arm | 目标及固定释放位置的共同工作空间准入，再按 TCP 距离选臂；同次抓放锁定该臂 |
 | build_scene | 按当前测量更新物体层和背景体素，发布全工作空间碰撞场景 |
-| generate_grasps | 已知 CAD 分臂离线抓姿，默认额外伸入 0mm；未知物体以当前实例掩码的实测表面点输入 GraspGen，模型接触 TCP 转换至左右臂实际指端，不额外伸入 |
+| generate_grasps | 已知 CAD 使用执行臂完整的离线库和实测配准位姿。无 CAD 时取有效深度像素最多的一路掩码点云，GraspGen 采样 400 个候选，转换到执行臂指端后筛选轴向，沿局部 +Z 默认伸入 10 mm，并核对指垫开口 |
 | plan_grasp / execute_grasp | cuRoboV2-Fast 三段规划并执行接近、抓取与 Lift |
 | verify_grasp | 抬升后的 Base 开度，小于 300 时加执行腕 RGB | 按开度或腕图验收，沿用动作链目标 ID |
 | perceive_placement_zone | 数值解析控制台固定区域与编译许可，不搜索 XY、不再运行时解释语言 |
@@ -176,7 +176,7 @@ plan_grasp 对官方 goalset 实际选中的抓姿完成三段数值验证。确
 ## 2026-11-12 association and planning update
 
 
-For an unknown object, one generation node combines two native 100-candidate GraspGen batches on the same cloud, sorts all 200 by score, and filters the executing arm’s TCP axes and physical jaw opening before planning. Each cuRoboV2-Fast grasp request contains the configured grasp_goalset_size ranked candidates. Fully rejected candidates are removed, later batches remain available, and the first grasp that passes all numerical checks ends planning. After a confirmed table release, voxel geometry retains its occupied cells with stale provenance until graph-controlled RGBD remapping.
+For an unknown object, one generation node combines four native 100-candidate GraspGen batches on the same cloud, sorts all 400 by score, and filters the executing arm’s TCP axes and physical jaw opening before planning. Each cuRoboV2-Fast grasp request contains the configured grasp_goalset_size ranked candidates. Fully rejected candidates are removed, later batches remain available, and the first grasp that passes all numerical checks ends planning. After a confirmed table release, voxel geometry retains its occupied cells with stale provenance until graph-controlled RGBD remapping.
 
 Command-validation profiling isolated 15-22 seconds in full closure-range lift sweeps after an early collision. Validation now stops on a proven invalid chunk and records partial evaluation. Successful paths still complete all checks. Coverage bounds use the same numerical inputs in bounded chunks, including each next endpoint.
 
@@ -202,7 +202,7 @@ verify_grasp 在抬升后读取执行臂的 Base 实测开度。超过 10000 判
 
 未知物体按闭爪时的实测 TCP 变换 OBB 的八个角点，用分块外接球覆盖盒体，沿用本次抓取绑定的永久 ID。
 
-GraspGen 候选按执行臂转换到实际 Tianji 指端 TCP，沿指端局部 +Z 前移配置的距离（默认 10 mm），保持该臂换算后的朝向。GraspGen 与 CAD 都先对照基座筛选执行臂的指端轴向。默认左臂 TCP +X 距基座 −Y、右臂 +X 距 +Y 均在 60° 内。TCP +Z 距正前到正下这段扇区最多 30°，向本臂外侧偏出基座前后竖直平面最多 20°。合格抓姿保留原朝向和分数顺序。 同一物体从抓取前开爪到放置后撤退共用一次位置模式使能。放置下降期间维持原夹持命令，到达释放点后按实测关节角复核张开和撤退。CAD 使用离线抓姿。可行性由 cuRobo 的 IK、机器人自身及环境碰撞、实际 FK 与目标位姿误差检查决定。抓取 Lift 仍沿世界 +Z 150 mm，并用公开 FK 检查插值点的横向偏移和提升高度。Lift 完成并通过持物核验后建立 attachment。
+GraspGen 候选按执行臂转换到实际 Tianji 指端 TCP，沿指端局部 +Z 前移配置的距离（默认 10 mm），保持该臂换算后的朝向。GraspGen 候选先对照基座筛选执行臂的指端轴向。默认左臂 TCP +X 距基座 −Y、右臂 +X 距 +Y 均在 60° 内。TCP +Z 距正前到正下这段扇区最多 30°，向本臂外侧偏出基座前后竖直平面最多 20°。合格抓姿保留原朝向和分数顺序。 同一物体从抓取前开爪到放置后撤退共用一次位置模式使能。放置下降期间维持原夹持命令，到达释放点后按实测关节角复核张开和撤退。CAD 取执行臂的全部离线抓姿，按实测物体位姿变换到基座后，直接交给规划器。可行性由 cuRobo 的 IK、机器人自身及环境碰撞、实际 FK 与目标位姿误差检查决定。抓取 Lift 仍沿世界 +Z 150 mm，并用公开 FK 检查插值点的横向偏移和提升高度。Lift 完成并通过持物核验后建立 attachment。
 
 Decisions 输入以实际发送图片的顺序编号，每张图标明相机角色、观测 ID、代次、时刻、CURRENT/历史/静态目录角色及归一化框坐标约定。当前图片与请求采集绑定检查通过后才发送。当前三图标注本帧框号，历史图标注永久 ID 和采样时刻。初始分组和 CAD 选项分别描述当前标签与目录标签。裁剪和单主体掩码元数据只列出本图主体。支撑或包含证明绑定当帧几何，放置核验读取本次执行绑定的目标和目的地，逐物体完成条件绑定对应目标及子任务。回放同时显示选项代码、完整选项概率分布及单独的 confidence 字段。
 

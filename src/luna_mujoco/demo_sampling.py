@@ -4,14 +4,14 @@ from copy import deepcopy
 
 import numpy as np
 
-from .algorithms import AlgorithmError, determinate_grasp_failure
+from .algorithms import GRASPGEN_CANDIDATE_COUNT, AlgorithmError, determinate_grasp_failure
 from .geometry import TCP_FRAMES, TOOL_PROFILE
 
 
 def grasp_candidate_count(sampling_round):
     if type(sampling_round) is not int or sampling_round != 1:
         raise ValueError("invalid_grasp_sampling_round")
-    return 200
+    return GRASPGEN_CANDIDATE_COUNT
 
 
 def validate_grasp_budget(grasps, sampling_round):
