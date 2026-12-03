@@ -1,3 +1,4 @@
+import { modelCallInfo } from './replay-story.js';
 import { formatJson, traceDetails, confidenceLabel, candidateCount, createEventTitleResolver } from './model.js';
 
 const EXECUTION_STAGE_LABELS = {
@@ -13,7 +14,7 @@ const SKILL_EVENT_LABELS = {
 const SYSTEM_EVENT_LABELS = {
   planning_attempt_failed: '规划无解',
 };
-const CATEGORY_LABELS = { jev: '历史模型记录', visual: 'Responses / Decisions', skill: 'skill 执行', algorithm: '算法计算', system: '系统事件' };
+const CATEGORY_LABELS = { jev: '历史模型记录', skill: 'skill 执行', algorithm: '算法计算', system: '系统事件' };
 const PLANNING_BATCH_LABELS = {
   planning_batch_start: 'plan_grasp_batch 开始',
   planning_batch_complete: 'plan_grasp_batch 完成',
@@ -102,7 +103,7 @@ export function createTraceList(container, counter) {
       text.append(element('strong', '', batchLabel ?? placementLabel ?? systemLabel ?? title ?? event.kind ?? '事件'));
       const data = traceDetails(event.data);
       const meta = element('div', 'trace-meta');
-      meta.append(element('span', `trace-kind trace-kind-${category}`, CATEGORY_LABELS[category]));
+      meta.append(element('span', `trace-kind trace-kind-${category}`, category === 'visual' ? modelCallInfo(event).type : CATEGORY_LABELS[category]));
       if (!isJev) meta.append(element('span', '', stageLabel ?? skillLabel ?? batchLabel ?? systemLabel ?? event.kind ?? 'event'));
       if (stageLabel) meta.append(element('span', '', `${stageSkill} 内部阶段`));
       if (data.duration_s !== null) meta.append(element('span', '', `${data.duration_s.toFixed(2)} s`));

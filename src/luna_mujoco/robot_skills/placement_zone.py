@@ -1,4 +1,4 @@
-"""Measured placement geometry; semantic choices are supplied by Decisions."""
+"""Measured placement geometry; destination and release mode come from the compiled task."""
 from copy import deepcopy
 
 import numpy as np

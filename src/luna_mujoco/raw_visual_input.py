@@ -164,7 +164,7 @@ def gripper_detail_content(capture, arm):
 
 def capture_content(capture, *, modalities=('rgb',), masks=None, boxes=None, role='current', camera_order=(),
                     subject_crops=False):
-    """Depth has a fixed display scale because Decisions accepts images, not float arrays.
+    """Depth has a fixed display scale for visual models that consume images.
 
     Encoding is explicit and identical across captures. No per-frame normalization,
     geometric statistics, filtering, registration or identity assignment occurs here.

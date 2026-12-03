@@ -126,19 +126,19 @@ class Runner:
         done = experiment.retain_visual_call() if experiment is not None else threading.Event()
 
         def audit(evidence):
-            self.record_visual_decision(evidence, experiment=experiment, run_id=run_id)
+            self.record_model_call(evidence, experiment=experiment, run_id=run_id)
         return audit, done
 
-    def record_visual_decision(self, evidence, *, experiment, run_id):
+    def record_model_call(self, evidence, *, experiment, run_id):
         """Keep actual image requests outside compact trace state."""
-        artifact = experiment.visual_decision(evidence) if experiment is not None else None
+        artifact = experiment.model_call(evidence) if experiment is not None else None
         if run_id != self.run_id or self.state['status'] != 'running':
             return
         summary = {key: evidence.get(key) for key in
                    ('observation_id', 'request_hash', 'elapsed_s', 'http_status', 'error',
-                    'model_call', 'validation_errors', 'call_id', 'transport_attempt', 'client_http_phases_s')}
+                    'model_call', 'validation_errors', 'call_id', 'client_http_phases_s')}
         summary.update(artifact=artifact, question_count=len(evidence['request'].get('questions', [])),
-                       purpose=evidence.get('purpose'), endpoint=evidence.get('endpoint', '/v1/decisions'),
+                       purpose=evidence.get('purpose'), endpoint=evidence['endpoint'],
                        response=evidence.get('response'))
         if 'http_finished_monotonic_s' in evidence:
             summary['provider_processing_ms'] = (evidence.get('response_headers') or {}).get('openai-processing-ms')
@@ -148,7 +148,7 @@ class Runner:
         from .visual_image_selection import decision_image_count
 
         summary['image_count'] = decision_image_count(evidence['request'])
-        title = 'Decisions 图片判断'
+        title = 'Decisions 执行臂腕图验握' if summary['endpoint'] == '/v1/decisions' else '视觉模型请求'
         if summary['endpoint'] == '/v1/responses':
             title = ('Responses 当前框选、同物关联与任务角色' if summary['purpose'] == 'locate_and_assign_instances' else
                      'Responses 同物关联与任务角色' if summary['purpose'] == 'scene_identity_and_roles' else
@@ -567,8 +567,7 @@ class Runner:
                  if progress is not None else 1)
         transfers = max(1, count)
         final_visual_capture = int(bool(context.get('identity_reference')))
-        return {'normal': {'used': context.get('normal_capture_count', 0), 'limit': 2 * transfers + final_visual_capture},
-                'decision_limit': max(400, 40 * transfers + 80)}
+        return {'normal': {'used': context.get('normal_capture_count', 0), 'limit': 2 * transfers + final_visual_capture}}
 
     async def capture_observation(self, context, *, capture=None, after_time=None):
         seen = context.setdefault('captured_observation_ids', set())

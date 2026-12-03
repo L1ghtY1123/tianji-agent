@@ -1,4 +1,4 @@
-"""SAM3 RGB masks and measured RGBD geometry for Decisions-assigned identities.
+"""SAM3 RGB masks and measured RGBD geometry for Responses-assigned identities.
 
 No simulator object identifiers, editor metadata, or generated primitive clouds
 cross this boundary. Incomplete views remain measured partial surfaces.

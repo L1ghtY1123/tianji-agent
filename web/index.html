@@ -91,7 +91,7 @@
             <p id="algorithm-pending" class="run-warning" hidden>后台算法调用尚未返回。结果不会触发后续动作；返回前不能开始新任务，仍可重置任务。</p>
           </section>
           <section id="task-object-list" class="object-list" aria-label="任务实体与处理关联清单" hidden></section>
-          <details class="log-guide"><summary>记录说明与性能</summary><p class="panel-description">Responses 编排任务、分组并绑定物体。Decisions 验收指间持物和标定区域占用，释放由 Base 实测回执确认。</p><div id="performance-summary" class="performance-summary" aria-label="视觉模型性能摘要" hidden><div><span>Responses / Decisions 调用</span><strong id="metric-count">—</strong></div><div><span>已记录平均耗时</span><strong id="metric-mean">—</strong></div><div><span>已记录累计耗时</span><strong id="metric-total">—</strong></div><div><span>整轮耗时</span><strong id="metric-run">—</strong></div></div></details>
+          <details class="log-guide"><summary>记录说明与性能</summary><p class="panel-description">Responses 编排任务、关联物体，并按任务要求验收放置位置。抓取抬升后，只有执行臂实测开度小于 300 才调用 Decisions 查看该臂腕图。释放由 Base 实测开度确认。</p><div id="performance-summary" class="performance-summary" aria-label="视觉模型性能摘要" hidden><div><span>Responses / Decisions 调用</span><strong id="metric-count">—</strong></div><div><span>已记录平均耗时</span><strong id="metric-mean">—</strong></div><div><span>已记录累计耗时</span><strong id="metric-total">—</strong></div><div><span>整轮耗时</span><strong id="metric-run">—</strong></div></div></details>
           <div id="trace-list" class="trace-list"><div class="trace-empty"><strong>等待第一条指令</strong><p>运行事件按时间记录于此。</p></div></div>
           <details id="facts-section" class="facts-section" hidden><summary>运行事实 / 验证 / 性能</summary><pre id="facts-content"></pre></details>
         </div>

@@ -116,7 +116,7 @@ class NativeGraphExecutor(ExecutionState):
             outcome = {}
             if status in {'failure', 'unknown'}:
                 outcome = {'producer': 'skill:' + node['skill'] if kind == 'skill' else
-                    'decisions_router' if kind == 'router' else 'subgraph_return' if kind == 'subgraph' else
+                    'graph_condition' if kind == 'router' else 'subgraph_return' if kind == 'subgraph' else
                     'owned_completion_receipt_check' if status != node['status'] else 'responses_declared_end',
                     'reason': result.get('reason'), 'failure_source': result.get('failure_source') or 'task',
                     'details': result_details(result)}

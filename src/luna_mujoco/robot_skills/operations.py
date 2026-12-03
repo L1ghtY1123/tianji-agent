@@ -95,8 +95,7 @@ class RobotOperations(ProcessingSkills, Runner):
     def task_budgets(self, context):
         # Resource bounds must not encode the number of legs in a particular task.
         # The bounded graph controls when captures are requested.
-        return {"normal": {"used": context.get("normal_capture_count", 0), "limit": 0},
-            "decision_limit": 0}
+        return {"normal": {"used": context.get("normal_capture_count", 0), "limit": 0}}
 
 
     def require_grasp_view(self, context, observation=None):

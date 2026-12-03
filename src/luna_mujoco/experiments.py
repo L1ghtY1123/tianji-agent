@@ -226,20 +226,20 @@ class ExperimentSession:
         self._submit('collision_scene', (name, snapshot))
         return name + '.json'
 
-    def visual_decision(self, evidence):
+    def model_call(self, evidence):
         """Archive actual network calls; reconstruct images without inline base64 in JSON."""
         key = evidence['request_hash']
         if not re.fullmatch(r'[a-f0-9]{64}', key):
             raise ValueError('invalid_visual_request_hash')
-        name = 'decisions/' + key
+        name = 'model_calls/' + key
         call_id = evidence.get('call_id')
         if call_id is not None:
             if not re.fullmatch(r'[a-f0-9]{32}', call_id):
                 raise ValueError('invalid_visual_call_id')
             # Keep Windows archive/image paths short while retaining request_hash
             # inside the record. Repeated identical requests remain independent.
-            name = 'decisions/call-' + call_id
-        self._submit('visual_decision', (name, evidence))
+            name = 'model_calls/call-' + call_id
+        self._submit('model_call', (name, evidence))
         return name + '.json'
 
     def retain_visual_call(self):
@@ -274,7 +274,7 @@ class ExperimentSession:
                     for camera, rgb in views.items():
                         path = self.directory / f'{name}-camera-{camera}.svg'
                         path.write_text(annotated_rgb_svg(rgb, labels, camera), encoding='utf-8')
-                elif kind == 'visual_decision':
+                elif kind == 'model_call':
                     name, evidence = payload
                     contents = [message['content'] for message in evidence['request']['input']]
                     contents.extend(question['instructions'] for question in evidence['request'].get('questions', [])
@@ -285,7 +285,7 @@ class ExperimentSession:
                                 continue
                             image, media_type, extension = decode_visual_archive_image(part['image_url'])
                             digest = hashlib.sha256(image).hexdigest()
-                            path = f'decisions/images/{digest}{extension}'
+                            path = f'model_calls/images/{digest}{extension}'
                             target = self.directory / path
                             target.parent.mkdir(parents=True, exist_ok=True)
                             if not target.exists():
@@ -295,7 +295,7 @@ class ExperimentSession:
                     write_json(self.directory / (name + '.json'), evidence)
                     summary = {key: evidence.get(key) for key in
                                ('observation_id', 'request_hash', 'endpoint', 'purpose', 'elapsed_s', 'http_status', 'error')}
-                    with (self.directory / 'decisions/calls.jsonl').open('a', encoding='utf-8') as stream:
+                    with (self.directory / 'model_calls/calls.jsonl').open('a', encoding='utf-8') as stream:
                         stream.write(json.dumps(summary | {'artifact': name + '.json'}, ensure_ascii=False) + '\n')
             except Exception as error:  # noqa: BLE001 — keep draining the queue after a disk failure
                 self._error("archive_write", error)

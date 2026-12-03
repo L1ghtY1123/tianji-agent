@@ -14,7 +14,7 @@ function imageSource(role) {
   if (role === 'current_numbered_boxes') return '当前 RGB 上绘有首帧 Responses 返回的候选框和编号。';
   if (role === 'historical_id_annotations') return '历史图像上标注了当时记录的物体 ID。';
   if (role === 'release_target_region_reference') return '当前 RGB 上的目标区域参考投影；不是落定物体测量，也不证明区域未遮挡。';
-  if (role === 'current_annotations') return '程序绘制当前 SAM3 候选掩码的外接矩形，供 Decisions 关联 ID；框本身不证明身份。';
+  if (role === 'current_annotations') return '图中方框标出当前观测的候选，实例归属见该次模型请求的返回。';
   if (role === 'current_candidate_sam_subject') return '当前 SAM 主体图保留原 RGB 的 silhouette 轮廓内像素，轮廓外置灰；无损 PNG 随实际模型请求发送，图像本身不证明身份或隐藏几何。';
   if (role === 'current_rgb' || role === 'reference_rgb') return '实际发送的 RGB，包含该次请求采用的有效区域过滤及主体框；具体范围见原请求。';
   if (role === 'verified_product_reference') return '处理结果核验时保存的产物参考 RGB，供模型识别独立产物 ID。';
@@ -501,7 +501,7 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
       if (callImages.length) appendModelInputs(model, info.type, callImages);
     }
     const sam = evidence.segmentation.length ? section(`SAM3 提示与掩码 · ${evidence.segmentation.length} 次`) : element('div');
-    sam.append(element('p', 'SAM3 score 是分割模型输出的候选分数，不是身份正确率。掩码 IoU = 两掩码交集像素数 / 并集像素数；它衡量轮廓重合，不证明是同一物体。Decisions 的分类置信度与谓词概率是另一组指标。阈值须用已标注的成功和失败样本校准，不能按一次失败临时降低。', 'muted'));
+    sam.append(element('p', 'SAM3 score 是分割模型给候选掩码的分数。掩码 IoU 是交集像素数除以并集像素数，用于比较轮廓重合程度。', 'muted'));
     for (const query of evidence.segmentation) {
       const item = element('details', '', 'sam-query');
       const proposals = query.proposals;

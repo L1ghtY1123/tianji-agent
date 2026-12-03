@@ -319,7 +319,7 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
       const nameLines = labelLines(name);
       nameLines.filter(Boolean).forEach((line, i) => group.append(svgElement('text', { x: p.x + 14, y: p.y + 29 + i * 25, fill: '#ecf5ff', 'font-size': 22 }, line)));
       const childIsRecovery = panels.find(item => item.id === node.subgraph_id)?.category === 'recovery';
-      const type = node.type === 'subgraph' ? `${childIsRecovery ? '恢复子图' : '任务子图'}调用 · 点击进入 ↗` : node.type === 'router' ? (node.choices?.length ? 'Decisions · 选择分支' : 'Decisions · 判断事实') : node.type === 'end' ? '结束本图 / 返回调用方' : '技能调用';
+      const type = node.type === 'subgraph' ? `${childIsRecovery ? '恢复子图' : '任务子图'}调用 · 点击进入 ↗` : node.type === 'router' ? (node.choices?.length ? '条件分支 · 选择结果' : '条件分支 · 判断事实') : node.type === 'end' ? '结束本图 / 返回调用方' : '技能调用';
       group.append(svgElement('text', { x: p.x + 14, y: p.y + 81, fill: '#b5c8d9', 'font-size': 20 }, type));
       group.append(svgElement('text', { x: p.x + 14, y: p.y + 110, fill: color, 'font-size': 20 },
         `${node.history.length > 1 ? '最近：' : ''}${statusLabel(status)}${node.history.length ? ` · ${node.history.length} 次` : ''}`));
@@ -365,7 +365,7 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
     }
     const tableScroll = html('div', '', 'graph-table-scroll'); tableScroll.append(table); trace.append(tableScroll); section.append(trace);
     const complete = html('details', '', 'graph-complete'); complete.append(html('summary', `完整 graph 检查 · ${scope.nodes.length} node / ${scope.edges.length} edge`));
-    complete.append(html('p', '全部 node / edge 由开局 Responses 编排及校验修订。Decisions 只选择已声明的分支，Runtime 不追加节点。选择 node 可查看参数、全部关联 edge 和执行证据；JSON 导出包含完整编排。', 'graph-view-note'));
+    complete.append(html('p', '开局 Responses 编排任务图。选择节点可查看分支条件、实际走过的边和执行证据。视觉请求按实际接口归入对应观测。', 'graph-view-note'));
     const picker = html('select'); picker.setAttribute('aria-label', `${scope.id} 完整 node 列表`); picker.append(html('option', '选择 node…'));
     for (const node of scope.nodes) { const option = html('option', `${node.id} · ${node.skill ?? node.subgraph_id ?? node.type} · ${'Responses 编排'}`); option.value = node.id; picker.append(option); }
     picker.addEventListener('change', () => { if (byId.has(picker.value)) choose(byId.get(picker.value)); }); complete.append(picker); section.append(complete, selection); container.append(section);

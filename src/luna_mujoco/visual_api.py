@@ -149,21 +149,6 @@ class VisualAPI:
                 self.cache.popitem(last=False)
 
     def request(self, payload, capture, purpose, parse, *, model_call=None):
-        # Transport retries repeat only a frozen, non-actuating Decisions request.
-        # A valid unknown/no answer is final; this never retries a robot skill.
-        attempts = 3 if self.endpoint == '/v1/decisions' else 1
-        for attempt in range(1, attempts + 1):
-            try:
-                return self._request_once(payload, capture, purpose, parse,
-                                          model_call=model_call, transport_attempt=attempt)
-            except VisualDecisionError as error:
-                transient = (error.evidence.get('http_status') in {429, 502, 503, 504}
-                             or str(error) == self.error_prefix + '_transport_error')
-                if not transient or attempt == attempts or str(error) == 'visual_decisions_audit_failed':
-                    raise
-                time.sleep(.5 * attempt)
-
-    def _request_once(self, payload, capture, purpose, parse, *, model_call=None, transport_attempt=1):
         from uuid import uuid4
 
         image_selection = None
@@ -204,7 +189,7 @@ class VisualAPI:
                      'implementation_sha256': evidence['implementation_sha256'],
                      'observation_id': capture['observation_id'], 'request_hash': key, 'purpose': purpose,
                      'elapsed_s': 0., 'http_status': None, 'error': None,
-                     'call_id': uuid4().hex, 'transport_attempt': transport_attempt}
+                     'call_id': uuid4().hex}
             if model_call is not None:
                 event['model_call'] = diagnostic_evidence(model_call, self.api_key)
             if image_selection is not None:
@@ -274,19 +259,14 @@ class VisualAPI:
                 if 'validation_errors' in error.evidence:
                     event['validation_errors'] = error.evidence['validation_errors']
                 event['elapsed_s'] = round(time.monotonic() - started, 3)
-            # An unavailable service supplies no verdict to cache. Successful
-            # judgments (including unknown), semantic errors and audit failures do.
-            if not (self.endpoint == '/v1/decisions' and (
-                    evidence.get('http_status') in {429, 502, 503, 504}
-                    or str(error) == self.error_prefix + '_transport_error')):
-                self._remember(key, error)
+            self._remember(key, error)
             raise error from None
         finally:
             if event is not None and self.audit is not None:
                 try:
                     self.audit(event)
                 except (OSError, ValueError, TypeError, RuntimeError):
-                    error = VisualDecisionError('visual_decisions_audit_failed', evidence=evidence)
+                    error = VisualDecisionError('visual_model_audit_failed', evidence=evidence)
                     self._remember(key, error)
                     raise error from None
         return result

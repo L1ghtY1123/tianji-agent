@@ -50,7 +50,7 @@ def skill_error_result(error, state, arguments):
 def judgment_details(result, requests, *, failed_names=None):
     """Keep the actual question alongside the score used by the acceptance rule."""
     details = deepcopy(result.get('evidence', {}))
-    details['component'] = details.get('component') or 'decisions'
+    details['component'] = details.get('component') or 'visual_model'
     details['judgments'] = deepcopy(result['judgments'])
     recorded = {check['name']: check for check in details.get('diagnostic_checks', [])}
     details['diagnostic_checks'] = []
@@ -238,7 +238,7 @@ def build_failure_report(code, details, state):
             if entities:
                 known.append(label + '：' + '、'.join(str(entity) for entity in entities))
         unknown.append('几何缺失本身不能确定是遮挡、分割零候选还是身份未确认；需核对当前采集证据。')
-        next_step = '核对相应实体的三相机 SAM3 候选、Decisions 身份判断和深度证据。'
+        next_step = '核对相应实体的三相机 SAM3 候选、Responses 实例归属和实测深度。'
     elif component == 'decisions':
         summary = 'Decisions 请求、返回解析或判断验收未通过；具体环节见错误码和检查项。'
         if not unknown:

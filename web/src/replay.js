@@ -568,7 +568,7 @@ export function mountReplayPage(root, parameters) {
     select.disabled = !state.observations.length;
     for (const [index, observation] of state.observations.entries()) {
       const responses = observation.calls.filter(event => event.data.endpoint === '/v1/responses').length;
-      const decisions = observation.calls.length - responses;
+      const decisions = observation.calls.filter(event => event.data.endpoint === '/v1/decisions').length;
       const counts = [responses && `Responses ${responses} 次`, decisions && `Decisions ${decisions} 次`].filter(Boolean);
       const option = element('option', '', `第 ${index + 1} 次观测 · ${formatReplayTime(observation.time)} · ${counts.join('，') || '仅有标注图'}`);
       option.value = observation.id;
@@ -616,8 +616,9 @@ export function mountReplayPage(root, parameters) {
     tabs.replaceChildren();
     byId('grounding-images').replaceChildren();
     const selected = observation?.calls.find(event => String(event.id) === state.decisionCallId);
-    const providerOf = event => event.data.endpoint.endsWith('/responses') ? 'Responses' : 'Decisions';
-    const providers = ['Responses', 'SAM3', 'Decisions'];
+    const providerOf = event => modelCallInfo(event).type;
+    const providers = ['Responses', 'SAM3', 'Decisions'].filter(name =>
+      name === 'SAM3' || observation?.calls.some(event => providerOf(event) === name));
     const provider = selected ? providerOf(selected) : providers.includes(state.evidenceProvider)
       ? state.evidenceProvider : observation?.calls.length ? providerOf(observation.calls[0]) : 'SAM3';
     state.evidenceProvider = provider;

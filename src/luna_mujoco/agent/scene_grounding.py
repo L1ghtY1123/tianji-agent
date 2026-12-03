@@ -316,4 +316,4 @@ def resolved_roles(assignments, selectors, group_ids, bound_refs):
             identifiers[ref] = ranked
         if rule.role == 'target':
             membership.update(dict.fromkeys(ranked, 'required'))
-    return {'identifiers': identifiers, 'membership': membership, 'unresolved_proposals': missing, 'decision_records': []}
+    return {'identifiers': identifiers, 'membership': membership, 'unresolved_proposals': missing}

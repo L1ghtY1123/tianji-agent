@@ -349,7 +349,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             registration['searched_ids'] = set(registration['searched_ids']) | set(registration['group_ids'].values())
         context['registered_capture'] = capture
         registered_revision = controller.object_database.revision
-        roles = {'identifiers': {}, 'membership': {}, 'unresolved_proposals': [], 'decision_records': []}
+        roles = {'identifiers': {}, 'membership': {}, 'unresolved_proposals': []}
         if not scene_only:
             role_entities = {i: row for i, row in registration['entities'].items() if i not in settled}
             if grounded_refs and any(uses_history(s.selection.predicate) for s in proposals):
@@ -384,7 +384,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
     controller.emit('task_grounding_evidence', 'Responses 实例与任务角色绑定', {
         'status': task_status, 'observation_id': capture['observation_id'], 'generation': capture['generation'],
         'registered_ids': registration['group_ids'], 'role_bindings': roles['identifiers'],
-        'missing_evidence': roles['unresolved_proposals'], 'role_decisions': roles['decision_records'],
+        'missing_evidence': roles['unresolved_proposals'],
         'evidence': result.evidence})
     controller.object_memory.restore(tuple(restored_object_record(row) for row in
         (*registration['entities'].values(), *registration['lost_entities'].values())))

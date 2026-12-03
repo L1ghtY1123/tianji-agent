@@ -84,5 +84,4 @@ def ground_assigned_instances(capture, observation, assignments, entities, *, ex
     return GroundingResult('success', observation, tuple(groups), history_matches=tuple(matches), evidence={
         'scene': scene, 'assignments': assignments, 'registration_basis': 'responses_scene_assignment',
         'scene_coverage': observation.coverage, 'current_correspondence': [], 'mask_pairs': [],
-        'queries': observation.query_evidence, 'proposal_overlap': observation.proposal_overlap_evidence,
-        'decision_records': []})
+        'queries': observation.query_evidence, 'proposal_overlap': observation.proposal_overlap_evidence})
