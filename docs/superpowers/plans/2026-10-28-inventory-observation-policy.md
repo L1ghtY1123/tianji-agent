@@ -6,7 +6,7 @@
 
 **Tech Stack:** Python/Pydantic、原生 JavaScript、现有 Decisions/Responses、MuJoCo。
 
-**Spec:** 用户本轮请求及 AGENTS.md / luna-policy-isolation。
+**Spec:** 用户本轮请求及 AGENTS.md。
 
 ## 约束与验收
 

@@ -15,7 +15,8 @@ OBSERVATION_RETURN_TOLERANCE_DEG = 3.
 
 
 def collision_mapping_scope(observation, feedback, *, initialized=False):
-    from .collision_objects import CAPTURE_JOINT_DRIFT_DEG, capture_joint_errors_deg, measured_arm_joints
+    from .collision_objects import capture_joint_errors_deg, measured_arm_joints
+    from .robot_errors import JOINT_FEEDBACK_TOLERANCE_DEG
 
     if not observation.get('observation_id') or observation.get('generation') != feedback.get('generation'):
         raise ValueError('collision_mapping_capture_generation_changed')
@@ -35,7 +36,7 @@ def collision_mapping_scope(observation, feedback, *, initialized=False):
     return ({'requested_scope': 'global', 'strategy_source': 'measured_observation_pose',
              'scope_reason': 'Build from synchronized exposures at the measured capture pose'},
             {**source, 'reference_source': 'capture_joint_feedback', 'reference_joints_rad': joints,
-             'capture_drift_limit_deg': CAPTURE_JOINT_DRIFT_DEG, 'live_error_deg': errors, 'camera_error_deg': exposures})
+             'capture_drift_limit_deg': JOINT_FEEDBACK_TOLERANCE_DEG, 'live_error_deg': errors, 'camera_error_deg': exposures})
 
 
 def observation_view(feedback, epoch, *, capture_id=None, movement=None):

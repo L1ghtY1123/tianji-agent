@@ -1,28 +1,24 @@
 {
   "id": "generate_grasps",
-  "description": "For CAD, transform every execution-arm offline pose by the current FoundationPose estimate and pass the complete library to planning in its original order. For an unknown object, send only its eligible single-camera mask cloud with the most valid depth pixels to GraspGen for four native batches of 100, merged by score into one pool of 400. Convert the model contact frame to the actual Tianji gripper_front_A/B. The model base-to-contact offset is 195 mm and the robot mount-to-front offset is 185 mm. Screen the signed execution-arm TCP axes of GraspGen candidates in Link_Base. TCP +X points inward (left arm toward -Y, right toward +Y). TCP +Z approaches from above or behind, with bounded deviation from the forward-to-down sector and a separate outward limit for each side. Apply the configured local +Z insertion (default 10 mm, range 0–20 mm) and check the measured target against the physical Tianji jaw opening. Preserve GraspGen score order for every source, including containers. Numerical endpoint, collision and sampled FK checks cover the three-phase trajectory and the 150 mm world +Z lift. Remain bound to the arm, target, capture and scene.",
+  "description": "生成与执行臂无关的天机指端候选。CAD v2 将基本位姿及其局部 Z 轴 180° 变体按实测 CAD 位姿变换到基座。无 CAD 时从当前掩码点云生成 GraspGen 候选，换算为共同指端，沿局部 +Z 伸入一次，再用实测指垫带检查开口。",
   "requires": {
     "target_selected": true,
-    "arm_selected": true,
     "grasp_completed": false,
     "views_ready": true,
     "scene_ready": true,
-    "destination_ready": true,
     "grasp_view_ready": true
   },
   "provides": [
-    "grasps_ready"
+    "grasp_candidates_generated"
   ],
   "inputs": [
     "target_id",
-    "arm",
     "current_observation",
-    "placement_request",
     "planning_settings"
   ],
-  "capability": "For CAD transform the complete execution-arm offline library by the current FoundationPose estimate. RGBD GraspGen poses use the actual arm front TCP with the configured local +Z insertion, applied once before IK",
+  "capability": "生成与执行臂无关的天机指端候选。CAD v2 将基本位姿及其局部 Z 轴 180° 变体按实测 CAD 位姿变换到基座。无 CAD 时从当前掩码点云生成 GraspGen 候选，换算为共同指端，沿局部 +Z 伸入一次，再用实测指垫带检查开口。",
   "outputs": [
-    "grasps_ready",
+    "grasp_candidates_generated",
     "execution_or_evidence_record"
   ],
   "errors": [
@@ -31,12 +27,14 @@
     "precondition_not_satisfied",
     "missing_measurement_or_evidence",
     "service_or_execution_failure",
-    "container_placement_region_unavailable"
+    "no_tianji_contact_candidate",
+    "cad_grasp_invalid_contract"
   ],
   "invalidates_observation": false,
   "planning_effects": {
     "plan_ready": false,
-    "place_plan_ready": false
+    "place_plan_ready": false,
+    "grasps_ready": false
   },
   "repeatable": true,
   "captures_observation": false

@@ -72,7 +72,7 @@ class CadGraspLibrary:
         _require(len(matches) == 1)
         index_path = self._path(catalog_path.parent, matches[0]["path"])
         index = self._json(index_path)
-        _require(index["schema_version"] == 1 and index["asset_id"] == asset_id
+        _require(index["schema_version"] == 2 and index["asset_id"] == asset_id
                  and index["gripper_profile"] == "tianji"
                  and isinstance(index["library_id"], str) and bool(index["library_id"]))
 
@@ -95,15 +95,19 @@ class CadGraspLibrary:
         _require(_sha256(contract["sha256"]), "cad_grasp_hash_mismatch")
         _require(contract["reference_frame"] == "original_CAD" and contract["position_unit"] == "m"
                  and contract["quaternion_order"] == "xyzw"
-                 and contract["eef_frames"] == ["gripper_front_A", "gripper_front_B"]
+                 and contract["eef_frame"] == "gripper_front"
                  and index["runtime_candidate_policy"]["prefilter_by_valid_table_placements"] is False)
         poses = self._json(self._path(index_path.parent, contract["path"]), contract["sha256"])
-        _require(poses["schema"] == "tianji_front_eef_grasp_library_v1"
-                 and poses["cad_sha256"] == source_sha256 and poses["pose_editing"] is False
-                 and poses["arm_convention"]["A"] == "left" and poses["arm_convention"]["B"] == "right"
+        _require(poses["schema"] == "cad_grasps_v2" and poses["eef_frame"] == "gripper_front"
+                 and poses["gripper_profile"] == "tianji" and poses["cad_sha256"] == source_sha256
                  and poses["runtime_candidate_policy"]["prefilter_by_valid_table_placements"] is False)
-        self._validate_rows(index, poses)
-        return index, poses["grasps"]
+        rows = poses["grasps"]
+        count = contract["base_count"]
+        _require(type(count) is int and count > 0 and isinstance(rows, list)
+                 and len(rows) == poses["base_count"] == count
+                 and contract["expanded_candidate_count"] == poses["expanded_candidate_count"] == 2 * count)
+        _require(len({row["grasp_id"] for row in rows}) == count)
+        return index, rows
 
     @staticmethod
     def _source_pose(row):
@@ -111,54 +115,14 @@ class CadGraspLibrary:
         quaternion = np.asarray(row["eef_quaternion_xyzw"], dtype=float)
         _require(position.shape == (3,) and np.isfinite(position).all()
                  and quaternion.shape == (4,) and np.isfinite(quaternion).all()
-                 and np.isclose(np.linalg.norm(quaternion), 1., atol=1e-6, rtol=0))
+                 and np.isclose(quaternion @ quaternion, 1., atol=1e-6, rtol=0))
         pose = np.eye(4)
         pose[:3, :3] = Rotation.from_quat(quaternion, scalar_first=False).as_matrix()
         pose[:3, 3] = position
         return pose
 
-    def _validate_rows(self, index, poses):
-        counts = index["grasps"]["count_per_arm"]
-        _require(set(counts) == {"A", "B"})
-        for count in counts.values():
-            _require(type(count) is int and count > 0)
-        pair_count = index["pair_count"]
-        _require(type(pair_count) is int and pair_count == counts["A"] == counts["B"]
-                 and poses["arm_convention"]["pair_count"] == pair_count
-                 and poses["selection"]["count_per_arm"] == pair_count
-                 and poses["selection"]["pair_count"] == pair_count
-                 and poses["selection"]["pose_editing"] is False
-                 and index["pairing_key"] == "pair_id" and index["paired_grasp_key"] == "paired_grasp_id")
-        rows = poses["grasps"]
-        _require(isinstance(rows, list) and len(rows) == sum(counts.values()))
-        by_id = {}
-        for row in rows:
-            arm = row["arm"]
-            grasp_id = row["grasp_id"]
-            _require(arm in ("A", "B") and isinstance(grasp_id, str) and bool(grasp_id)
-                     and grasp_id not in by_id and row["eef_frame"] == "gripper_front_" + arm
-                     and row["reference_frame"] == "original_CAD" and row["position_unit"] == "m"
-                     and type(row["source_score"]) in (int, float) and np.isfinite(row["source_score"]))
-            self._source_pose(row)
-            by_id[grasp_id] = row
-        for arm in ("A", "B"):
-            selected = [row for row in rows if row["arm"] == arm]
-            _require(len(selected) == counts[arm]
-                     and len({row["pair_id"] for row in selected}) == counts[arm])
-        for row in rows:
-            paired = by_id.get(row["paired_grasp_id"])
-            _require(paired is not None and paired["arm"] != row["arm"]
-                     and paired["paired_grasp_id"] == row["grasp_id"]
-                     and paired["pair_id"] == row["pair_id"] and paired["source_id"] == row["source_id"])
-
-    def generate(self, *, asset_id, source_sha256, arm, T_world_source, source_asset_id=None):
-        """Return every indexed pose of one arm in original order, already front TCP.
-
-        No millimetre scaling, mount offset, jaw-symmetry choice, insertion,
-        table-label filtering, candidate budget, IK or collision claim is applied.
-        Missing libraries and invalid bindings raise CadGraspError; no fallback.
-        """
-        _require(arm in ("A", "B"), "cad_grasp_invalid_arm")
+    def generate(self, *, asset_id, source_sha256, T_world_source, source_asset_id=None):
+        """Expand the CAD-local jaw rolls in library order and register each front TCP in world."""
         _require(isinstance(asset_id, str) and bool(asset_id) and _sha256(source_sha256),
                  "cad_grasp_source_mismatch")
         try:
@@ -169,21 +133,32 @@ class CadGraspLibrary:
             index, rows = self._load(source_asset_id or asset_id, source_sha256)
             candidates = []
             for source_index, row in enumerate(rows):
-                if row["arm"] != arm:
-                    continue
-                source_pose = self._source_pose(row)
-                candidates.append({**deepcopy(row), "index": len(candidates), "source_batch": 1,
-                                   "source_index": source_index, "score": float(row["source_score"]),
-                                   "source": "cad_offline_library", "T_source_front": source_pose.tolist(),
-                                   "T_world_tcp": (world_pose @ source_pose).tolist()})
+                base_id = row["grasp_id"]
+                _require("arm" not in row and row["eef_frame"] == "gripper_front"
+                         and isinstance(base_id, str) and bool(base_id)
+                         and row["reference_frame"] == "original_CAD" and row["position_unit"] == "m"
+                         and type(row["source_score"]) in (int, float) and np.isfinite(row["source_score"]))
+                base_pose = self._source_pose(row)
+                for roll in (0, 180):
+                    pose = base_pose.copy()
+                    variant = deepcopy(row)
+                    if roll == 180:
+                        pose[:3, :2] *= -1
+                        x, y, z, w = row["eef_quaternion_xyzw"]
+                        variant["eef_quaternion_xyzw"] = [y, -x, w, -z]
+                    candidates.append({**variant, "grasp_id": f"{base_id}_R{roll:03}",
+                        "base_grasp_id": base_id, "roll_variant_deg": roll, "runtime_validation_required": True,
+                        "index": len(candidates), "source_batch": 1, "source_index": source_index,
+                        "score": float(row["source_score"]), "source": "cad_offline_library",
+                        "T_source_front": pose.tolist(), "T_world_tcp": (world_pose @ pose).tolist()})
         except CadGraspError:
             raise
         except (KeyError, TypeError, ValueError, OverflowError) as error:
             raise CadGraspError("cad_grasp_invalid_contract") from error
-        return {"source": "cad_offline_library", "asset_id": asset_id, "arm": arm,
+        return {"source": "cad_offline_library", "asset_id": asset_id,
                 "source_asset_id": source_asset_id or asset_id,
                 "source_sha256": source_sha256, "source_unit": index["cad_source"]["units"],
                 "library_id": index["library_id"], "library_sha256": index["grasps"]["sha256"],
                 "reference_frame": "original_CAD", "position_unit": "m", "quaternion_order": "xyzw",
-                "tcp_frame": "gripper_front_" + arm, "T_world_source": world_pose.tolist(),
+                "tcp_frame": "gripper_front", "T_world_source": world_pose.tolist(),
                 "candidate_count": len(candidates), "candidates": candidates}

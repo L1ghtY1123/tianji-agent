@@ -23,7 +23,6 @@ from ..core.decisions import ChoiceRequest, GraphDecisionRequest, GraphDecisionR
 from ..memory_reference import bound_identity_coverage_source, current_memory_entities
 from ..object_database import ObjectDatabase
 from ..placement import observed_object
-from ..robot_skills.container_geometry import container_transport_region
 from ..robot_skills.operations import DESTINATION_ID, RobotOperations, configured_destination
 from ..robot_skills.placement_region import measured_table_region
 from ..robot_skills.placement_zone import measured_object_region
@@ -34,7 +33,6 @@ from ..visual_api import VisualAPI
 from ..vla_configuration import vla_unpack_configuration
 from .diagnostics import DiagnosticError, exception_details, failure_record, judgment_details, skill_error_result
 from .execution_state import bind_failure_context, result_status
-from .memory import execution_snapshot
 from .native_graph import NativeGraphExecutor
 from .placement import (
     invalidate_placement,
@@ -134,7 +132,7 @@ class PolicyController(RobotOperations):
                    'verify_release': VerifyReleaseArguments,
                    'move_to_observe': ObservationMotionArguments}
         names = ('ground_task', 'capture_scene', 'move_to_observe', 'return_to_initial_pose', 'observe_scene', 'check_remaining_inputs', 'select_target', 'identify_target', 'identify_destination',
-                 'choose_arm', 'build_scene', 'generate_grasps', 'plan_grasp', 'execute_grasp',
+                 'choose_arm', 'build_scene', 'generate_grasps', 'filter_grasp_poses', 'plan_grasp', 'execute_grasp',
                  'verify_grasp', 'perceive_placement_zone',
                  'plan_place', 'execute_place', 'verify_release', 'verify_placement', 'prepare_unpack',
                  'vla_unpack', 'verify_unpack',
@@ -432,13 +430,12 @@ class PolicyController(RobotOperations):
         if self.task_progress is not None:
             if name != 'observe_scene' or status != 'success':
                 self._persist_memory(context, name, result)
-            self.sync_memory(context)
+            objects = self.sync_memory(context)
             if name.startswith('verify_') or name == 'observe_scene':
                 calls = [event for event in self.events if event['kind'] == 'vision_model_call'
                          and event.get('invocation_id') == self.state['current_step']['invocation_id']]
                 self.emit('objects_snapshot', '时间记忆数据库快照', {
-                    'checkpoint': name, 'task_progress': self.state['task_progress'],
-                    'temporal_memory': self.object_memory.snapshot(),
+                    'checkpoint': name, **self.memory_state(objects=objects),
                     'model_event_ids': [event['id'] for event in calls],
                     'evidence_source': (result.get('container_entry', {}).get('source') or
                         result.get('holding_presence', {}).get('source') or
@@ -501,7 +498,7 @@ class PolicyController(RobotOperations):
             raise DiagnosticError('robot_world_identity_unavailable', {})
         self._database_committed(self.object_database.changes_since(0))
         self.compiler.scene_context['grasp_parameter_defaults'] = {
-            'rag_grasp_insertion_m': context['planning_settings']['rag_grasp_insertion_m']}
+            'rag_mount_advance_m': context['planning_settings']['rag_mount_advance_m']}
         from ..named_positions import TABLE_NAME, position_settings
         self.compiler.scene_context['environment_assumptions'] = copy.deepcopy(self.environment_assumptions)
         self.compiler.scene_context['completion_requirements'] = copy.deepcopy(
@@ -767,8 +764,6 @@ class PolicyController(RobotOperations):
     def sync_memory(self, context):
         objects = self.object_memory.snapshot()
         self.state['task_bindings'] = copy.deepcopy(self.task_bindings)
-        self.state['task_progress'] = execution_snapshot(
-            self.task_progress, self.object_memory, self.geometry_measurements, self.planning_regions, memory=objects)
         reference = context.get('identity_reference')
         if reference is not None:
             reference['object_memory_snapshot'] = objects
@@ -777,6 +772,7 @@ class PolicyController(RobotOperations):
                 stored = self.object_database.reference(reference['entities'])
             reference['identity_references'] = stored['identity_references']
             reference['previous_observation_id'] = stored['previous_observation_id']
+        return objects
 
     def _check_source_view(self, observation):
         """Validate only the identities attached to current measured geometry."""
@@ -1109,34 +1105,6 @@ class PolicyController(RobotOperations):
                 context.pop('unpacked_grasp_capture', None)
                 context.pop('unpacked_grasp_target_id', None)
             return result
-        if skill == 'generate_grasps':
-            # Candidate replacement revokes any plan built for the previous set,
-            # including when the new sampling attempt fails.
-            self.state['facts'].update(plan_ready=False, grasps_ready=False)
-            for key in ('plan', 'plan_binding', 'plan_observation_id', 'grasps', 'grasps_observation_id'):
-                context.pop(key, None)
-            observation = context['observation']
-            if observed_object(observation, self.state['target_id']).get('cad') is None:
-                self.emit('skill_configuration', 'GraspGen 使用工作台抓取参数', {
-                    'source': 'operator_configuration',
-                    'parameters': {k: v for k, v in context['planning_settings'].items()
-                                   if k == 'rag_grasp_insertion_m' or k.startswith('grasp_tcp_')},
-                    'target_id': self.state['target_id'], 'arm': self.state['arm']})
-            destination = observed_object(observation, self.state['destination_id'])
-            if destination['kind'] == 'bin':
-                self._bind_region(observation)
-                self.require_grasp_view(context)
-                if not self.state['facts'].get('views_ready'):
-                    raise ValueError('current_target_geometry_required')
-                context['grasp_placement_request'] = {
-                    'object_id': self.state['target_id'],
-                    'transport_region': container_transport_region(destination, self.spatial_memory.scene, observation),
-                    'orientation_mode': 'preserve',
-                    'release_mode': self.task_progress.records[self.state['target_id']]['release_mode'],
-                    'free_placement': not destination['placement_reference'].get('fixed_xy', False)}
-                context['grasps'] = await self.generate_bound_grasps(context, observation)
-                context['grasps_observation_id'] = observation['observation_id']
-                return context['grasps']
         if skill == 'verify_placement':
             target = self.state['target_id']
             record = self.task_progress.records[target]
@@ -1209,10 +1177,10 @@ class PolicyController(RobotOperations):
                     destination['placement_reference']['fixed_xy'] = True
                 else:
                     destination['placement_reference'].pop('fixed_xy', None)
-            for key in ('grasps', 'plan', 'place_plan', 'place_plan_binding', 'place_plan_observation_id',
+            for key in ('generated_grasps', 'grasps', 'grasp_sampling_input', 'plan', 'place_plan', 'place_plan_binding', 'place_plan_observation_id',
                         'grasp_placement_request', 'reachability_evaluations'):
                 context.pop(key, None)
-            for fact in ('grasps_ready', 'plan_ready', 'place_plan_ready',
+            for fact in ('grasp_candidates_generated', 'grasps_ready', 'plan_ready', 'place_plan_ready',
                          'arm_selected', 'arms_evaluated',
                          'destination_is_container'):
                 self.state['facts'][fact] = False
@@ -1235,7 +1203,6 @@ class PolicyController(RobotOperations):
                     'placement_preference': arguments.get('placement_preference', 'clearance'),
                     'selection_scope': 'bound_region_not_yet_validated_motion_goal'}
         if skill == 'choose_arm':
-            target = observed_object(context['observation'], self.state['target_id'])
             requested = arguments.get('arm', 'auto')
             locked = self.task_progress.bound_arm()
             if locked is not None:
@@ -1255,18 +1222,24 @@ class PolicyController(RobotOperations):
                 available = [arm for arm in available if arm == context['holding']['arm']]
             if not available:
                 return {'success': False, 'reason': 'no_common_arm_for_source_and_fixed_destination', 'evaluations': evaluations}
-            target_position = np.asarray(target['points_world_m'], float).mean(axis=0)
-            arm_costs = {}
-            for candidate_arm in available:
-                tcp = np.asarray(context['observation']['arms'][candidate_arm]['tcp'], float)
-                arm_costs[candidate_arm] = float(np.linalg.norm(target_position - tcp[:3, 3]))
-            arm = min(available, key=lambda value: (arm_costs[value], value))
-            context['arm_selection'] = {'source': 'numerical_feasibility_and_tcp_distance',
-                'eligible_arms': available, 'source_distance_m': arm_costs,
-                'selected_arm': arm}
+            workspace = evaluations[available[0]]
+            source = workspace['source']['position_world_m']
+            release = workspace['destination']['position_world_m']
+            # A and B are mirror-mounted about Link_Base Y=0. The midpoint side
+            # minimizes the sum of squared lateral reaches to these two points.
+            midpoint_y = (source[1] + release[1]) / 2
+            preferred = 'A' if midpoint_y >= 0 else 'B'
+            arm = preferred if preferred in available else available[0]
+            selection = {'source': 'source_and_release_workspace', 'eligible_arms': available,
+                         'source_world_m': source, 'release_tcp_world_m': release,
+                         'midpoint_y_m': midpoint_y, 'selected_arm': arm}
+            context['arm_selection'] = selection
+            self.state['facts'].update(grasps_ready=False, plan_ready=False, place_plan_ready=False)
+            for key in ('grasps', 'grasp_sampling_input', 'plan', 'plan_binding'):
+                context.pop(key, None)
             self.task_progress.bind_arm(arm)
             self.state['arm'] = arm
-            return {'arm': arm, 'evaluations': evaluations, 'success': True}
+            return {'arm': arm, 'evaluations': evaluations, 'selection': selection, 'success': True}
         if skill == 'plan_place':
             for key in ('place_plan', 'place_plan_binding', 'place_plan_observation_id'):
                 context.pop(key, None)
@@ -1633,8 +1606,7 @@ class PolicyController(RobotOperations):
             self.emit('skill_error', '策略执行需要处理', {'code': record['error_code'], 'failure_source': record['failure_source'],
                       'details': record['error_details'], 'failure_report': record['failure_report']})
         finally:
-            self.state['task_progress'] = execution_snapshot(
-                self.task_progress, self.object_memory, self.geometry_measurements, self.planning_regions)
+            self.state.update(self.memory_state())
             self.state['current_step'] = None
             endpoints = [event['data'].get('endpoint') for event in self.events if event['kind'] == 'vision_model_call']
             self.state['metrics'] = {'run_duration_s': time.monotonic() - self.run_started_at,

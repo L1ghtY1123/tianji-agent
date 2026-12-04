@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import math
+import pickle
 import queue
 import re
 import tempfile
@@ -196,8 +197,15 @@ class ExperimentSession:
     def _submit(self, kind, payload):
         if self._finished.is_set():
             return
+        # Freeze mutable inputs before returning to the controller. The writer
+        # decodes only bytes produced here, on this private in-process queue.
         try:
-            self._queue.put_nowait((kind, copy.deepcopy(payload)))
+            frozen = (kind, True, pickle.dumps(payload, protocol=5))
+        except (pickle.PicklingError, TypeError, AttributeError):
+            # Locally defined dataclasses can be archived but have no pickle name.
+            frozen = (kind, False, copy.deepcopy(payload))
+        try:
+            self._queue.put_nowait(frozen)
         except queue.Full as error:
             if self.error != "record_queue_full:Full":
                 self._error("record_queue_full", error)
@@ -254,7 +262,9 @@ class ExperimentSession:
             try:
                 if item is None:
                     return
-                kind, payload = item
+                kind, encoded, payload = item
+                if encoded:
+                    payload = pickle.loads(payload)
                 if kind == "event":
                     event, data = payload
                     if data is not None:

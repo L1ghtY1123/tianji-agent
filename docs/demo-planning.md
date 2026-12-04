@@ -1,5 +1,7 @@
 # Luna grasp and placement planning
 
+当前 GraspGen 抓取深度以两夹爪对齐的安装原点为基准，默认前移 20 mm，天机指端比模型接触点深入 10 mm。下文早期实验中的 10 mm 使用接触点基准。参见[当前抓姿技能](../skill_catalog/generate_grasps/SKILL.md)。
+
 2026-10-26 当前规则：Responses 自主选择图，当前姿态可观测、核验与建图，不强制拆包后或任务末尾回位。最终回位仅由用户明确要求触发。放置搜索所选实测区域，执行臂按本次能力证据选择；容器释放不以盒底点判断上方运输可达性。完整当前合同见 [技能手册](luna-skills-guide.md) 和 [本次实测迭代](policy-autonomy-iteration.md)。下文带日期的记录保留历史实验背景，其中旧固定XY、固定回位规则已失效。
 
 
@@ -18,7 +20,7 @@ The drop-image consumer accepts historical native-only bounds and the explicitly
 
 Before `plan_grasp_batch`, source-container lift includes the full native bounds, retained neighbours and every validated source-shell component. Current CAD scenes contribute all 49 mesh parts; historical rectangular shells contribute five cuboids. Mesh bounds are accepted only for names returned by the complete, current, catalog-hash-validated `published_bin_shell_layers` contract. This does not authorize arbitrary source/neighbor meshes or change the table-support cuboid contract. The shared world-Z offset still places every candidate's full carried-sphere bottom at least 10 mm above the resulting occupied top without changing any scene geometry.
 
-`generate_grasps(snapshot, target_id, arm=..., placement_request=..., planning_settings=...)` requires a frozen object/slot binding and a finite measured support height before inference. When validated `completed_geometry_points_world_m` is available, the demo retains that full measured-plus-prior geometry and appends inference-only samples on its existing convex-hull side surface. The original measured points must remain the completion's leading prefix; completion counts, source label and observation identity must match. Invalid provenance stops before inference. Without completion, the measured cloud is used. The base adapter retains measured-only behavior.
+`generate_grasps(snapshot, target_id, planning_settings=...)` produces common Tianji front poses from the measured target. CAD v2 supplies registered base and local-Z roll variants. The graph calls `filter_grasp_poses` to apply the selected arm TCP axis limits before planning. For an object without CAD, GraspGen receives the current target mask cloud from the eligible view with the most valid depth pixels. The measured finger-pad slice determines whether an open Tianji gripper can contain the target at the advanced pose.
 
 `demo_grasp_input.sample_completed_side_surface` samples the measured XY convex-hull perimeter and the completed geometry's height at at most 2 mm spacing, with a hard limit of 12,000 total submitted object points. Exceeding the limit stops before inference; it does not silently coarsen or drop source points. This spacing describes inference samples, not the 2 cm map voxels. Original measured and completed arrays, attachment geometry and mapping are unchanged. `graspgen_input_sampling` records the scope/source, spacing, source-geometry count, added count and actual total; `cloud` hashes the actual request and counts all synthetic points. The original `completion_provenance` continues to describe the original completion, not newly measured surfaces.
 

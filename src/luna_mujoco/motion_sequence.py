@@ -1,5 +1,27 @@
 """Join checked phase trajectories on one time axis with scheduled gripper commands."""
+import math
+
 import numpy as np
+
+
+CONTROLLER_DT_S = .02
+
+
+def controller_points(positions, dt):
+    """Sample the joint-linear path on the 20 ms position controller clock."""
+    rows = np.asarray(positions, dtype=float)
+    if (rows.ndim != 2 or not len(rows) or not np.isfinite(rows).all()
+            or not math.isfinite(dt) or dt <= 0):
+        raise ValueError('invalid_controller_path')
+    if dt == CONTROLLER_DT_S or len(rows) == 1:
+        return rows
+    times = np.arange(len(rows)) * dt
+    count = math.ceil(times[-1] / CONTROLLER_DT_S - 1e-9) + 1
+    if count > 100001:
+        raise ValueError('controller_path_too_large')
+    ticks = np.minimum(np.arange(count) * CONTROLLER_DT_S, times[-1])
+    ticks[-1] = times[-1]
+    return np.column_stack([np.interp(ticks, times, column) for column in rows.T])
 
 
 def build_sequence(phases, order, *, gripper_events, gripper_transition_s):

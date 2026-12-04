@@ -215,7 +215,7 @@ When contracts cannot fulfill a request, declare unsupported or an explicit fail
 """
 
 FINAL_GRAPH_CHECK = """
-Refer to inventory rows as p1, p2, etc., and selectors as s1, s2, etc., in list order. The compiler assigns those labels. Use 2–5 words for proposal descriptions and brief end reasons. Use short
+Selectors are s1, s2, etc., in list order. Follow initial_instance_binding for per-camera inventory references. Use brief visual descriptions and end reasons. Use short
 literal clauses for completion facts and constraints. Include all requested conditions. The root instruction is supplied by the compiler.
 For an absent required initial subject return the short missing-subject result immediately. For a plan, check declared inputs, local endpoints and exact source outcomes. Expand reviewed templates and route
 groups, then trace each normal path through its prerequisites and result bindings.
@@ -239,7 +239,9 @@ def graph_context(context, *, skill_detail='compact'):
         result['skill_catalog'] = {name: {key: value for key, value in contract.items()
             if key not in {'id', 'capability'}} for name, contract in context.get('skill_catalog', {}).items()}
         result.pop('skill_instructions', None)
+        # The strict response schema already supplies each skill's complete typed arguments.
         for name, contract in result['skill_catalog'].items():
+            contract.pop('arguments', None)
             contract['description'] = context['skill_catalog'][name].get('capability', contract['description'])
         outcomes = [contract.get('outcome_contract', {}) for contract in result['skill_catalog'].values()]
         shared = {key: value for key, value in (outcomes[0].items() if outcomes else [])
@@ -253,6 +255,18 @@ def graph_context(context, *, skill_detail='compact'):
                     contract['outcome_contract'] = specific
                 else:
                     contract.pop('outcome_contract', None)
+        defaults = {'invalidates_observation': False, 'captures_observation': False,
+                    'processing_effect': False, 'repeatable': True, 'outcomes': ['success', 'failure', 'unknown'],
+                    'result_bindings': {}, 'failure_preserves': [], 'failure_effects': {},
+                    'argument_rules': [], 'outcome_rules': []}
+        defaults = {key: value for key, value in defaults.items()
+                    if all(key in contract for contract in result['skill_catalog'].values())}
+        # State the shared values once. Any exception stays visible on its skill.
+        for contract in result['skill_catalog'].values():
+            for key, default in defaults.items():
+                if key in contract and contract[key] == default:
+                    del contract[key]
+        result['skill_contract_defaults'] = defaults
     result.update(rules=GRAPH_RULES, subgraph_library=library_catalog(context.get('skill_catalog', {})),
         skill_description_detail=skill_detail,
         responses_call_policy='Exactly one initial Responses call. Validation failure terminates compilation.')

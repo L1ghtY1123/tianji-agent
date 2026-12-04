@@ -1,7 +1,6 @@
 """Nominal release/approach screening from measured support and own robot geometry."""
 import math
 import xml.etree.ElementTree as ET
-from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 
@@ -44,7 +43,7 @@ def rag_contact_geometry(pose, points, uncertainty_m):
 
 
 def tcp_axis_angles(pose, inward_y):
-    """Signed front-TCP directions in Link_Base, after the executing arm conversion."""
+    """Signed front-TCP directions in Link_Base, at the final fingertip pose."""
     forward = float(pose[0, 2])
     down = -float(pose[2, 2])
     # Closest ray of the sagittal arc from straight forward to straight down.
@@ -58,56 +57,55 @@ def tcp_axis_angles(pose, inward_y):
     }
 
 
-def prepare_graspgen_candidates(candidates, *, arm, target_surface, uncertainty_m, planning_settings=None):
-    """Screen the signed arm-front axes, then apply insertion and check the physical opening."""
-    settings = PlanningSettings.model_validate(planning_settings or {})
-    if arm not in ('A', 'B'):
-        raise ValueError('grasp_preparation_requires_executing_arm')
+def prepare_graspgen_candidates(candidates, *, target_surface, uncertainty_m, planning_settings=None):
+    """Advance the common Tianji front along its local +Z, then test the measured pad strip."""
     if target_surface is None or not uncertainty_m or uncertainty_m <= 0:
         raise ValueError('rag_contact_requires_current_target_surface')
-    inward_y = -1 if arm == 'A' else 1
-    limits = {
-        'x_from_inward_deg': settings.grasp_tcp_x_inward_limit_deg,
-        'z_from_forward_down_sector_deg': settings.grasp_tcp_z_sector_limit_deg,
-        'z_outward_deg': settings.grasp_tcp_z_outward_limit_deg,
-    }
-    prepared_candidates, rejected = [], []
+    advance_m = PlanningSettings.model_validate(planning_settings or {}).rag_mount_advance_m
+    prepared, rejected = [], []
     for candidate in candidates:
-        # Reprocessing always starts at the unadjusted arm-front TCP.
-        pose = rigid_matrix(candidate.get("T_world_tcp_before_insertion",
-                                          candidate["T_world_tcp"])).copy()
-        angles = tcp_axis_angles(pose, inward_y)
-        # Pose rotations arrive as float32. Include candidates on the configured boundary.
+        pose = rigid_matrix(candidate['T_world_tcp_before_insertion']).copy()
+        advance = advance_m * pose[:3, 2]
+        pose[:3, 3] += advance
+        contact = rag_contact_geometry(pose, target_surface, uncertainty_m)
+        if not contact['accepted']:
+            rejected.append({'index': candidate['index'], **contact})
+            continue
+        prepared.append({**candidate, 'T_world_tcp': pose.tolist(),
+                         'insertion_reference': 'aligned_mount', 'insertion_applied': bool(advance_m),
+                         'insertion_m': advance_m, 'insertion_offset_world_m': advance.tolist(),
+                         'execution_gripper': 'tianji_rag100_050', 'rag_contact': contact})
+    return prepared, {
+        'insertion_reference': 'aligned_mount', 'insertion_m': advance_m, 'rejected_candidates': rejected,
+        'candidate_order': 'generator_order', 'contact_profile': 'tianji-rag100-050-pad-fit',
+        'execution_gripper': 'tianji_rag100_050', 'open_pad_inner_x_m': list(RAG_PAD_X),
+        'maximum_opening_m': RAG_PAD_X[1] - RAG_PAD_X[0],
+        'operation_order': ['convert_to_common_front_tcp', 'advance_local_z', 'rag_opening_fit_for_measured_cloud'],
+        'input_count': len(candidates), 'prepared_count': len(prepared)}
+
+
+def screen_grasp_poses(candidates, arm, planning_settings):
+    """Apply the executing arm's signed axis limits to immutable finger-front poses in Link_Base."""
+    if arm not in ('A', 'B'):
+        raise ValueError('grasp_pose_filter_requires_selected_arm')
+    settings = PlanningSettings.model_validate(planning_settings)
+    inward_y = -1 if arm == 'A' else 1
+    limits = {'x_from_inward_deg': settings.grasp_tcp_x_inward_limit_deg,
+              'z_from_forward_down_sector_deg': settings.grasp_tcp_z_sector_limit_deg,
+              'z_outward_deg': settings.grasp_tcp_z_outward_limit_deg}
+    accepted, rejected = [], []
+    for candidate in candidates:
+        angles = tcp_axis_angles(np.asarray(candidate['T_world_tcp']), inward_y)
+        # Inference rotations can arrive in float32, including on a configured boundary.
         exceeded = [axis for axis, value in angles.items() if value > limits[axis] + 1.e-5]
         if exceeded:
             rejected.append({'index': candidate['index'], 'reason': 'grasp_tcp_axis_limit',
                              'exceeded': exceeded, 'tcp_axis_angles_deg': angles})
-            continue
-        prepared = deepcopy(candidate)
-        prepared['tcp_axis_angles_deg'] = angles
-        prepared["T_world_tcp_before_insertion"] = pose.tolist()
-        insertion_m = settings.rag_grasp_insertion_m
-        insertion = insertion_m * pose[:3, 2]
-        pose[:3, 3] += insertion
-        prepared.update(insertion_applied=bool(insertion_m), insertion_m=insertion_m,
-                        insertion_offset_world_m=insertion.tolist(), T_world_tcp=pose.tolist())
-        contact = rag_contact_geometry(pose, target_surface, uncertainty_m)
-        prepared.update(execution_gripper='tianji_rag100_050', rag_contact=contact)
-        if not contact['accepted']:
-            rejected.append({'index': candidate['index'], **contact})
-            continue
-        prepared_candidates.append(prepared)
-    return prepared_candidates, {
-        "insertion_m": settings.rag_grasp_insertion_m, "rejected_candidates": rejected,
-        "candidate_order": "generator_order",
-        "tcp_axes": {"arm": arm, "reference_frame": "Link_Base", "inward_y_sign": inward_y,
-                     "limits_deg": limits},
-        "contact_profile": "tianji-rag100-050-pad-fit",
-        "execution_gripper": "tianji_rag100_050", "open_pad_inner_x_m": list(RAG_PAD_X),
-        "maximum_opening_m": RAG_PAD_X[1] - RAG_PAD_X[0],
-        "operation_order": ["arm_front_tcp_conversion", "signed_tcp_axis_screen", "local_z_insertion",
-                            "rag_opening_fit_for_measured_cloud", "official_plan_grasp_goalset"],
-        "input_count": len(candidates), "prepared_count": len(prepared_candidates)}
+        else:
+            accepted.append({**candidate, 'tcp_axis_angles_deg': angles})
+    return accepted, {'arm': arm, 'reference_frame': 'Link_Base', 'inward_y_sign': inward_y,
+                      'limits_deg': limits, 'input_count': len(candidates), 'accepted_count': len(accepted),
+                      'rejected_count': len(rejected), 'rejected_candidates': rejected}
 
 
 @lru_cache(maxsize=2)

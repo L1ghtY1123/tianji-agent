@@ -40,6 +40,7 @@
     "destination_ready": false,
     "scene_ready": false,
     "views_ready": false,
+    "grasp_candidates_generated": false,
     "grasps_ready": false,
     "plan_ready": false,
     "place_plan_ready": false,

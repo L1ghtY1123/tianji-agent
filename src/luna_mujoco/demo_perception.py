@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import numpy as np
 
-from .cameras import deproject_view, reference_camera
+from .cameras import deproject_pixels, reference_camera
 from .demo_geometry import fit_objects_table, supported_surface_points, table_height_at
 from .memory_reference import current_memory_entities
 from .perception import (
@@ -89,9 +89,10 @@ class DemoPerception(Perception):
             if mask.shape != view['depth_m'].shape:
                 raise PerceptionError('invalid_sam3_detection')
             valid = mask & view['valid_depth'] & np.isfinite(view['depth_m']) & (view['depth_m'] > 0)
+            rows, columns = np.nonzero(valid)
             evidence['proposals'].append({'score': float(proposal['score']), 'mask': _readonly(mask),
-                'valid_depth_mask': _readonly(valid), 'points_world_m': _readonly(deproject_view(view, valid)),
-                'pixels_rc': _readonly(np.column_stack(np.nonzero(valid))),
+                'valid_depth_mask': _readonly(valid), 'points_world_m': _readonly(deproject_pixels(view, rows, columns)),
+                'pixels_rc': _readonly(np.column_stack((rows, columns))),
                 'identity_status': 'unassociated_proposal'})
 
     def _filter_geometry_groups(self, groups, views, *, entities=None):

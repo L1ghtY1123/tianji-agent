@@ -354,6 +354,12 @@
           },
           {
             "type": "skill",
+            "id": "filter_poses",
+            "skill": "filter_grasp_poses",
+            "arguments": {}
+          },
+          {
+            "type": "skill",
             "id": "plan",
             "skill": "plan_grasp",
             "arguments": {}
@@ -481,6 +487,16 @@
           {
             "sources": [
               "grasps"
+            ],
+            "outcomes": [
+              "success"
+            ],
+            "target": "filter_poses",
+            "max_traversals": 1
+          },
+          {
+            "sources": [
+              "filter_poses"
             ],
             "outcomes": [
               "success"

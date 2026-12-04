@@ -4,6 +4,8 @@ from copy import copy, deepcopy
 
 import numpy as np
 
+from .robot_errors import joint_drift_within_limit
+
 DEFAULT_MAX_RETAINED_VOXEL_BYTES = 256 * 1024 * 1024
 
 
@@ -73,9 +75,6 @@ def require_native_objects_geometry(model):
         raise ValueError('scene_geometry_policy_requires_rebuild:' + ','.join(sorted(forbidden)))
 
 
-CAPTURE_JOINT_DRIFT_DEG = 1.0
-
-
 def measured_arm_joints(values, *, arm, sample):
     if values is None:
         raise ValueError(f'observation_joint_feedback_missing:{sample}:{arm}:joints_1_to_7')
@@ -101,7 +100,7 @@ def capture_joint_errors_deg(joints, targets, *, sample, degrees=False):
         delta = np.abs(measured_deg - np.rad2deg(targets[arm]))
         index = int(np.argmax(delta))
         errors[arm] = float(delta[index])
-        if errors[arm] > CAPTURE_JOINT_DRIFT_DEG + 1e-9:
+        if not joint_drift_within_limit(errors[arm]):
             raise ValueError(f'global_mapping_capture_joints_changed:{sample}:'
                              f'{arm}:joint_{index + 1}:error_{errors[arm]:.3f}_deg')
     return errors

@@ -5,7 +5,7 @@ import numpy as np
 from scipy.ndimage import label
 
 from .association_depth import MINIMUM_DEPTH_FRACTION, MINIMUM_DEPTH_POINTS, candidate_depth_evidence
-from .cameras import deproject_view
+from .cameras import deproject_pixels
 from .core.grounding import CandidateObservation, with_declared_color
 from .observation_overlap import box_mask_metrics, mask_pair_metrics
 
@@ -104,12 +104,13 @@ def append_measured(candidates, overlaps, capture, camera, hint, found, proposal
             raise ValueError('scene_evidence_budget_exceeded')
         mask = row['mask']
         stamp = hashlib.sha256(row['silhouette_mask'].tobytes()).hexdigest()
-        points = deproject_view(view, mask)
+        rows, columns = np.nonzero(mask)
+        points = deproject_pixels(view, rows, columns)
         candidate = {**row, 'candidate_id': capture['observation_id'] + ':' + camera + ':' + stamp[:16],
             'camera_id': camera, 'observation_id': capture['observation_id'], 'generation': capture['generation'],
             'calibration_id': view.get('calibration_id'), 'view': view, 'mask_sha256': stamp, 'points': points,
-            'raw_identity_mask': row['silhouette_mask'], 'pixels': view['rgb'][mask],
-            'pixels_rc': np.column_stack(np.nonzero(mask)), 'query_prompts': [row['prompt']],
+            'raw_identity_mask': row['silhouette_mask'], 'pixels': view['rgb'][rows, columns],
+            'pixels_rc': np.column_stack((rows, columns)), 'query_prompts': [row['prompt']],
             'kind': hint['kind'], 'color': hint['color'], 'retrieval_hypotheses': [hint], 'scene_quote': quote,
             'physical_kind': hint['kind'],
             'physical_kind_evidence': {'source': 'declared_subject_with_measured_sam3_mask', 'scene_quote': quote}}

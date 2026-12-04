@@ -131,7 +131,7 @@ def check_task_source(controller, context, identifier, task, entities):
             initial.update(measurement_observation_id=evidence['observation_id'], task_source_evidence=evidence)
             controller.task_progress.ledger_revision += 1
     if status != 'yes':
-        controller.state['facts'].update(target_selected=False, source_support_current=False, grasps_ready=False, plan_ready=False)
+        controller.state['facts'].update(target_selected=False, source_support_current=False, grasp_candidates_generated=False, grasps_ready=False, plan_ready=False)
         raise DiagnosticError('task_source_conflict' if status == 'no' else 'observed_support_unknown',
                               {**evidence, 'measured_status': status, 'status': 'unknown'})
     if record is not None and expected:

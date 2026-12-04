@@ -10,7 +10,7 @@ import numpy as np
 import yaml
 
 from .algorithms import AlgorithmError, Algorithms
-from .demo_grasp import prepare_graspgen_candidates
+from .demo_grasp import prepare_graspgen_candidates, screen_grasp_poses
 from .demo_placement import fixed_release_goal
 from .demo_sampling import grasp_candidate_count
 from .geometry import TCP_FRAMES, front_tcp_offset, rigid_matrix
@@ -119,16 +119,13 @@ class DemoAlgorithms(Algorithms):
             return vertices @ transform[:3, :3].T + transform[:3, 3]
         return measured_object_geometry(target)
 
-    def generate_grasps(self, snapshot, target_id, *, arm=None, placement_request=None,
-                        planning_settings=None, sampling_round=1, progress=None, cancelled=None):
+    def generate_grasps(self, snapshot, target_id, *, planning_settings=None, sampling_round=1, progress=None, cancelled=None):
         self._check_cancelled(cancelled)
         candidate_count = grasp_candidate_count(sampling_round)
-        if arm not in ("A", "B"):
-            raise ValueError("demo_grasps_require_selected_arm")
         settings = PlanningSettings.model_validate(planning_settings or {})
         target = observed_object(snapshot, target_id)
         result = super().generate_grasps(
-            snapshot, target_id, arm=arm, candidate_count=candidate_count,
+            snapshot, target_id, candidate_count=candidate_count,
             progress=progress, cancelled=cancelled)
         result["sampling_round"] = sampling_round
         offline = result.get('source') == 'cad_offline_library'
@@ -159,28 +156,24 @@ class DemoAlgorithms(Algorithms):
                 "synthetic_point_count": 0}
         all_generated = result.pop('all_generated_candidates', result['candidates'])
         if offline:
-            # The library already expresses each grasp at this arm's finger-front TCP.
+            # CAD poses are already located at the calibrated finger-front TCP.
             candidates = result['candidates']
             evidence = {'input_count': len(all_generated), 'prepared_count': len(candidates),
                         'candidate_order': 'cad_library_order', 'rejected_candidates': [],
-                        'operation_order': ['registered_cad_arm_library', 'official_plan_grasp_goalset']}
+                        'operation_order': ['expand_local_z_roll_variants', 'register_cad_front_tcp']}
         else:
             candidates, evidence = prepare_graspgen_candidates(
-                all_generated, arm=arm, planning_settings=settings,
+                all_generated, planning_settings=settings,
                 target_surface=target['points_world_m'], uncertainty_m=target['uncertainty_m'])
             if not candidates:
-                if evidence['rejected_candidates'] and all(
-                        row['reason'] == 'grasp_tcp_axis_limit' for row in evidence['rejected_candidates']):
-                    raise AlgorithmError('No candidate passed the executing arm TCP axis limits',
-                                         code='no_grasp_within_tcp_axis_limits', details=evidence)
-                raise AlgorithmError('No measured grasp passed both the TCP axis and physical jaw checks',
+                raise AlgorithmError('No candidate fits the measured target at the Tianji finger pads',
                                      code='no_tianji_contact_candidate', details=evidence)
-        replay = {"stage": "before_ik", "target_id": target_id, "sampling_round": sampling_round,
+        replay = {"stage": "generated_front_poses", "target_id": target_id, "sampling_round": sampling_round,
             "all_generated_candidates": all_generated, "prepare_all_generated": not offline,
             "requested_candidate_count": candidate_count, "raw_candidate_count": result["raw_candidate_count"],
             "measured_points_world_m": np.asarray(target["points_world_m"]).copy(),
-            "T_world_cloud": result.get("T_world_cloud"), "candidates_before_ik": candidates,
-            "observation_id": snapshot.get("observation_id"), "arm": arm,
+            "T_world_cloud": result.get("T_world_cloud"),
+            "observation_id": snapshot.get("observation_id"),
             "graspgen_request": graspgen_request, "graspgen_input_source": input_source,
             "cad_library": ({key: deepcopy(result[key]) for key in
                 ('library_id', 'library_sha256', 'asset_id', 'source_sha256', 'T_world_source')}
@@ -189,9 +182,21 @@ class DemoAlgorithms(Algorithms):
             "graspgen_input_cloud": deepcopy(result.get("cloud")),
             "measured_cloud_reference": deepcopy(result.get("measured_cloud_reference")),
             "candidate_preparation": evidence}
-        replay['goalset_candidate_indices'] = [candidate['index'] for candidate in candidates]
-        return {**result, 'candidates': candidates, 'candidate_count': len(candidates),
+        return {**result, 'target_id': target_id, 'candidates': candidates, 'candidate_count': len(candidates),
                 'candidate_preparation': evidence, 'candidate_replay': replay}
+
+    def filter_grasp_poses(self, generated, arm, planning_settings):
+        if generated.get('tcp_frame') != 'gripper_front' or generated.get('arm') is not None:
+            raise ValueError('grasp_pose_filter_requires_common_front_tcp')
+        candidates, evidence = screen_grasp_poses(generated['candidates'], arm, planning_settings)
+        if not candidates:
+            raise AlgorithmError('No grasp satisfies the selected arm TCP limits',
+                                 code='no_grasp_within_tcp_axis_limits', details=evidence)
+        replay = {**generated['candidate_replay'], 'stage': 'before_ik', 'arm': arm,
+                  'pose_filter': evidence, 'candidates_before_ik': candidates,
+                  'goalset_candidate_indices': [candidate['index'] for candidate in candidates]}
+        return {**generated, 'arm': arm, 'tcp_frame': TCP_FRAMES[arm], 'candidates': candidates,
+                'candidate_count': len(candidates), 'pose_filter': evidence, 'candidate_replay': replay}
 
     def measure_local_object(self, capture, work_area, appearance):
         from .local_object_obstacle import measure_object_obstacle

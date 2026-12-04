@@ -103,6 +103,7 @@ def round_evidence(grasps, evaluation, sampling_round):
             "raw_candidate_count": grasps.get("raw_candidate_count"),
             "generated_candidate_count": grasps.get("candidate_preparation", {}).get("input_count"),
             "prepared_candidate_count": grasps.get("candidate_preparation", {}).get("prepared_count"),
+            "pose_filter_accepted_count": grasps["pose_filter"]["accepted_count"],
             "tested_count": evaluation.get("tested_count", len(grasps["candidates"])),
             "valid_count": len(evaluation["valid_candidates"]),
             "batch_success_counts": [batch["success_count"] for batch in evaluation.get("batches", [])]}

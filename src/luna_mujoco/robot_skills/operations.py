@@ -128,24 +128,20 @@ class RobotOperations(ProcessingSkills, Runner):
         result = await super().plan_grasp(snapshot, target, arm, context)
         return {**result, "sampling_evidence": copy.deepcopy(context["sampling_evidence"])}
 
-    async def generate_bound_grasps(self, context, observation):
-        """Each graph generation node requests one pool for the current transfer input."""
+    def filter_bound_grasps(self, context, observation):
         binding = self.motion_plan_binding(context, observation=observation)
-        placement = context['grasp_placement_request']
-        context.pop('sampling_evidence', None)
-        grasps = await self.call_algorithm(self.algorithms.generate_grasps,
-            observation, binding.target_id, arm=binding.arm, placement_request=placement,
-            planning_settings=context['planning_settings'], sampling_round=1, report_progress=True)
-        self.check_generation()
+        generated = context['generated_grasps']
+        if (generated['target_id'] != binding.target_id or generated['observation_id'] != observation['observation_id']
+                or generated['generation'] != observation['generation']):
+            raise AlgorithmError('stale generated grasp pool', code='planning_stale_evaluation')
+        grasps = self.algorithms.filter_grasp_poses(generated, binding.arm, context['planning_settings'])
         binding.require_current(self.motion_plan_binding(context))
-        if grasps['sampling_round'] != 1:
-            raise AlgorithmError('grasp_sampling_input_changed', code='planning_stale_evaluation')
-        context['grasp_sampling_input'] = {'binding': binding, 'placement': copy.deepcopy(placement),
-                                            'input': grasp_input_identity(grasps)}
+        context['grasp_sampling_input'] = {'binding': binding, 'placement': copy.deepcopy(context['grasp_placement_request']),
+                                           'input': grasp_input_identity(grasps)}
         return grasps
 
     async def plan_grasp_candidates(self, snapshot, target, arm, context):
-        """Evaluate only the pool supplied by the graph's generate_grasps node."""
+        """Evaluate only the pool supplied by the graph's filter_grasp_poses node."""
         sampling_input = context['grasp_sampling_input']
         grasps = context['grasps']
         scene = self.spatial_memory.scene
@@ -257,21 +253,39 @@ class RobotOperations(ProcessingSkills, Runner):
             context["view_evidence"] = evidence
             self.state["facts"]["views_ready"] = True
             return await self.build_scene(context, "selected")
-        if skill == "generate_grasps":
+        if skill in ('generate_grasps', 'filter_grasp_poses'):
             self.require_grasp_view(context)
-            if not self.state["facts"].get("views_ready"):
-                raise ValueError("move_to_observe_required")
-            observation = context["observation"]
+            if not self.state['facts'].get('views_ready'):
+                raise ValueError('current_target_geometry_required')
+            self.state['facts'].update(grasps_ready=False, plan_ready=False, place_plan_ready=False)
+            for key in ('grasps', 'grasp_sampling_input', 'sampling_evidence', 'plan', 'plan_binding', 'plan_observation_id'):
+                context.pop(key, None)
+            observation = context['observation']
+            target = self.state['target_id']
+            if skill == 'generate_grasps':
+                self.state['facts']['grasp_candidates_generated'] = False
+                context.pop('generated_grasps', None)
+                generated = await self.call_algorithm(self.algorithms.generate_grasps, observation, target,
+                    planning_settings=context['planning_settings'], sampling_round=1, report_progress=True)
+                self.check_generation()
+                if (target != self.state['target_id'] or generated['observation_id'] != context['observation']['observation_id']
+                        or generated['generation'] != context['observation']['generation']):
+                    raise AlgorithmError('stale generated grasp pool', code='planning_stale_evaluation')
+                context['generated_grasps'] = generated
+                context['grasps_observation_id'] = observation['observation_id']
+                return {key: generated[key] for key in ('target_id', 'observation_id', 'tcp_frame',
+                        'raw_candidate_count', 'candidate_count', 'candidate_preparation')}
             destination = observed_object(observation, self.state['destination_id'])
             if destination.get('kind') == 'bin':
-                context['grasp_placement_request'] = {'object_id': self.state['target_id'],
-                    'release_mode': self.task_progress.records[self.state['target_id']]['release_mode'],
+                self._bind_region(observation)
+                context['grasp_placement_request'] = {'object_id': target, 'orientation_mode': 'preserve',
+                    'release_mode': self.task_progress.records[target]['release_mode'],
+                    'free_placement': not destination['placement_reference'].get('fixed_xy', False),
                     'transport_region': container_transport_region(destination, self.spatial_memory.scene, observation)}
             else:
                 context['grasp_placement_request'] = copy.deepcopy(self._bind_region(observation))
-            context["grasps"] = await self.generate_bound_grasps(context, observation)
-            context["grasps_observation_id"] = observation["observation_id"]
-            return context["grasps"]
+            context['grasps'] = self.filter_bound_grasps(context, observation)
+            return context['grasps']
         if skill == "execute_place":
             result = await super().execute(skill, context, arguments)
             context["demo_place_execution"] = copy.deepcopy(result)

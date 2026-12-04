@@ -12,11 +12,11 @@ Responses 按当前三图、任务角色、历史参考和动作回执分组、�
 
 普通新任务用一次 Responses 输出 graph、初始三图框、同物分组和角色顺序。有活动历史 ID 时独立比对编号图和历史参考，初始按数量原地结束时独立核验计数。后续有新定位需求的帧在一次请求中输出框和归属。对给定的首帧候选框逐一分组、拒绝或暂缓。后续新帧直接按物理实例返回每路可见框。每组至多包含每路相机的一个框，再匹配一个活动 ID、声明新物体或暂不绑定。一个历史 ID 在一帧内只能使用一次。放后观测可以参考已执行的开爪记录，实际落点由当帧证据确认。必要证据不足时，graph 结束并保留诊断。
 
-逐关节实测漂移在 0.5° 以内（含边界）时，轨迹派发和静止观测复用视作同一关节位姿。真机和仿真均以本次同步采集的双臂实测关节为全局建图参考。各相机曝光和发布时逐关节与采集的偏差最多 1°。初始化建全局图。逐个清台在每次交付回位后采集新三图。同一次 Responses 返回各实例的三路框、相关历史 ID、来源覆盖和余件顺序。来源完整可见且没有余件时结束循环。最后一件回位后结束。局部更新关联同一实验的上一版地图。局部图补入当前可见的障碍和空间体素。跨控制代次，只有核对本次实验的停止回执、物理世界和父图身份后，才可复用历史几何。新代次的运动仍需重新发布地图和规划。未见且无移动记录的物体沿用原碰撞层。操作或观测已使位置失效的物体保留旧障碍并等待重测。首次建图必须发布全局底图。超差或缺少关节反馈时报告采样环节、机械臂和关节。
+逐关节实测漂移在 0.5° 以内（含边界）时，轨迹派发和静止观测复用视作同一关节位姿。真机和仿真均以本次同步采集的双臂实测关节为全局建图参考。各相机曝光和发布时逐关节与采集的偏差最多 0.5°（含边界）。初始化建全局图。逐个清台在每次交付回位后采集新三图。同一次 Responses 返回各实例的三路框、相关历史 ID、来源覆盖和余件顺序。来源完整可见且没有余件时结束循环。最后一件回位后结束。局部更新关联同一实验的上一版地图。局部图补入当前可见的障碍和空间体素。跨控制代次，只有核对本次实验的停止回执、物理世界和父图身份后，才可复用历史几何。新代次的运动仍需重新发布地图和规划。未见且无移动记录的物体沿用原碰撞层。操作或观测已使位置失效的物体保留旧障碍并等待重测。首次建图必须发布全局底图。超差或缺少关节反馈时报告采样环节、机械臂和关节。
 
 开爪与闭爪均读取同一 Base 动作的实测反馈。闭爪后抬升、开爪后撤退分别从当时的实测关节准备命令，碰撞检查覆盖实际派发的路径。任务图内的加工技能须被当前作用域的 TaskSpec.processing 声明。
 
-本文仅描述当前合同；历史实验不是开发指令。修改前阅读 README 与 `.agents/skills/luna-policy-isolation/SKILL.md`。用户最新明确要求优先。
+本文仅描述当前合同；历史实验不是开发指令。修改前阅读 README，并以当前代码和运行合同为准。开发任务可使用 `writing-clear-code`，并遵循本项目当前的架构与接口约定。用户最新明确要求优先。
 
 ## 工作边界
 
@@ -79,7 +79,7 @@ execute_grasp 和 execute_place 均下发三段时间序列。放置在 place �
 TCP 统一使用 gripper_front_A/B，实际机器人定义为安装端局部 +Z 185 mm。GraspGen 服务在边界将 Robotiq 模型的 base_frame 沿 +Z 195 mm 转为模型 TCP，应用与可视化消费末端位姿。训练模型的夹爪尺寸差异需保留在来源记录中。
 - 三段抓取使用锁定官方 plan_grasp 的接触链接参数，按执行臂排除两侧 Link3 夹指和 Link4 连杆。SDK 在 goalset/grasp/lift 求解时临时排除，approach 时恢复；适配器负责异常后的恢复。执行前逐段核对环境、另一臂、非接触部件与目标接触条件。MotionPlanBinding 绑定目标、目的地、臂、采集、场景和参数，变化后重新规划。
 - 抓取第二段及闭合的接触许可限定为当前目标与执行臂两侧 Link3 夹指和 Link4 连杆的配对，球索引从当前机器人配置读取。这些链接与其他环境物体、另一臂、其余部件与目标及自碰撞继续使用原数值检查。未知物体端点按完整实测点云检查张开接触垫网格凸包间隙，计入配置的测量不确定性和碰撞余量。
-- 工作空间使用已有离线包络；位置可达不代表姿态 IK 或路径无碰撞。程序在数值允许且符合任务要求的臂中按同目标失败记录和 TCP 距离排序。通用任务不按颜色固定左右臂。
+- 工作空间使用已有离线包络；位置可达不代表姿态 IK 或路径无碰撞。两臂都能覆盖源点和释放点时，选两点中点所在侧的臂（基座 +Y 为 A，−Y 为 B，中线上选 A）。同一搬运期间锁定执行臂。通用任务不按颜色固定左右臂。
 桌面位置 A 使用基座固定 XY，入盒释放使用已配准盒子的内底面中心，实测支撑几何用于点位准入与碰撞检查，桌面释放时保持闭爪实测朝向。容器释放时夹爪 TCP 的 +Z 从基座 +X 朝 −Z 下倾，控制台可设 0° 到 90°，默认 45°。入盒时左臂 A 的 TCP +X 沿基座 −Y，右臂 B 的 TCP +X 沿基座 +Y。任务启动时冻结设置。夹爪指端 TCP 的释放 Z 等于实测桌面 Z 或盒口最高点 Z，加上抓取前测得的目标物体竖直高度，再加控制台冗余（默认 20 mm）。选臂与放置规划使用同一释放点。规划与执行按实际抓姿检查夹爪、持物和环境碰撞，目标或轨迹碰撞则停止。开爪时核对实测指端 TCP 与绑定的目标 XYZ，三维位置容差为 5 mm。
 - vla_unpack 的配置 XY、固定姿态和双臂起始状态是该 skill 前提，不是通用编排模板；prepare_unpack 显式执行并核验。仿真加工效果及产物随机位置只用于效果内部，视觉确认产物后再进入地图。
 
@@ -106,13 +106,13 @@ GraspGen uses 100 candidates per round with one graph-controlled additional roun
 
 Attachment follows completed Lift, confirmed holding and the target ID bound to this grasp. Planning and executing the entire grasp sequence use the detached robot and the official grasp-planning open-gripper model, with a separate closure check. Both Link3 fingers and both Link4 links of the executing gripper may contact the selected target during grasp, closure and Lift. The palm and the other arm retain their target checks. Other robot/environment and self-collision checks remain active. Successful verification prepares carrying geometry for later transport and placement. The earlier pre-Lift virtual carrying and opening-range path sweep implementation has been removed.
 
-Responses 每个任务只编排一次，解析或图校验失败立即结束编译。固定模板由程序展开，逐物体子图的 completion_pose 在输出 schema 中限定为空，最终回位由根任务声明。执行采用三倍时间伸长和五次 Hermite 插值，轨迹仅通过 Base 下发。控制器更新、仿真物理积分和实测跟踪检查由 Base/Simulation 承担。
+Responses 每个任务只编排一次，解析或图校验失败立即结束编译。固定模板由程序展开，逐物体子图的 completion_pose 在输出 schema 中限定为空，最终回位由根任务声明。执行采用三倍时间伸长和五次 Hermite 插值，轨迹仅通过 Base 下发。真机和仿真共用双臂位置点列的 `position_dispatch=sequential`，由 Base 按先 A 后 B 调用各臂 SDK。控制器更新、仿真物理积分和实测跟踪检查由 Base/Simulation 承担。
 
 实验回放按 graph、视频、视觉证据、数据库、碰撞场景、原始数据排列。视觉证据页按观测列出 Responses、Decisions 的实际调用；从请求原图与响应坐标显示中途三相机框选，编排版本单独列出。模型输入每排四张，按发送顺序读取，同时提供 state、图片元数据、questions 与回答。初始描述绑定携带描述相机与采集锚点。新实例确认记录实际比较是否执行，P 标签与永久 ID 显式映射。每张模型图片记录实际尺寸，CAD 预览使用独立静态参考角色。
 
 未知物体按闭爪时的实测 TCP 变换 OBB 的八个角点，用分块外接球覆盖盒体，沿用本次抓取绑定的永久 ID。
 
-GraspGen 候选按执行臂转换到实际 Tianji 指端 TCP，沿指端局部 +Z 前移配置的距离（默认 10 mm），保持该臂换算后的朝向。GraspGen 候选先对照基座筛选执行臂的指端轴向。默认左臂 TCP +X 距基座 −Y、右臂 +X 距 +Y 均在 60° 内。TCP +Z 距正前到正下这段扇区最多 30°，向本臂外侧偏出基座前后竖直平面最多 20°。合格抓姿保留原朝向和分数顺序。CAD 取执行臂的全部离线抓姿，按实测物体位姿变换到基座后，直接交给规划器。可行性由 cuRoboV2-Fast 的 IK、机器人自身及环境碰撞、实际 FK 与目标位姿误差检查决定。抓取 Lift 仍沿世界 +Z 150 mm，并用公开 FK 检查插值点的横向偏移和提升高度。Lift 完成并通过持物核验后建立 attachment。
+GraspGen 使用共同的天机指端坐标系（安装端到指端 185 mm），沿局部 +Z 默认伸入 20 mm，并用实测表面检查张开指垫。前移 10 mm 时指端与 Robotiq 的 195 mm 接触点齐平。filter_grasp_poses 对 CAD 和 GraspGen 候选统一检查执行臂的指端轴向。默认左臂 TCP +X 距基座 −Y、右臂 +X 距 +Y 均在 30° 内。TCP +Z 距正前到正下这段扇区最多 30°，向本臂外侧偏出基座前后竖直平面最多 20°。合格抓姿保留原朝向和分数顺序。CAD v2 按库顺序展开基本抓姿和局部 Z 轴 180° 变体，用实测物体位姿变换到基座后交给同一筛选技能。可行性由 cuRoboV2-Fast 的 IK、机器人自身及环境碰撞、实际 FK 与目标位姿误差检查决定。抓取 Lift 仍沿世界 +Z 150 mm，并用公开 FK 检查插值点的横向偏移和提升高度。Lift 完成并通过持物核验后建立 attachment。
 
 Decisions 输入以实际发送图片的顺序编号，每张图标明相机角色、观测 ID、代次、时刻、CURRENT/历史/静态目录角色及归一化框坐标约定。当前图片与请求采集绑定检查通过后才发送。跨时刻身份选项给出当前与历史实例之间的一对一指派，同一帧约束一对一。裁剪和单主体掩码元数据只列出本图主体。支撑或包含证明绑定当帧几何，放置核验读取本次执行绑定的目标和目的地，逐物体完成条件绑定对应目标及子任务。回放同时显示选项代码、完整选项概率分布及单独的 confidence 字段。
 
@@ -120,7 +120,7 @@ Decisions 输入以实际发送图片的顺序编号，每张图标明相机角�
 
 持物判断中，Decisions 根据当前指间图像和实测开度判断是否夹住材料，包含薄物、形变和深色物体。state 说明接近闭合时仍可持物、背景与遮挡的区别、深色材料及历史图片角色。verify_grasp 仅在开度小于 300 时调用此视觉判断。verify_release 核对本次实测开爪。持物后沿用本次抓取的目标 ID。
 
-所有 GraspGen 抓取按执行臂的固定指端 TCP 换算，按天机实物张开范围筛选。盒内盒外都按 GraspGen 分数顺序进入 IK 和完整碰撞检查。CAD 离线抓姿按库中 A/B 归属读取。
+两种来源只使用通过 filter_grasp_poses 的候选进行 IK 和完整碰撞检查。
 
 CAD 模型绑定采用 resources/cad_subject_policy.json 中的用户场景声明。已确认身份的 black/object 绑定黑色工件 CAD，blue/bin 绑定蓝盒 CAD，其余身份使用已关联实测点云的 OBB。程序按该声明绑定模型并保留来源，FoundationPose 使用当前 SAM3 掩码和 RGBD 估计位姿。
 
@@ -132,4 +132,4 @@ CAD 模型绑定采用 resources/cad_subject_policy.json 中的用户场景声�
 
 需要桌面引用时，support_table_refs 引用 task_selectors 中实际可见且参与支撑测量的 table；配置区域不是桌子实体。程序通过当前或缓存实测桌面多边形，唯一绑定控制台区域及支撑高度。Responses 保留方向、序号和用户原话。物体方向使用头部相机 3：按画面判断左右和上下，前更靠近镜头、后更远。抓取和碰撞规划仍使用标定的基座坐标。初始场景只提供识别范围与起始线索；后续位置、数量、支撑和交付使用当前证据。证据不清时保持未知，特定目标绑定后可跨位置沿用。
 
-当前有限任务边界与证据实现见 [可靠性修正](docs/scoped-reliability-20261115.md)。点云抓姿先将模型接触 TCP 转为执行臂 RAG 指端，再沿局部 +Z 应用 rag_grasp_insertion_m（默认 10 mm，可调 0–20 mm），在 IK 前用实测表面核对开口与指垫。所有 GraspGen 候选使用同一伸入值。当前只要求同臂覆盖来源与固定目的地、固定 CAD。物理记忆提交使用独立 PhysicalMemoryWriter，历史失败按实现/合同/子图/配置版本筛选，较早身份参考每实体最多 3 次采集。
+当前有限任务边界与证据实现见 [可靠性修正](docs/scoped-reliability-20261115.md)。点云抓姿从两夹爪重合的安装原点沿局部 +Z 应用 rag_mount_advance_m（默认 20 mm，可调 0–30 mm），再换算成执行臂 RAG 指端，在 IK 前用实测表面核对开口与指垫。所有 GraspGen 候选使用同一伸入值。当前只要求同臂覆盖来源与固定目的地、固定 CAD。物理记忆提交使用独立 PhysicalMemoryWriter，历史失败按实现/合同/子图/配置版本筛选，较早身份参考每实体最多 3 次采集。

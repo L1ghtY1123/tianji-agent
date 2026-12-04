@@ -1,0 +1,41 @@
+{
+  "id": "filter_grasp_poses",
+  "description": "对 CAD 和 GraspGen 的共同指端候选按所选臂筛选。用 Link_Base 检查最终 TCP +X 朝内、+Z 位于前下扇区及向外偏角。保留通过候选的原矩阵、索引、分数和顺序，记录每个拒绝项及原因。",
+  "requires": {
+    "grasp_candidates_generated": true,
+    "target_selected": true,
+    "arm_selected": true,
+    "grasp_completed": false,
+    "views_ready": true,
+    "grasp_view_ready": true,
+    "scene_ready": true,
+    "destination_ready": true
+  },
+  "provides": [
+    "grasps_ready"
+  ],
+  "inputs": [
+    "generated_grasp_candidates",
+    "arm",
+    "current_observation",
+    "placement_request",
+    "planning_settings"
+  ],
+  "capability": "对 CAD 和 GraspGen 的共同指端候选按所选臂筛选。用 Link_Base 检查最终 TCP +X 朝内、+Z 位于前下扇区及向外偏角。保留通过候选的原矩阵、索引、分数和顺序，记录每个拒绝项及原因。",
+  "outputs": [
+    "grasps_ready",
+    "pose_filter"
+  ],
+  "errors": [
+    "no_grasp_within_tcp_axis_limits",
+    "planning_stale_evaluation",
+    "container_placement_region_unavailable"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {
+    "plan_ready": false,
+    "place_plan_ready": false
+  },
+  "repeatable": true,
+  "captures_observation": false
+}

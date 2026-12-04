@@ -50,6 +50,52 @@ def _history(content, reference, entities):
                         image_part(draw_subject_annotations(rgb, masks, boxes))])
 
 
+def initial_inventory_schema(definitions):
+    """One physical instance can describe several independently visible camera boxes."""
+    box = {'type': 'array', 'items': {'type': 'integer', 'minimum': 0, 'maximum': 1000},
+           'minItems': 4, 'maxItems': 4}
+    definitions['InitialImageBox'] = box
+    box_ref = {'$ref': '#/$defs/InitialImageBox'}
+    nullable_box = {'anyOf': [box_ref, {'type': 'null'}]}
+    visibility = ('visible', 'partial', 'uncertain')
+    definitions['InitialCameraView'] = {'anyOf': [{'type': 'null'}, *[_record({kind: box_ref}) for kind in visibility],
+        _record({'visibility': _choice(visibility), 'bbox': nullable_box, 'description': {'type': 'string'}})]}
+    return _record({'scene_index': {'type': 'integer', 'minimum': 1},
+                    'instance': {'type': ['integer', 'null'], 'minimum': 1},
+                    'description': {'type': 'string'}, 'views': _record(dict.fromkeys(
+                        CAMERAS, {'$ref': '#/$defs/InitialCameraView'}))})
+
+
+def expand_initial_inventory(groups, selectors):
+    """Convert class-local instance numbers to frame-wide IDs for normal validation."""
+    rows = []
+    instance_ids = {}
+    for group in groups:
+        instance = group['instance']
+        if instance is not None:
+            instance = instance_ids.setdefault((group['scene_index'], instance), len(instance_ids) + 1)
+        if all(group['views'][camera] is None for camera in CAMERAS):
+            raise ValueError('initial_inventory_group_requires_view')
+        for camera in CAMERAS:
+            view = group['views'][camera]
+            if view is None:
+                continue
+            if 'visibility' in view:
+                visibility, box, description = view['visibility'], view['bbox'], view['description']
+            else:
+                (visibility, box), = view.items()
+                description = group['description']
+            rows.append({'camera_id': camera, 'bbox': [v / 1000 for v in box] if box is not None else None,
+                         'description': description, 'visibility': visibility,
+                         'instance': instance, 'scene_index': group['scene_index']})
+    for selector in selectors:
+        keys = [(selector['scene_index'], number) for number in selector['instances']]
+        if any(key not in instance_ids for key in keys):
+            raise ValueError('unknown_initial_role_instance')
+        selector['instances'] = [instance_ids[key] for key in keys]
+    return rows
+
+
 def _located_groups(answer, categories, evidence):
     """Convert grouped per-camera boxes to the same frame-local proposals consumed by SAM3."""
     from .schema import SceneProposal

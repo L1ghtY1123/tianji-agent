@@ -20,7 +20,7 @@ const PURPOSES = {
 const STATUS_NAMES = { complete: '完成', failed: '失败', warning: '需关注', incomplete: '未记录结束', recorded: '已记录', cancelled: '已取消' };
 const PHASES = {
   observe: ['观测与时间记忆', 'observe_scene', 'observe', 'bind_objects'],
-  grasp: ['抓取物体', 'identify_target', 'identify_destination', 'choose_arm', 'build_scene', 'generate_grasps', 'evaluate_arms', 'plan_grasp', 'plan_grasp_and_place', 'execute_approach', 'execute_grasp', 'close_gripper', 'execute_lift', 'verify_grasp'],
+  grasp: ['抓取物体', 'identify_target', 'identify_destination', 'choose_arm', 'build_scene', 'generate_grasps', 'filter_grasp_poses', 'evaluate_arms', 'plan_grasp', 'plan_grasp_and_place', 'execute_approach', 'execute_grasp', 'close_gripper', 'execute_lift', 'verify_grasp'],
   place: ['物体放置', 'plan_place', 'execute_place', 'verify_release', 'verify_placement', 'verify_place', 'observe_result'],
   unpack: ['VLA 拆包', 'prepare_unpack', 'vla_unpack', 'verify_unpack'],
   return: ['返回观测位姿', 'move_to_observe'],

@@ -46,7 +46,12 @@ def deproject_view(view, mask=None):
     if mask is not None:
         valid = valid & np.asarray(mask, dtype=bool)
     rows, columns = np.nonzero(valid)
-    z = depth[rows, columns]
+    return deproject_pixels(view, rows, columns)
+
+
+def deproject_pixels(view, rows, columns):
+    """Transform already selected valid depth pixels, preserving their order."""
+    z = np.asarray(view["depth_m"])[rows, columns]
     intrinsics = view["intrinsics"]
     points = np.column_stack(((columns - intrinsics["cx"]) * z / intrinsics["fx"],
                               (rows - intrinsics["cy"]) * z / intrinsics["fy"], z))

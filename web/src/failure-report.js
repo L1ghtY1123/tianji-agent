@@ -50,6 +50,17 @@ function failureDescription(run, events) {
     const service = invocation && events.find(event => event.kind === 'algorithm_error'
       && (event.invocation_id ?? event.data?.invocation_id) === invocation);
     const details = run.error_details ?? end.error_details;
+    const upstream = (original?.details ?? details)?.error_details?.upstream;
+    if (['trajectory_dispatch_uncertain', 'coordinated_trajectory_dispatch_uncertain'].includes(upstream?.error)) {
+      const observed = Object.entries(upstream.observed_trajectory_states ?? {});
+      const states = ['空闲', '接收轨迹中', '轨迹收齐'];
+      const feedback = observed.map(([arm, value]) =>
+        `${arm} 臂反馈为${states[value] ?? (Number.isInteger(value) && value >= 3 ? '执行中' : '未知')}`);
+      const idle = upstream.cleanup_completed === true && observed.length > 0
+        && observed.every(([arm]) => upstream.last_trajectory_states?.[arm] === 0);
+      return [skill, step?.stage !== skill ? step?.stage : null, '轨迹下发未获确认', ...feedback,
+        idle ? '已停止并确认空闲' : '停止状态待确认'].filter(Boolean).join(' · ');
+    }
     if (code === 'place_no_valid_candidate') {
       const search = original?.details?.placement_search ?? details?.placement_search;
       const phases = reportItems(search?.phase_failures);

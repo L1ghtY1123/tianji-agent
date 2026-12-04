@@ -4,6 +4,8 @@ from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 
+from .motion_sequence import CONTROLLER_DT_S, controller_points
+
 from luna_mujoco.integrations.curobov2fast.contracts import NativeTrajectory
 from luna_mujoco.integrations.curobov2fast.trajectory_interpolation import quintic_hermite_points
 
@@ -206,10 +208,11 @@ def build_execution_phases(raw_phases, scale):
             positions, raw["velocities_rad_s"], raw["accelerations_rad_s2"],
             sample_dt_s=dt, point_scale=scale,
         )
+        command = controller_points(command, dt)
         phases[name] = {
-            "positions_rad": command.tolist(), "raw_dt": dt, "dt": dt,
+            "positions_rad": command.tolist(), "raw_dt": dt, "dt": CONTROLLER_DT_S,
             "raw_duration_s": (len(positions) - 1) * dt,
-            "command_duration_s": (len(command) - 1) * dt,
+            "command_duration_s": (len(command) - 1) * CONTROLLER_DT_S,
             "raw_point_count": len(positions), "command_point_count": len(command),
         }
     return phases

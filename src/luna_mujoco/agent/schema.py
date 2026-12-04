@@ -435,6 +435,8 @@ def response_schema(model, catalog):
     def normalize(node):
         if isinstance(node, dict):
             node.pop('discriminator', None)
+            if isinstance(node.get('title'), str):
+                del node['title']
             if 'oneOf' in node:
                 node['anyOf'] = node.pop('oneOf')
             if node.get('type') == 'object':

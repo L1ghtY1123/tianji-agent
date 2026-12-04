@@ -1,13 +1,11 @@
 {
   "id": "choose_arm",
-  "description": "Qualify one arm whose position workspace contains both the measured source anchor and the fixed front TCP release point. Add the measured pre-grasp object height along base Z and the configured margin to the measured tabletop or container rim Z. Recheck pose feasibility with the measured grasp orientation and attached geometry during plan_place. No common arm means failure. Pose IK and carried path remain numerical planning requirements. Lock the chosen arm for this transfer. No Decisions or handover.",
+  "description": "Qualify one arm whose position workspace contains both the measured source anchor and the fixed front TCP release point. Add the measured pre-grasp object height along base Z and the configured margin to the measured tabletop or container rim Z. Recheck pose feasibility with the measured grasp orientation and attached geometry during plan_place. No common arm means failure. Pose IK and carried path remain numerical planning requirements. When both arms cover both points, choose A for a midpoint on the Link_Base centerline or its positive Y side, and B for a midpoint on the negative Y side. Lock the chosen arm for this transfer. No Decisions or handover.",
   "inputs": [
     "arm",
     "target_id",
     "destination_id",
     "current_observation",
-    "workspace_evaluations",
-    "previous_same_target_failure",
     "current_collision_scene",
     "planning_settings"
   ],
@@ -22,7 +20,7 @@
     "arms_evaluated",
     "same_arm_transfer_ready"
   ],
-  "capability": "Qualify one arm whose position workspace contains both the measured source anchor and the fixed front TCP release point. Add the measured pre-grasp object height along base Z and the configured margin to the measured tabletop or container rim Z. Recheck pose feasibility with the measured grasp orientation and attached geometry during plan_place",
+  "capability": "Qualify one arm whose position workspace contains both the measured source anchor and the fixed front TCP release point. Add the measured pre-grasp object height along base Z and the configured margin to the measured tabletop or container rim Z. When both arms cover both points, choose A for a midpoint on the Link_Base centerline or its positive Y side, and B for a midpoint on the negative Y side. Recheck pose feasibility with the measured grasp orientation and attached geometry during plan_place",
   "outputs": [
     "arm_selected",
     "arms_evaluated",
@@ -39,6 +37,8 @@
   "invalidates_observation": false,
   "repeatable": true,
   "planning_effects": {
+    "grasps_ready": false,
+    "plan_ready": false,
     "place_plan_ready": false
   },
   "captures_observation": false

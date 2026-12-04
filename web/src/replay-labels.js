@@ -4,7 +4,7 @@ export const SKILL_LABELS = {
   observe_scene: '三相机观测', select_target: '选择待处理物体',
   identify_target: '绑定当前物体', identify_destination: '确定目标区域',
   choose_arm: '选择执行臂', build_scene: '更新空间记忆',
-  generate_grasps: '生成抓取位姿', plan_grasp: '规划抓取',
+  generate_grasps: '生成抓取位姿', filter_grasp_poses: '筛选抓取位姿', plan_grasp: '规划抓取',
   execute_grasp: '执行抓取', verify_grasp: '核验夹持',
   perceive_placement_zone: '识别放置区域',
   plan_place: '规划放置', execute_place: '放置与撤离', verify_place: '核验放置', verify_release: '验收释放', verify_placement: '验收放置位置',

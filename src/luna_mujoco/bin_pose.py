@@ -24,10 +24,13 @@ def fit_depth_plane_patch(points, tolerance, rim):
         if len(points) < 30:
             return None
     cells = np.floor(points[:, :2] / (2 * tolerance)).astype(np.int64)
-    _, keys, counts = np.unique(cells, axis=0, return_inverse=True, return_counts=True)
-    order = np.lexsort((points[:, 2], keys))
+    # One sort groups XY cells in catalog order and sorts their returns by height.
+    order = np.lexsort((points[:, 2], cells[:, 1], cells[:, 0]))
+    sorted_cells = cells[order]
+    starts = np.r_[0, np.flatnonzero(np.any(sorted_cells[1:] != sorted_cells[:-1], axis=1)) + 1]
+    counts = np.diff(starts, append=len(order))
     # Use one actual return per cell. Near the rim, walls extend below the lip.
-    indices = np.cumsum(counts) - counts + ((counts - 1) * (.75 if rim else .5)).astype(int)
+    indices = starts + ((counts - 1) * (.75 if rim else .5)).astype(int)
     samples = points[order[indices]]
     if len(samples) < 6:
         return None

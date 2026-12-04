@@ -159,6 +159,8 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
     def state(event_start=0, event_stop=None):
         run = {**copy.deepcopy(runner.state), "algorithm_pending": runner.algorithm_pending,
                "algorithm_cleanup_error": runner.algorithm_cleanup_error}
+        if runner.active:
+            run.update(runner.memory_state())
         # Failure archives keep complete solver inputs; live JSON uses the same
         # bounded sensor/array summaries as events. Preserve the structured
         # failure_report and policy graph without truncating their checks/nodes.

@@ -13,9 +13,10 @@ import httpx
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .geometry import TCP_FRAMES, TOOL_PROFILE, grasp_targets, graspgen_tcp_binding, rigid_matrix
+from .geometry import TCP_FRAMES, TOOL_PROFILE, graspgen_tcp_binding, rigid_matrix
 from .placement import observed_object
 from .planning_settings import PlanningSettings
+from .robot_errors import JOINT_FEEDBACK_TOLERANCE_DEG, joint_drift_within_limit, joint_feedback_matches
 from .trajectory_postprocessing import build_execution_phases
 
 
@@ -120,7 +121,7 @@ def solver_payload(body):
     # post-gripper dwell. Hash and send the same planner request.
     settings = {k: v for k, v in body['planning_settings'].items()
                 if not k.startswith(('table_position_', 'box_position_', 'grasp_tcp_'))
-                and k not in {'rag_grasp_insertion_m', 'post_gripper_hold_s', 'container_release_pitch_deg'}}
+                and k not in {'rag_mount_advance_m', 'rag_grasp_insertion_m', 'post_gripper_hold_s', 'container_release_pitch_deg'}}
     return {**body, 'planning_settings': settings}
 
 
@@ -460,18 +461,16 @@ class Algorithms:
         return {**result, "generation": snapshot["generation"], "target_id": target_id,
                 "observation_id": snapshot["observation_id"], "exclusion_state": exclusion_state}
 
-    def generate_grasps(self, snapshot, target_id, *, arm, candidate_count=GRASPGEN_CANDIDATE_COUNT,
+    def generate_grasps(self, snapshot, target_id, *, candidate_count=GRASPGEN_CANDIDATE_COUNT,
                         progress=None, cancelled=None):
         self._check_cancelled(cancelled)
         if type(candidate_count) is not int or not 1 <= candidate_count <= 1000:
             raise ValueError("candidate_count must be an integer from 1 to 1000")
-        if arm not in ('A', 'B'):
-            raise ValueError('grasp_generation_requires_executing_arm')
         if snapshot.get("source") != "rgbd":
             raise AlgorithmError("GraspGen requires an observed RGBD cloud")
         target = self._target(snapshot, target_id)
         if target.get('cad') is not None:
-            return self._generate_cad_grasps(snapshot, target, arm)
+            return self._generate_cad_grasps(snapshot, target)
         from .object_surface import current_mask_points, ranked_mask_views
 
         selection = target['measurement_camera_selection']
@@ -499,7 +498,7 @@ class Algorithms:
                 raise AlgorithmError("GraspGen model changed between candidate batches")
             model = result["model"]
             try:
-                graspgen_tcp_binding(model, arm)
+                graspgen_tcp_binding(model)
             except ValueError as error:
                 raise AlgorithmError(str(error), code='graspgen_frame_mismatch') from error
             candidates.extend({"source_batch": batch, "source_index": c["index"], "score": c["score"],
@@ -513,25 +512,27 @@ class Algorithms:
                                                candidate["source_index"]))
         candidates = [{"index": index, **candidate} for index, candidate in enumerate(candidates)]
         world = cloud_frame @ np.asarray([candidate['T_object_grasp'] for candidate in candidates])
-        for candidate, model_tcp, tcp in zip(candidates, world, grasp_targets(world, arm), strict=True):
+        binding = graspgen_tcp_binding(model)
+        fronts = world @ np.asarray(binding['T_model_tcp_robot_front_at_zero_advance'])
+        for candidate, model_tcp, tcp in zip(candidates, world, fronts, strict=True):
             candidate['T_world_model_tcp'] = model_tcp.tolist()
-            candidate['T_world_tcp'] = tcp.tolist()
+            candidate['T_world_tcp_before_insertion'] = tcp.tolist()
+            candidate['T_world_tcp'] = candidate['T_world_tcp_before_insertion']
         all_generated = deepcopy(candidates)
         candidates = candidates[:candidate_count]
         return {"candidates": candidates, "all_generated_candidates": all_generated,
                 "graspgen_input_source": "best_single_mask_rgbd", "camera_id": camera,
                 "surface_camera_ids": [camera],
                 "model": model, "frame": f"cloud:{target_id}",
-                'arm': arm, 'tool_profile_revision': TOOL_PROFILE['revision'],
-                'tcp_frame': TCP_FRAMES[arm],
-                'tcp_conversion': {arm: graspgen_tcp_binding(model, arm)},
+                'tool_profile_revision': TOOL_PROFILE['revision'], 'tcp_frame': 'gripper_front',
+                'tcp_conversion': binding,
                 "T_world_cloud": cloud_frame.tolist(),
                 "graspgen_input": request,
                 "requested_candidate_count": candidate_count, "candidate_count": len(candidates), "batches": batches,
                 "generation": snapshot["generation"], "observation_id": snapshot["observation_id"],
                 "cloud": reference}
 
-    def _generate_cad_grasps(self, snapshot, target, arm):
+    def _generate_cad_grasps(self, snapshot, target):
         from .cad_grasps import CadGraspError, CadGraspLibrary
 
         cad = target['cad']
@@ -545,12 +546,12 @@ class Algorithms:
         try:
             source = {'source_asset_id': cad['source_asset_id']} if cad.get('source_asset_id') else {}
             result = library.generate(asset_id=cad['asset_id'], source_sha256=cad['source_sha256'],
-                arm=arm, T_world_source=cad['T_world_source'], **source)
+                T_world_source=cad['T_world_source'], **source)
         except CadGraspError as error:
             raise AlgorithmError(str(error), code=error.code) from error
-        return {**result, 'all_generated_candidates': deepcopy(result['candidates']),
+        return {**result,
             'requested_candidate_count': result['candidate_count'], 'model': cad['asset_id'],
-            'frame': 'original_CAD', 'arm': arm, 'tcp_frame': TCP_FRAMES[arm],
+            'frame': 'original_CAD',
             'tool_profile_revision': TOOL_PROFILE['revision'],
             'generation': snapshot['generation'], 'observation_id': snapshot['observation_id'],
             'cloud': self._cloud_reference(target), 'sampling_input_digest': result['library_sha256'],
@@ -645,7 +646,8 @@ class Algorithms:
         peer = 'B' if arm == 'A' else 'A'
         poses = [rigid_matrix(candidate['T_world_tcp']) for candidate in candidates]
         valid = [{**sampling, **{key: candidate[key] for key in
-                  ('source_batch', 'source_index', 'source', 'grasp_id', 'pair_id', 'rag_contact', 'insertion_m') if key in candidate},
+                  ('source_batch', 'source_index', 'source', 'grasp_id', 'base_grasp_id', 'roll_variant_deg', 'rag_contact',
+                   'insertion_reference', 'insertion_m') if key in candidate},
                   'candidate_index': candidate['index'], 'score': candidate['score'],
                   'T_world_tcp': poses[index].tolist(), 'nominal_T_world_tcp': poses[index].tolist()}
                  for index, candidate in enumerate(candidates)]
@@ -655,7 +657,6 @@ class Algorithms:
                   "start_joints_deg": np.rad2deg(snapshot["arms"][arm]["joints_rad"]).tolist(),
                   "other_joints_deg": np.rad2deg(snapshot["arms"][peer]["joints_rad"]).tolist(),
                   "planning_settings": deepcopy(settings), "batches": [],
-                  "orientation_deg": TOOL_PROFILE[arm]["orientation_deg"],
                   "scene_token": scene["scene_token"], "generation": snapshot["generation"],
                   "tool_profile_revision": TOOL_PROFILE["revision"], "tcp_frame": TCP_FRAMES[arm]}
         if destination_id is not None:
@@ -776,7 +777,9 @@ class Algorithms:
         if (previous_check is not None and previous_check.get('binding_sha256') == expected
                 and previous_check.get('scene_token') == scene['scene_token']
                 and previous_check.get('collision_free') is True
-                and previous_check.get('attached') is (binding is not None)):
+                and previous_check.get('attached') is (binding is not None)
+                and (len(command['positions_rad']) == 1
+                     or (previous_check.get('independent_arm_clearance') or {}).get('clear') is True)):
             return {**deepcopy(previous_check), 'reused': True}
         result = self.request("/carrying/validate", payload)
         if result.get("scene_token") != scene["scene_token"] or result.get("binding_sha256") != expected:
@@ -786,6 +789,8 @@ class Algorithms:
                 raise AlgorithmError("command lacks depth evidence inside the observed task region",
                                      code="execution_observation_coverage_insufficient", details=result)
             raise AlgorithmError("command collides", code="execution_collision", details=result)
+        if len(command['positions_rad']) > 1 and (result.get('independent_arm_clearance') or {}).get('clear') is not True:
+            raise AlgorithmError("moving arm command lacks inter-arm clearance evidence", code="collision_proof_mismatch")
         if result.get("attached") is not (binding is not None):
             raise AlgorithmError("collision proof has a different attachment state", code="collision_proof_mismatch")
         return result
@@ -854,8 +859,10 @@ class Algorithms:
             "points_deg": {a: np.rad2deg(paths[a]).tolist() for a in ("A", "B")},
             "gripper_joint_positions_rad": {a: observation["arms"][a]["gripper_position_rad"] for a in ("A", "B")}})
         if (result.get("scene_token") != scene["scene_token"] or result.get("collision_free") is not True
-                or result.get('attached') is not (carrying_binding is not None)):
-            raise AlgorithmError("dual observation command failed collision checking")
+                or result.get('attached') is not (carrying_binding is not None)
+                or result.get('command_point_count') != len(paths['A'])
+                or (result.get('independent_arm_clearance') or {}).get('clear') is not True):
+            raise AlgorithmError("dual observation command failed independent-arm collision checking")
         return result
 
 
@@ -897,9 +904,10 @@ class Algorithms:
             if frozen.shape != (7,) or not np.isfinite(frozen).all():
                 raise AlgorithmError("IK evaluation has invalid frozen start joints")
             joint_drift[checked_arm] = float(np.max(np.abs(current - frozen)))
-            if not np.isfinite(joint_drift[checked_arm]) or joint_drift[checked_arm] > 1.:
-                raise AlgorithmError(f"arm {checked_arm} moved more than 1 degree since goalset preparation",
-                                     code="planning_start_changed", details={"joint_drift_deg": joint_drift})
+            if not joint_drift_within_limit(joint_drift[checked_arm]):
+                raise AlgorithmError(f"arm {checked_arm} moved since goalset preparation",
+                                     code="planning_start_changed", details={"joint_drift_deg": joint_drift,
+                                     "threshold_deg": JOINT_FEEDBACK_TOLERANCE_DEG})
         failures, batches = [], []
         candidates = evaluation["valid_candidates"]
         indices = [candidate["candidate_index"] for candidate in candidates]
@@ -1015,8 +1023,8 @@ class Algorithms:
                         command = phases[name]
                         points = np.asarray(command["positions_rad"], dtype=float)
                         drift = float(np.max(np.abs(current - points[0])))
-                        if drift > np.deg2rad(1.):
-                            raise AlgorithmError("grasp phase start differs by more than 1 degree",
+                        if not joint_feedback_matches(current, points[0]):
+                            raise AlgorithmError("grasp phase start differs from measured joints",
                                 code="planning_phase_start_changed",
                                 details={"phase": name, "maximum_drift_deg": float(np.rad2deg(drift))})
                         if name != "lift":
@@ -1046,6 +1054,7 @@ class Algorithms:
                     continue
                 check_cancelled()
                 best = {"candidate_index": candidate["candidate_index"], "score": candidate["score"],
+                        "insertion_reference": candidate.get("insertion_reference"),
                         "insertion_m": candidate.get("insertion_m"),
                         "T_world_tcp": candidate["T_world_tcp"], "phases": phases,
                         "joint_travel_rad": travel, "command_checks": checks, **goal_evidence}
@@ -1094,7 +1103,7 @@ class Algorithms:
                         "time_stretch_method": "quintic_hermite_point_insertion",
                         "start_joints_deg": evaluation["start_joints_deg"],
                         "other_joints_deg": evaluation["other_joints_deg"], "joint_drift_deg": joint_drift,
-                        "joint_drift_threshold_deg": 1.}
+                        "joint_drift_threshold_deg": JOINT_FEEDBACK_TOLERANCE_DEG}
             if batch_failures and all(determinate_grasp_failure(row) for row in batch_failures):
                 if remaining_chunk:
                     chunks.insert(batch_index, remaining_chunk)

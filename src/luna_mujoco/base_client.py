@@ -842,6 +842,8 @@ class BaseClient:
         command = {"points_deg": {arm: np.rad2deg(path).tolist() for arm, path in positions.items()},
                    "sample_dt_s": dt, "arrival_tolerance_deg": tolerance_deg, "arrival_timeout_s": arrival_timeout_s,
                    "execution_profile": "planned"}
+        if len(positions) == 2:
+            command["position_dispatch"] = "sequential"
         timeout = point_count*dt+40.
         if times_s is not None:
             times = np.asarray(times_s, dtype=float)

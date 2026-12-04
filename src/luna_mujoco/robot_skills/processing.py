@@ -6,6 +6,7 @@ from uuid import uuid4
 import numpy as np
 
 from ..memory_contracts import ObjectRecord, ProductRegistration
+from ..motion_sequence import CONTROLLER_DT_S, controller_points
 from ..vla_configuration import vla_processing_effect, vla_unpack_configuration
 from .evidence import unpack_table_support, validate_table_release_reference
 
@@ -200,11 +201,11 @@ class ProcessingSkills:
             current = feedback['arms'][arm]['joints_rad']
             if np.max(np.abs(path[0] - current)) > np.deg2rad(1):
                 raise ValueError('vla_pose_trajectory_start_changed')
-            paths[arm] = np.vstack((current, path)).tolist()
+            paths[arm] = controller_points(np.vstack((current, path)), plan['dt']).tolist()
         await self.call_algorithm(self.algorithms.validate_dual_observation,
             self.measured_state(context), scene, paths, planning_settings=context['planning_settings'])
         result = await self.execution_stage(context, 'vla_pose_AB', self.motor,
-            self.simulation.execute_dual_trajectory, paths, plan['dt'])
+            self.simulation.execute_dual_trajectory, paths, CONTROLLER_DT_S)
         feedback = self.simulation.robot_snapshot()
         if feedback.get('generation') != self.state['generation']:
             raise ValueError('vla_preparation_feedback_stale')

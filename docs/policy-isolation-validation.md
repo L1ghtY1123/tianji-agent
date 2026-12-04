@@ -53,7 +53,7 @@ OOM具体发生在公开 RobotSegmenter 的机器人深度遮罩 CUDA Graph 捕�
 - 初始 Responses 输入自然语言、三相机 RGB、公开配置和工作空间能力、实体/资产知识、完整技能契约及图 schema；输出 `TaskSpec`、`task_inventory`、`policy_graph`。它选择顺序、技能、分支、循环、中间支撑及完成条件。
 - Runtime 只解析图与绑定 ID、事实、版本和预算。没有固定拆包节点表；非法前提会报告，不自动补回位、建图、重观测或换臂。
 - Decisions 承担身份、语义、图条件和动态建图策略；数值工作空间、碰撞和覆盖仍由算法验证。正常目标为一次 Responses，未处理的安全失败须先有 Decisions 明确的新计划判断，才可在共享预算内修订。执行副作用未确认时禁止普通重放。
-- 项目开发 skill：`.agents/skills/luna-policy-isolation/SKILL.md`。它约束 Codex 修改代码，不是机器人技能，也不决定运行时任务序列。
+- 当前开发约定见项目根目录 `AGENTS.md`。
 
 ## 全局、局部与部分观测
 

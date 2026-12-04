@@ -43,6 +43,7 @@
     "arms_evaluated": false,
     "scene_ready": false,
     "views_ready": null,
+    "grasp_candidates_generated": false,
     "grasps_ready": false,
     "plan_ready": false,
     "place_plan_ready": false,

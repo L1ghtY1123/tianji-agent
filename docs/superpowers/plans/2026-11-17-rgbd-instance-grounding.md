@@ -161,7 +161,7 @@ group_id 和 candidate_id 均携带该次观测范围；同相机 mask 内容哈
 
 ## Task 8: 端到端验收和旧路径清理
 
-**Files:** 同步 `AGENTS.md`、`README.md`、`.agents/skills/luna-policy-isolation/SKILL.md`、`docs/raw-decisions-20261111.md`、`docs/history-timing-validation-20261107.md` 及当前技能合同。删除被替换的初始 RGB-only 登记专属函数和 prompt，不删除历史实验。
+**Files:** 同步 `AGENTS.md`、`README.md`、`docs/raw-decisions-20261111.md`、`docs/history-timing-validation-20261107.md` 及当前技能合同。删除被替换的初始 RGB-only 登记专属函数和 prompt，不删除历史实验。
 
 - [ ] 临时驱动采用 unittest，路径为 `%TEMP%/luna-grounding-validation/check_grounding.py`，覆盖设计验收矩阵；先用冻结输入验证新旧行为差异。
 - [ ] 串行执行该驱动，预期所有正例成立、负例 unknown/failure 且数据库无错误增量；编译修改的 Python 文件，检查 diff 和无旧入口引用。

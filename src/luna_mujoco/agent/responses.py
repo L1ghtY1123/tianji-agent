@@ -210,7 +210,7 @@ class ResponsesCompiler(VisualAPI):
         # Keep trusted protocol/capabilities separate from task and visual evidence.
         protocol = {name: context.pop(name) for name in (
             'rules', 'skill_catalog', 'subgraph_library')}
-        for name in ('skill_instructions', 'skill_outcome_contract'):
+        for name in ('skill_instructions', 'skill_outcome_contract', 'skill_contract_defaults'):
             if name in context:
                 protocol[name] = context.pop(name)
         protocol['evidence_boundary'] = (
@@ -233,13 +233,9 @@ class ResponsesCompiler(VisualAPI):
         if combine_instances:
             from .scene_grounding import SOURCE_STATES
 
-            proposal = schema['$defs']['SceneProposal']
-            proposal['properties']['instance'] = {'type': ['integer', 'null'], 'minimum': 1,
-                'description': 'Frame-local physical object number shared across views. Null for an ambiguous box.'}
-            proposal['required'].append('instance')
             selector = schema['$defs']['TaskSelector']
             selector['properties']['instances'] = {'type': 'array', 'items': {'type': 'integer', 'minimum': 1},
-                'description': 'Frame-local instances selected for this role in task order. Empty if none are identifiable.'}
+                'description': 'Selected instance numbers within this selector\'s scene_index, in task order. Empty if none are identifiable.'}
             selector['required'].append('instances')
             schema['properties']['source_state'] = {'type': 'string', 'enum': list(SOURCE_STATES)}
             schema['required'].append('source_state')
@@ -278,6 +274,10 @@ class ResponsesCompiler(VisualAPI):
         selector = schema['$defs']['TaskSelector']
         optional = ('initial_visibility', 'segmentation_aliases', 'appearance_constraints',
                     'geometry_policy', 'geometry_policy_instruction')
+        if combine_instances:
+            optional += ('segmentation_prompt', 'proposal_refs')
+            selector['properties']['segmentation_prompt'] = {'anyOf': [{'type': 'null'}, selector['properties']['segmentation_prompt']]}
+            selector['properties']['proposal_refs'] = {'anyOf': [{'type': 'null'}, selector['properties']['proposal_refs']]}
         options = {key: selector['properties'].pop(key) for key in optional}
         selector['properties']['options'] = {'description': 'Null for visible, default geometry and no extra appearance or aliases. Otherwise supply overrides.',
             'anyOf': [{'type': 'null'}, {'type': 'object', 'properties': options,
@@ -286,10 +286,35 @@ class ResponsesCompiler(VisualAPI):
         for name, field_name in (('SceneProposal', 'proposal_id'), ('TaskSelector', 'ref')):
             del schema['$defs'][name]['properties'][field_name]
             schema['$defs'][name]['required'].remove(field_name)
+        if combine_instances:
+            from .scene_grounding import initial_inventory_schema
+
+            schema['$defs']['SceneProposal'] = initial_inventory_schema(schema['$defs'])
+            del selector['properties']['kind']
+            selector['required'].remove('kind')
+            protocol['initial_instance_binding'] += (
+                ' List each physical instance once in scene_inventory, with one short observed description and its three views. '
+                'Number instances within their own scene_index. Each selector references numbers in its own scene_index. '
+                'Each visible box is integer xyxy normalized to 0..1000, including wrist views. Use {visible:box}, '
+                '{partial:box} or {uncertain:box}. Use null for an absent view. For a distinct per-view appearance '
+                'or an uncertain box with no bounds, use the detailed view object. Null instance leaves a proposal unbound. '
+                'Proposal labels count non-null views in group order, within each group 3 then 2 then 1. '
+                'For default selector options, inherit the declared kind and SAM3 prompt and use boxes of the selected '
+                'instances as hints. Supply options only for explicit overrides. Keep group descriptions to 2–4 English words.')
+        # Additional requirements remain authorable for every task, including custom graphs.
+        extra_defaults = {'work_area_ref': None, 'allowed_intermediate_refs': [],
+            'unsupported_placement_constraints': [], 'visual_completion_conditions': [],
+            'placement_conditions': [], 'processing': []}
+        extra_fields = {key: root_task['properties'].pop(key) for key in extra_defaults}
+        root_task['properties']['additional_requirements'] = {'anyOf': [{'type': 'null'},
+            {'type': 'object', 'properties': extra_fields, 'required': list(extra_fields), 'additionalProperties': False}],
+            'description': 'Null only when all six fields are empty. Supply the object for any such requirement.'}
+        root_task['required'] = [key for key in root_task['required'] if key not in extra_defaults] + ['additional_requirements']
         schema['$defs']['InitialTaskSpec'] = root_task
         for task_schema in (schema['$defs']['TaskSpec'], root_task):
             for name in ('source_ref', 'destination_ref', 'work_area_ref'):
-                field = task_schema['properties'][name]
+                properties = task_schema['properties']
+                field = properties[name] if name in properties else extra_fields[name]
                 field['description'] = field.get('description', '') + (
                     ' For configured regions copy an exact ID from '
                     + json.dumps(protocol['configured_reference_ids'])
@@ -306,6 +331,10 @@ class ResponsesCompiler(VisualAPI):
         schema['$defs']['DeclaredObject']['properties']['asset_id'] = (
             {'anyOf': [{'type': 'string', 'enum': scene_asset_ids}, {'type': 'null'}]}
             if scene_asset_ids else {'type': 'null'})
+        if not scene_asset_ids:
+            declared = schema['$defs']['DeclaredObject']
+            del declared['properties']['asset_id']
+            declared['required'].remove('asset_id')
         if '"#/$defs/TaskSpec"' not in json.dumps(schema):
             del schema['$defs']['TaskSpec']
         definitions = schema.pop('$defs')
@@ -328,7 +357,7 @@ class ResponsesCompiler(VisualAPI):
                 'input_scope': 'full_camera_frame',
                 'reachability': 'checked_separately_after_visual_grounding'})}, image_part(rgb)])
         content.append({'type': 'input_text', 'text': FINAL_GRAPH_CHECK +
-            ' Return compact JSON without indentation. Use short concrete visual descriptions. Three decimal places suffice for normalized image coordinates.'})
+            ' Return compact JSON without indentation. Use the coordinate units in the inventory schema.'})
         payload = {'model': self.model, 'input': [
                    {'role': 'developer', 'content': [{'type': 'input_text', 'text': json.dumps(protocol, ensure_ascii=False, separators=(',', ':'))}]},
                    {'role': 'user', 'content': content}],
@@ -395,10 +424,16 @@ class ResponsesCompiler(VisualAPI):
                     return result
                 revision_allowed = True
                 if combine_instances:
+                    from .scene_grounding import expand_initial_inventory
+
+                    self._graph_proposal['scene_inventory'] = expand_initial_inventory(
+                        self._graph_proposal['scene_inventory'], self._graph_proposal['task_selectors'])
                     box_instances = {f'p{i}': row.pop('instance') for i, row in enumerate(
                         self._graph_proposal['scene_inventory'], 1)}
                     role_instances = [row.pop('instances') for row in self._graph_proposal['task_selectors']]
                     source_state = self._graph_proposal.pop('source_state')
+                task = self._graph_proposal['task']
+                task.update(task.pop('additional_requirements') or extra_defaults)
                 self._graph_proposal['task']['instruction'] = context['instruction']
                 for i, proposal in enumerate(self._graph_proposal['scene_inventory'], 1):
                     proposal['proposal_id'] = f'p{i}'
@@ -407,12 +442,20 @@ class ResponsesCompiler(VisualAPI):
                     rule = selector['selection']
                     rule['binding_mode'] = 'each_selection' if rule['quantifier'] in ('all', 'count') else 'once'
                     selector.update(selector.pop('options') or {})
+                    if combine_instances and selector.get('proposal_refs') is None:
+                        numbers = role_instances[i - 1]
+                        selector['proposal_refs'] = [label for label, number in box_instances.items() if number in numbers]
                 declarations = self._graph_proposal['declared_objects']
                 for row in (*self._graph_proposal['scene_inventory'], *self._graph_proposal['task_selectors']):
                     index = row.pop('scene_index')
                     if not 1 <= index <= len(declarations):
                         raise ValueError('unknown_scene_declaration_index')
-                    row['scene_quote'] = declarations[index - 1]['scene_quote']
+                    declaration = declarations[index - 1]
+                    row['scene_quote'] = declaration['scene_quote']
+                    if combine_instances and 'selection' in row:
+                        row['kind'] = declaration['kind']
+                        if row.get('segmentation_prompt') is None:
+                            row['segmentation_prompt'] = declaration['segmentation_prompt']
                 graph = expand_transfer_root(self._graph_proposal['graph'], self._graph_proposal['task'])
                 self._graph_proposal['graph'] = expand_graph_routes(graph, catalog=catalog,
                     single_transfer=direct_single_transfer(self._graph_proposal['task']))

@@ -11,6 +11,8 @@ import uuid
 from pathlib import Path
 
 import numpy as np
+
+from .motion_sequence import CONTROLLER_DT_S, controller_points
 from pydantic import BaseModel
 
 from .observation_motion import (
@@ -25,6 +27,7 @@ from .perception import PerceptionError
 from .placement import carrying_binding, grasp_support_reference, held_height_observation, observed_object
 from .planning_settings import PlanningSettings
 from .planning_timing import collect_timings, timed_stage
+from .robot_errors import JOINT_FEEDBACK_TOLERANCE_DEG, joint_feedback_matches
 from .skills import Registry
 from .video_scheduling import foreground_task
 from .workspace import WorkspaceAtlas
@@ -46,7 +49,7 @@ class TrajectoryStartError(ValueError):
             "arm": arm,
             "joint_name": f"Joint{joint + 1}_{'L' if arm == 'A' else 'R'}",
             "maximum_drift_deg": float(np.rad2deg(drift[joint])),
-            "threshold_deg": 1.,
+            "threshold_deg": JOINT_FEEDBACK_TOLERANCE_DEG,
             "actual_joints_rad": actual.tolist(),
             "trajectory_start_joints_rad": start.tolist(),
             "generation": feedback.get("generation"),
@@ -181,14 +184,19 @@ class Runner:
         with self._event_lock:
             self._publish_event(kind, title, data)
 
+    def memory_state(self, *, objects=None):
+        """Capture detached workbench data when a reader or a checkpoint needs it."""
+        from .runtime.memory import execution_snapshot
+
+        if self.task_progress is None:
+            return {}
+        if objects is None:
+            objects = self.object_memory.snapshot()
+        return {'task_progress': execution_snapshot(self.task_progress, self.object_memory,
+                    self.geometry_measurements, self.planning_regions, memory=objects),
+                'temporal_memory': objects}
+
     def _publish_event(self, kind, title, data):
-        if self.task_progress is not None:
-            from .runtime.memory import execution_snapshot
-            memory = self.object_memory.snapshot()
-            self.state['task_progress'] = execution_snapshot(
-                self.task_progress, self.object_memory, self.geometry_measurements, self.planning_regions,
-                memory=memory)
-            self.state['temporal_memory'] = memory
         def encode_numpy(value):
             if isinstance(value, np.ndarray):
                 return value.tolist()
@@ -988,8 +996,10 @@ class Runner:
             for name in ("evaluations",):
                 context.pop(name, None)
             if context.get('grasps_observation_id') != observation['observation_id']:
+                context.pop('generated_grasps', None)
                 context.pop('grasps', None)
-                self.state['facts']['grasps_ready'] = False
+                context.pop('grasp_sampling_input', None)
+                self.state['facts'].update(grasp_candidates_generated=False, grasps_ready=False)
             bound_arm = self.task_progress.bound_arm() if self.task_progress else None
             self.state["facts"].update(arms_evaluated=False, arm_selected=bound_arm is not None)
             self.state.update(arm=bound_arm, planning_attempts=[])
@@ -1071,7 +1081,7 @@ class Runner:
         if positions.ndim != 2 or positions.shape[1] != 7 or not len(positions) or not np.isfinite(positions).all():
             raise ValueError("execution_requires_finite_joint_commands")
         drift = float(np.max(np.abs(current - positions[0])))
-        if drift > np.deg2rad(1.):
+        if not joint_feedback_matches(current, positions[0]):
             raise TrajectoryStartError(self.state["arm"], current, positions[0], feedback)
         result = copy.deepcopy(command)
         if drift > 1e-8:
@@ -1085,7 +1095,6 @@ class Runner:
 
     async def _dispatch_transfer(self, context, kind, motion_id, phases, binding, checks):
         from .motion_sequence import build_sequence
-        from .robot_errors import joint_feedback_matches
         arm = self.state['arm']
         planned = context['plan' if kind == 'grasp' else 'place_plan']
         self.require_plan_binding(context, planned)
@@ -1142,11 +1151,11 @@ class Runner:
         command = self.prepare_command(planned, feedback=measured)
         hold = context['planning_settings']['post_gripper_hold_s']
         positions = command['positions_rad']
-        times = (np.arange(len(positions)) * command['dt']).tolist()
         if hold > 0.:
-            positions = [positions[0], *positions]
-            times = [0., *(t + hold for t in times)]
+            hold_ticks = int(np.ceil(hold / command['dt'] - 1e-9))
+            positions = [positions[0]] * hold_ticks + positions
             command = {**command, 'positions_rad': positions}
+        times = (np.arange(len(positions)) * command['dt']).tolist()
         checks[phase] = await self.validate_motion(context, 'grasp_lift' if phase == 'lift' else 'retreat',
             command, measured_observation=measured, previous_check=checks.get(phase))
         result = await self.execution_stage(context, 'grasp_lift' if phase == 'lift' else 'place_retreat',
@@ -1597,14 +1606,14 @@ class Runner:
             checked = {}
             for arm, path in paths.items():
                 start = measured['arms'][arm]['joints_rad']
-                if np.max(np.abs(path[0] - start)) > np.deg2rad(1.):
+                if not joint_feedback_matches(start, path[0]):
                     raise TrajectoryStartError(arm, start, path[0], measured)
-                checked[arm] = np.vstack((start, path)).tolist()
+                checked[arm] = controller_points(np.vstack((start, path)), plan['dt']).tolist()
             await self.call_algorithm(self.algorithms.validate_dual_observation, measured, scene, checked,
                                       planning_settings=context['planning_settings'], **validation)
             await self.verify_scene(context)
             return await self.execution_stage(context, stage, self.motor,
-                self.simulation.execute_dual_trajectory, checked, plan['dt'],
+                self.simulation.execute_dual_trajectory, checked, CONTROLLER_DT_S,
                 execution_settings=context['planning_settings'], arrival_tolerance_deg=arrival_tolerance_deg, motion_id=motion_id)
 
     async def move_to_observe(self, context, *, joint_goals=None):
@@ -1649,7 +1658,7 @@ class Runner:
         context['view_evidence'] = {'views_ready': False, 'geometry_analysis_pending': True,
             'reason': 'graph_observe_scene_required_after_movement'}
         context['observation_checkpoint'] = 'geometry_capture_pending'
-        self.state["facts"].update(views_ready=False, scene_ready=False, grasps_ready=False, arms_evaluated=False,
+        self.state["facts"].update(views_ready=False, scene_ready=False, grasp_candidates_generated=False, grasps_ready=False, arms_evaluated=False,
                                   observation_map_ready=False, scene_available=True, geometry_capture_ready=False)
         return {'movements': results, 'already_at_observation_pose': already_at_pose,
                 'capture_required': True, 'semantic_processing': False}

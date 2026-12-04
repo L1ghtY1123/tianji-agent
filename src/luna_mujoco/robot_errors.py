@@ -10,14 +10,17 @@ MAX_TRAJECTORY_TRACKING_ERROR_RAD = .03
 JOINT_FEEDBACK_TOLERANCE_DEG = .5
 
 
+def joint_drift_within_limit(delta_deg):
+    return 0 <= delta_deg <= JOINT_FEEDBACK_TOLERANCE_DEG or isclose(delta_deg, JOINT_FEEDBACK_TOLERANCE_DEG, rel_tol=1e-12)
+
+
 def joint_feedback_matches(actual_rad, expected_rad):
     actual = np.asarray(actual_rad, dtype=float)
     expected = np.asarray(expected_rad, dtype=float)
     if actual.shape != (7,) or expected.shape != (7,):
         return False
     delta_deg = float(np.rad2deg(np.max(np.abs(actual - expected))))
-    # Include the nominal boundary after converting and subtracting joint angles.
-    return delta_deg <= JOINT_FEEDBACK_TOLERANCE_DEG or isclose(delta_deg, JOINT_FEEDBACK_TOLERANCE_DEG, rel_tol=1e-12)
+    return joint_drift_within_limit(delta_deg)
 
 
 class BaseStateError(RuntimeError):

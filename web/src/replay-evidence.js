@@ -2,7 +2,7 @@ import { modelCallInfo, modelResult } from './replay-story.js';
 import { renderPolicyGraph } from './replay-policy.js';
 import { renderTaskBindings } from './task-ledger.js';
 
-const STAGE_NAMES = { raw_graspgen: '① GraspGen 全部生成位姿', before_ik: '② 执行臂与 Tianji 夹爪预处理', after_ik: '③ Batched IK 筛选', after_plan_grasp_batch: '④ plan_grasp_batch 筛选' };
+const STAGE_NAMES = { raw_graspgen: '原始抓姿', generated_front_poses: '生成的天机指端候选', before_ik: '送入 IK 的指端候选', after_ik: '③ Batched IK 筛选', after_plan_grasp_batch: '④ plan_grasp_batch 筛选' };
 const STATUS_NAMES = { passed: '通过', failed: '未通过', unknown: '未记录判定' };
 
 function imageSource(role) {
@@ -129,10 +129,11 @@ export function extractReplayEvidence(value) {
     }
     if (Array.isArray(item.sam3_queries)) result.segmentation.push(...item.sam3_queries);
     if (item.candidate_replay && typeof item.candidate_replay === 'object') {
-      if (item.candidate_replay.stage === 'before_ik' && item.candidate_replay.all_generated_candidates?.length) {
+      if (item.candidate_replay.stage === 'before_ik' && !item.candidate_replay.pose_filter && item.candidate_replay.all_generated_candidates?.length) {
         result.candidates.push({ ...item.candidate_replay, stage: 'raw_graspgen' });
       }
       result.candidates.push({ ...item.candidate_replay,
+        candidates_before_filter: item.candidate_replay.stage === 'generated_front_poses' ? item.candidates : undefined,
         candidate_indices: item.candidate_replay.candidate_indices ?? item.candidate_indices,
         candidate_filters: item.candidate_replay.candidate_filters === undefined
           ? item.candidate_filters : item.candidate_replay.candidate_filters });
@@ -177,13 +178,14 @@ export function candidateRows(replay) {
       sourceBatch: candidate.source_batch, sourceIndex: candidate.source_index,
     }));
   }
-  if (replay.stage === 'before_ik') {
-    return (replay.candidates_before_ik ?? []).map(candidate => ({
+  if (replay.stage === 'generated_front_poses' || replay.stage === 'before_ik') {
+    const candidates = replay.stage === 'generated_front_poses' ? replay.candidates_before_filter : replay.candidates_before_ik;
+    return (candidates ?? []).map(candidate => ({
       index: candidate.index, score: candidate.score, matrix: candidate.T_world_tcp,
       beforeInsertion: candidate.T_world_tcp_before_insertion,
-      status: 'unknown',
+      status: replay.pose_filter ? 'passed' : 'unknown',
       reason: Number.isFinite(candidate.rag_contact?.maximum_opening_m)
-        ? `Tianji 张开内宽 ${(candidate.rag_contact.maximum_opening_m * 1000).toFixed(2)} mm` : 'TCP 与夹爪预处理完成',
+        ? `Tianji 张开内宽 ${(candidate.rag_contact.maximum_opening_m * 1000).toFixed(2)} mm` : (replay.cad_library ? '已配准的 CAD 指端位姿' : '已换算的指端位姿'),
     }));
   }
   const items = new Map((replay.response?.items ?? []).map(item => [item.candidate_index, item]));
@@ -533,13 +535,21 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
       const round = Number.isInteger(replay.sampling_round) && replay.sampling_round > 0
         ? ` · 采样第 ${replay.sampling_round} 轮` : '';
       item.append(element('summary', `${STAGE_NAMES[replay.stage] ?? replay.stage}${round} · ${replay.target_id ?? '目标 ID 未记录'} · ${rows.length} 个候选`));
-      item.append(element('p', `执行臂：${replay.arm === 'A' ? '左臂 A' : replay.arm === 'B' ? '右臂 B' : '归档未记录'}。每个位姿显示完整 XYZ 工具坐标轴：X 红、Y 绿、Z 蓝；坐标方向来自归档矩阵，不额外生成候选。`, 'muted'));
+      const arm = replay.arm === 'A' ? '左臂 A' : replay.arm === 'B' ? '右臂 B'
+        : replay.stage === 'generated_front_poses' ? '双臂共用的指端坐标系' : '执行臂未归档';
+      item.append(element('p', `${arm} · 工具坐标轴 X 红、Y 绿、Z 蓝`, 'muted'));
       if (round) item.append(element('p', '候选编号保留本轮原始索引；不同轮次的同一编号表示不同候选。', 'muted'));
-      item.append(element('p', replay.stage === 'raw_graspgen'
-        ? replay.prepare_all_generated
-          ? `完整归档并准备全部 ${rows.length} 个生成位姿，最多 ${replay.requested_candidate_count} 个进入 IK；此阶段还没有 IK 或轨迹判定。`
-          : `完整归档 ${rows.length} 个生成位姿，本轮最多选择 ${replay.requested_candidate_count} 个进入预筛选；此阶段还没有 IK 或轨迹判定。`
-        : `${rows.filter(row => row.status === 'passed').length} 通过 · ${rows.filter(row => row.status === 'failed').length} 未通过 · ${rows.filter(row => row.status === 'unknown').length} 未记录判定${replay.stage === 'before_ik' ? '（预处理不限制工具 Z 朝向，不代表 IK 或路径可行）' : ''}`, 'muted'));
+      if (replay.pose_filter && replay.stage === 'before_ik') {
+        const { input_count, accepted_count, rejected_count } = replay.pose_filter;
+        item.append(element('p', `执行臂方向限制筛选了 ${input_count} 个候选，${accepted_count} 个通过，${rejected_count} 个被拒绝。`, 'muted'));
+      } else if (replay.stage === 'generated_front_poses') {
+        const source = replay.cad_library ? 'CAD 离线库' : 'GraspGen';
+        item.append(element('p', `${source} 提供 ${replay.raw_candidate_count} 个位姿，${rows.length} 个进入执行臂方向筛选。`, 'muted'));
+      } else if (replay.stage === 'raw_graspgen') {
+        item.append(element('p', `归档共 ${rows.length} 个原始候选。`, 'muted'));
+      } else {
+        item.append(element('p', `${rows.filter(row => row.status === 'passed').length} 通过 · ${rows.filter(row => row.status === 'failed').length} 未通过 · ${rows.filter(row => row.status === 'unknown').length} 未记录判定`, 'muted'));
+      }
       if (replay.stage === 'after_ik') item.append(element('p', replay.candidate_filters === undefined
         ? '后置筛选未归档：此处仅原始 IK 结果，最终可用性未记录。'
         : '此处显示已归档 IK 后筛选的最终可用性（eligible）；原始 IK 结果和筛选证据保留在详情。缺失、重复或损坏的筛选判定保持未知。', 'muted'));

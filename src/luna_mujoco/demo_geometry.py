@@ -26,9 +26,19 @@ def supported_surface_points(points):
     if not keep.any():
         return keep
     selected = points[keep]
-    # Only the distance to the fourth sample determines membership.
-    fourth = cKDTree(selected).query(selected, k=[4], distance_upper_bound=np.nextafter(.02, np.inf))[0]
-    supported = fourth[:, 0] <= .02
+    supported = np.zeros(len(selected), dtype=bool)
+    # Four samples in a box with a diagonal below 2 cm are mutual neighbours.
+    # RGBD scan order usually puts adjacent surface pixels in the same group.
+    grouped_count = len(selected) // 4 * 4
+    groups = selected[:grouped_count].reshape(-1, 4, 3).astype(np.float64, copy=False)
+    extent = np.ptp(groups, axis=1)
+    close = np.einsum('ij,ij->i', extent, extent) < .02 ** 2
+    supported[:grouped_count] = np.repeat(close, 4)
+    unresolved = np.flatnonzero(~supported)
+    if len(unresolved):
+        tree = cKDTree(selected)
+        fourth = tree.query(selected[unresolved], k=[4], distance_upper_bound=np.nextafter(.02, np.inf))[0]
+        supported[unresolved] = fourth[:, 0] <= .02
     keep[np.flatnonzero(keep)] = supported
     return keep
 

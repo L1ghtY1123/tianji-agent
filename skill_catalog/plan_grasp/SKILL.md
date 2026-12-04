@@ -8,6 +8,6 @@ Use official cuRoboV2-Fast plan_grasp with at most the configured grasp_goalset_
 
 Report success_count only after command validation. Record solver_success_count separately. request_index counts requests and candidate_group_index preserves the original configured candidate grouping across rejection retries.
 
-GraspGen 候选按执行臂转换到实际 Tianji 指端 TCP，沿指端局部 +Z 前移配置的距离（默认 10 mm），保持该臂换算后的朝向。GraspGen 候选通过执行臂 TCP +X 和 +Z 方向筛选后进入规划。CAD 直接使用执行臂已配准的完整离线抓姿库。可行性由 cuRoboV2-Fast 的 IK、机器人自身及环境碰撞、实际 FK 与目标位姿误差检查决定。抓取 Lift 仍沿世界 +Z 150 mm，并用公开 FK 检查插值点的横向偏移和提升高度。Lift 完成并通过持物核验后建立 attachment。
+规划只接收 filter_grasp_poses 按所选执行臂筛过的 CAD 或 GraspGen 指端候选，保留原位姿和分数顺序。可行性由 cuRoboV2-Fast 的 IK、机器人自身及环境碰撞、实际 FK 与目标位姿误差检查决定。抓取 Lift 仍沿世界 +Z 150 mm，并用公开 FK 检查插值点的横向偏移和提升高度。Lift 完成并通过持物核验后建立 attachment。
 
-Plan the frozen Tianji TCP poses supplied by generate_grasps. Preserve the applied insertion and orientation. Validate the selected target against all robot links except the executing left/right Link3 and Link4 links during permitted contact phases, and check both fingers against the rest of the scene.
+Plan the frozen Tianji TCP poses supplied by filter_grasp_poses. Preserve the applied insertion and orientation. Validate the selected target against all robot links except the executing left/right Link3 and Link4 links during permitted contact phases, and check both fingers against the rest of the scene.

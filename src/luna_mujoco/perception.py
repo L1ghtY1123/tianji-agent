@@ -16,7 +16,7 @@ from sam3_service.wire import MODEL_IDENTITY as SAM3_MODEL_IDENTITY
 from scipy.ndimage import binary_erosion, label
 from scipy.spatial import cKDTree
 
-from .cameras import deproject_view
+from .cameras import deproject_pixels, deproject_view
 from .object_surface import first_voxel_indices as _first_voxel_indices
 from .core.grounding import with_declared_color
 from .placement import measured_source_relationships, public_relationships
@@ -302,8 +302,9 @@ def _source_geometry_interiors(groups, views):
             if entry.get('sparse_depth'):
                 mask &= entry['mask']
             valid = mask & np.isfinite(view['depth_m']) & (view['depth_m'] > 0)
-            entries.append({**entry, 'mask': mask, 'points': deproject_view(view, mask),
-                'pixels': view['rgb'][valid], 'pixels_rc': np.column_stack(np.nonzero(valid))})
+            rows, columns = np.nonzero(valid)
+            entries.append({**entry, 'mask': mask, 'points': deproject_pixels(view, rows, columns),
+                'pixels': view['rgb'][rows, columns], 'pixels_rc': np.column_stack((rows, columns))})
         if group[0]['kind'] != 'bin':
             entries = [entry for entry in entries if len(entry['points'])] or entries
         rebuilt.append(entries)
@@ -315,6 +316,7 @@ class Perception:
     def __init__(self, detector=None, *, robot_surface_classifier=None, cad_resolver=None):
         self.detector = detector if detector is not None else Sam3ImageClient(os.getenv("LUNA_SAM3_URL", "http://127.0.0.1:8322"))
         self.segmentation_cache = OrderedDict()
+        self._last_candidate_measurement = None
         self.segmentation_evidence = []
         self.cad_resolver = cad_resolver
         self.robot_surface_classifier = (own_robot_surface_pixels if robot_surface_classifier is None
@@ -413,9 +415,38 @@ class Perception:
 
         _validate_capture(capture)
         self.segmentation_evidence = []
-        return collect_candidates(capture, declared_objects, self._segment_query, inventory=inventory,
+        views = capture['views']
+        first = capture['observation_id'] == proposal_observation_id
+        reference = reference or {}
+        proposals = inventory if first else current_inventory or ()
+        # Cache measured masks and points only. Identity, roles and scene history
+        # are bound anew by ground_assigned_instances on every invocation.
+        frame_inputs = hashlib.sha256()
+        for camera, view in views.items():
+            for field in ('rgb', 'depth_m', 'valid_depth', 'robot_mask', 'T_world_camera'):
+                values = np.ascontiguousarray(view.get(field, False))
+                frame_inputs.update(repr((values.shape, values.dtype.str)).encode())
+                frame_inputs.update(values.view(np.uint8))
+            intrinsics = tuple(sorted(view['intrinsics'].items()))
+            frame_inputs.update(repr((camera, view.get('calibration_id'), intrinsics)).encode())
+        key = (capture['generation'], capture['observation_id'], capture['time'], capture.get('session_id'),
+               capture.get('manifest_revision'), capture.get('command_revision'), frame_inputs.digest(), first,
+               tuple((s.scene_quote, s.kind, s.color, s.asset_id, s.segmentation_prompt,
+                      s.declared_count if first else None) for s in declared_objects),
+               tuple((p.proposal_id, p.camera_id, p.scene_quote, tuple(p.bbox or ()),
+                      getattr(p, 'origin', 'responses_box')) for p in proposals), tuple(initial_probe_quotes),
+               reference.get('geometry_only'), reference.get('temporal_box_frame'),
+               frozenset(reference.get('temporal_box_quotes', ())))
+        previous = self._last_candidate_measurement
+        if previous is not None and previous['views'] is views and previous['key'] == key:
+            self.segmentation_evidence = [dict(query, cache_hit=True) for query in previous['queries']]
+            return previous['measurement']
+        measured = collect_candidates(capture, declared_objects, self._segment_query, inventory=inventory,
             proposal_observation_id=proposal_observation_id, reference=reference, current_inventory=current_inventory,
             initial_probe_quotes=initial_probe_quotes)
+        self._last_candidate_measurement = {'views': views, 'key': key, 'measurement': measured,
+                                            'queries': tuple(self.segmentation_evidence)}
+        return measured
 
     def ground(self, capture, *, entities, reference, proposal_observation_id=None, inventory=(),
                current_inventory=None, declared_objects, initial_probe_quotes=(), measured_observation=None):

@@ -43,6 +43,7 @@
   ],
   "invalidates_observation": false,
   "planning_effects": {
+    "grasp_candidates_generated": false,
     "grasps_ready": false,
     "plan_ready": false,
     "place_plan_ready": false,
