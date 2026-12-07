@@ -15,7 +15,7 @@ import numpy as np
 
 from .geometry import front_tcp_pose
 from .robot_contracts import CAMERA_ROLES, RGBDCaptureIncomplete, detached_capture
-from .robot_errors import BaseFeedbackError, StaleCommandError, TrajectoryExecutionError
+from .robot_errors import JOINT_FEEDBACK_TOLERANCE_DEG, BaseFeedbackError, StaleCommandError, TrajectoryExecutionError
 from .robot_interface import RobotGateway, RobotGeometry
 
 
@@ -129,8 +129,11 @@ class RobotRuntime:
     def viewer_asset(self, path):
         return self.gateway.viewer_asset(path)
 
-    def recording_views(self):
-        return self.gateway.recording_views()
+    def recording_views(self, after_sequence=None, recording_id=None):
+        return self.gateway.recording_views(after_sequence=after_sequence, recording_id=recording_id)
+
+    def end_recording(self, recording_id):
+        return self.gateway.end_recording(recording_id)
 
     def recording_snapshot(self, known_revision=None):
         state = self.robot_snapshot(include_tcp=False)
@@ -275,9 +278,6 @@ class RobotRuntime:
                 return detached_capture(self._capture)
         return None
 
-    def prefetch_collision(self, capture):
-        return self.gateway.prefetch_collision(capture)
-
     def preview_rgb(self):
         return self.gateway.preview_rgb()
 
@@ -318,9 +318,6 @@ class RobotRuntime:
 
     def reset(self):
         result = self.stop_motion()
-        with self._lock:
-            self._capture = None
-        self._cancelled.clear()
         return {'ok': result.get('ok', False), 'scope': 'luna_task', 'robot': self.snapshot()}
 
     @asynccontextmanager
@@ -372,7 +369,7 @@ class RobotRuntime:
                     raise TrajectoryExecutionError('base_motion_disable_unconfirmed', cleanup)
 
     def execute_trajectory(self, arm, positions_rad, dt, generation, *, execution_settings=None,
-                           times_s=None, gripper_events=None, motion_id=None):
+                           times_s=None, gripper_events=None, motion_id=None, arrival_tolerance_deg=None):
         positions = np.asarray(positions_rad, dtype=float)
         times = np.arange(len(positions)) * dt if times_s is None else np.asarray(times_s, dtype=float)
         if (positions.ndim != 2 or positions.shape[1] != 7 or not len(positions)
@@ -397,7 +394,7 @@ class RobotRuntime:
                 segment = slice(previous, end + 1)
                 step = self.gateway.execute_trajectory_program({arm: positions[segment].tolist()}, .02, generation,
                     times_s=(times[segment] - times[previous]).tolist(),
-                    tolerance_deg=float(np.rad2deg(settings.get('motion_position_tolerance_rad', .005))),
+                    tolerance_deg=(JOINT_FEEDBACK_TOLERANCE_DEG if arrival_tolerance_deg is None else arrival_tolerance_deg),
                     arrival_timeout_s=settings.get('motion_settle_timeout_s', 3.))
                 steps.append(step)
 
@@ -447,7 +444,7 @@ class RobotRuntime:
     def execute_dual_trajectory(self, paths, dt, generation, *, execution_settings=None, motion_id=None, arrival_tolerance_deg=None):
         settings = execution_settings or {}
         if arrival_tolerance_deg is None:
-            arrival_tolerance_deg = float(np.rad2deg(settings.get('motion_position_tolerance_rad', .005)))
+            arrival_tolerance_deg = JOINT_FEEDBACK_TOLERANCE_DEG
         return self._motion(['A', 'B'], generation, lambda: self.gateway.execute_trajectory_program(paths, dt, generation,
             tolerance_deg=arrival_tolerance_deg,
             arrival_timeout_s=settings.get('motion_settle_timeout_s', 3.)), motion_id=motion_id)

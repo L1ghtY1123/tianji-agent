@@ -55,6 +55,13 @@ def _proven_endpoint_rejection(proof):
 def determinate_grasp_failure(failure):
     """Accept finite completed numeric rejections, never missing/invalid evidence."""
     if (isinstance(failure, dict) and failure.get('stage') == 'grasp_endpoint_validation'
+            and failure.get('code') == 'gripper_sweep_table_collision'):
+        proof = failure.get('details') or {}
+        gaps, margin = proof.get('minimum_clearances_m'), proof.get('required_clearance_m')
+        return (isinstance(gaps, list) and len(gaps) == 1 and type(gaps[0]) in (float, int)
+                and type(margin) in (float, int) and np.isfinite([gaps[0], margin]).all()
+                and margin >= 0 and gaps[0] <= margin and bool(proof.get('scene_token')))
+    if (isinstance(failure, dict) and failure.get('stage') == 'grasp_endpoint_validation'
             and failure.get('code') == 'planning_grasp_endpoint_rejected'):
         return _proven_endpoint_rejection(failure.get('details'))
     if (isinstance(failure, dict) and failure.get('stage') == 'command_validation'
@@ -68,7 +75,7 @@ def determinate_grasp_failure(failure):
         return (proof.get('collision_free') is False and proof.get('motion_collision_checks_passed') is False
             and (proof.get('failure_reason') == 'collision_or_joint_bounds'
                  or world_collision_proven)
-            and proof.get('phase') in {'approach_grasp', 'grasp', 'grasp_closure', 'grasp_lift'}
+            and proof.get('phase') in {'approach_grasp', 'grasp', 'grasp_lift'}
             and proof.get('collision_scope') in {
                 'published_objects_geometry_and_both_robot_arms',
                 'measured_obstacles_and_both_robot_arms'}
@@ -149,6 +156,77 @@ class Algorithms:
                 self._client.close()
                 self._client = None
 
+    @staticmethod
+    def table_sweep_scope(scene, observation, settings, *, release_goal=None):
+        from .robot_skills.container_geometry import container_occupied_bounds
+
+        scope = {'scene_token': scene['scene_token']}
+        uncertainty = float(observation['table']['uncertainty_m'])
+        if not scene.get('table_collision_enabled', scene.get('table') is not None):
+            if any(observation.get(key) != scene[key] for key in ('observation_id', 'generation')):
+                raise AlgorithmError('Stale gripper support observation', code='gripper_sweep_support_unobserved')
+            support = observation.get('anonymous_gripper_support') or {}
+            if support and any(support.get(key) != scene[key] for key in ('observation_id', 'generation')):
+                raise AlgorithmError('Stale gripper support measurement', code='gripper_sweep_support_unobserved')
+            scope['anonymous_support'] = support
+            if support.get('status') == 'measured':
+                uncertainty = float(support['uncertainty_m'])
+            release = (release_goal or {}).get('release_reference', {})
+            if release.get('release_mode') == 'container_release':
+                box = observed_object(observation, release_goal['destination_id'])
+                bounds = container_occupied_bounds(box, scene, observation)
+                facet = box['placement_reference']['region_measurement']
+                if (bounds != release.get('rim_provenance') or bounds['maximum_world_m'][2] != release['rim_z_m']
+                        or facet.get('method') != 'registered_catalog_support_facet'
+                        or facet.get('catalog_support', {}).get('kind') != 'interior_floor'
+                        or any(facet.get(key) != bounds.get(key) for key in ('asset_id', 'mesh_sha256', 'generation'))
+                        or facet.get('observation_id') != bounds.get('geometry_observation_id')):
+                    raise AlgorithmError('Release container geometry changed', code='gripper_sweep_support_unobserved')
+                scope['release_container'] = {'bounds': bounds, 'floor_facet': facet}
+                uncertainty = max(uncertainty, float(box['uncertainty_m']))
+        if not np.isfinite(uncertainty) or uncertainty < 0:
+            raise ValueError('invalid measured table uncertainty')
+        return {**scope, 'required_clearance_m': uncertainty
+                + PlanningSettings.model_validate(settings).trajectory_collision_clearance_m}
+
+    def gripper_table_clearances(self, scope, arm, poses, driver_range_rad=None):
+        payload = {**scope, 'arm': arm, 'poses': poses}
+        if driver_range_rad is not None:
+            interval = np.asarray(driver_range_rad, dtype=float)
+            if interval.shape != (2,) or not np.isfinite(interval).all():
+                raise ValueError('invalid gripper sweep driver interval')
+            # The geometry RPC accepts lower/upper bounds, independently of command direction.
+            payload['driver_range_rad'] = np.sort(interval).tolist()
+        result = self.request('/tools/gripper_table_sweep', payload)
+        gaps = np.asarray(result.get('minimum_clearances_m'), dtype=float)
+        if (result.get('ok') is not True or result.get('scene_token') != scope['scene_token']
+                or result.get('required_clearance_m') != scope['required_clearance_m']
+                or gaps.shape != (len(poses),) or not np.isfinite(gaps).all()
+                or ('anonymous_support' in scope and (len(result.get('support_covered', [])) != len(poses)
+                    or not all(type(value) is bool for value in result['support_covered'])))):
+            raise AlgorithmError('Invalid gripper-to-table sweep result', code='gripper_sweep_unverified')
+        return result
+
+    def require_gripper_table_clearance(self, scope, arm, pose, driver_range_rad=None):
+        result = self.gripper_table_clearances(scope, arm, [pose], driver_range_rad)
+        if result.get('support_covered') == [False]:
+            raise AlgorithmError('Gripper goal lies outside measured support coverage',
+                                 code='gripper_sweep_support_unobserved', details=result)
+        if result['minimum_clearances_m'][0] <= scope['required_clearance_m']:
+            raise AlgorithmError('Gripper travel crosses the measured table clearance',
+                                 code='gripper_sweep_table_collision', details=result)
+        return result
+
+    def check_release_opening(self, scene, observation, settings, holding, goal, arm, tcp, driver_range):
+        from .cad_support_clearance import certified_holding, destination_fingertip_clearance
+
+        scope = self.table_sweep_scope(scene, observation, settings, release_goal=goal)
+        sweep = self.require_gripper_table_clearance(scope, arm, tcp, driver_range)
+        if certified_holding(holding):
+            sweep['destination_fingertip_clearance'] = destination_fingertip_clearance(
+                scene, observation, goal, holding, tcp, scope['required_clearance_m'])
+        return sweep
+
     def _request(self, path, body=None):
         body = solver_payload(body)
         started = time.perf_counter()
@@ -185,8 +263,15 @@ class Algorithms:
         if response.is_error or result.get("ok") is False:
             error = result.get("error")
             if isinstance(error, dict):
+                code = self._service_error_code(error)
+                details = error.get("details")
+                if code in {"CUROBOV2FAST_TRAJOPT_FAILED", "CUROBOV2FAST_CUDA_CONTEXT_LOST",
+                            "CUROBOV2FAST_WORKSPACE_BLOCK_COORDINATES_INVALID"}:
+                    details = dict(details) if isinstance(details, dict) else {}
+                    details.update(endpoint=path, http_status=response.status_code)
+                    details.setdefault("message", error.get("message", "service error"))
                 raise AlgorithmError(f"cuRoboV2-Fast {path}: {error.get('message', 'service error')}",
-                                     code=self._service_error_code(error), details=error.get("details"))
+                                     code=code, details=details)
             raise AlgorithmError(f"cuRoboV2-Fast {path}: {error or f'HTTP {response.status_code}'}")
         return result
 
@@ -324,16 +409,12 @@ class Algorithms:
                     declared_ids.add(key)
         if target_id and target_id not in declared_ids:
             raise AlgorithmError('target_missing_task_declaration')
-        frame_obstacles = snapshot.get('frame_obstacles', ())
-        frame_ids = {obj['id'] for obj in frame_obstacles}
-        declared_ids.update(frame_ids)
-        declared_ids.update(snapshot.get('retained_frame_obstacle_ids', ()))
         map_ids = declared_ids
         if lifecycle.get('requested_scope') == 'local':
             changed = set(lifecycle.get('changed_by_operation_ids', ())) | set(lifecycle.get('invalidated_entity_ids', ()))
             if exclusion_state == 'selected' and target_id:
                 changed.add(target_id)
-            map_ids = (declared_ids & changed) | (frame_ids - set(snapshot.get('retained_frame_obstacle_ids', ())))
+            map_ids = declared_ids & changed
         for camera_id in (("3",) if head_only else ("1", "2", "3")):
             captured_view = snapshot["views"][camera_id]
             view = letterbox_view(captured_view)
@@ -417,7 +498,7 @@ class Algorithms:
         from .object_obb import current_object_obb
 
         payload['geometry_objects'] = []
-        for obj in (*snapshot['objects'], *frame_obstacles):
+        for obj in snapshot['objects']:
             if obj.get('kind') in {'table', 'marker'} or obj['id'] not in visible_ids:
                 continue
             geometry = ({'cad': deepcopy(obj['cad'])} if obj.get('cad') is not None
@@ -647,7 +728,7 @@ class Algorithms:
         poses = [rigid_matrix(candidate['T_world_tcp']) for candidate in candidates]
         valid = [{**sampling, **{key: candidate[key] for key in
                   ('source_batch', 'source_index', 'source', 'grasp_id', 'base_grasp_id', 'roll_variant_deg', 'rag_contact',
-                   'insertion_reference', 'insertion_m') if key in candidate},
+                   'insertion_reference', 'insertion_m', 'cad_fingertip_check', 'cad_support_scope') if key in candidate},
                   'candidate_index': candidate['index'], 'score': candidate['score'],
                   'T_world_tcp': poses[index].tolist(), 'nominal_T_world_tcp': poses[index].tolist()}
                  for index, candidate in enumerate(candidates)]
@@ -760,7 +841,7 @@ class Algorithms:
                    "planning_settings": settings, "gripper_joint_positions_rad": {
                        name: float(value["gripper_position_rad"]) for name, value in observation["arms"].items()}}
         payload["gripper_geometry_mode"] = (
-            "fixed_open" if binding is None and phase in {"approach_grasp", "grasp", "grasp_closure", "grasp_lift", "close", "open_grasp"}
+            "fixed_open" if binding is None and phase in {"approach_grasp", "grasp", "grasp_lift", "close", "open_grasp", "retreat"}
             else "actual")
         if binding is not None:
             payload["carrying_binding"] = binding
@@ -818,6 +899,7 @@ class Algorithms:
         result = self.request("/carrying/prepare", {**payload, "carrying_binding": binding})
         expected = {key: binding[key] for key in ('arm', 'instance_id', 'observation_id', 'generation', 'scene_token')}
         expected['carrying_owner_id'] = binding['owner_id']
+        expected['gripper_joint_positions_rad'] = payload['gripper_joint_positions_rad']
         if result.get("attached") is not True or any(result.get(key) != value for key, value in expected.items()):
             raise AlgorithmError("attachment preparation failed", code="attachment_not_applied")
         return result
@@ -826,7 +908,7 @@ class Algorithms:
         return self.request("/carrying/detach", {})
 
     def plan_dual_observation_motion(self, observation, scene, goals, *, planning_settings=None,
-                                    terminal_return=False, carrying_binding=None):
+                                    terminal_return=False, carrying_binding=None, moving_arm=None):
         self._binding(observation, scene["target_id"], scene)
         if carrying_binding is not None and not terminal_return:
             raise AlgorithmError('carrying observation return requires terminal policy')
@@ -839,7 +921,18 @@ class Algorithms:
                    "start_joints_deg": {a: np.rad2deg(observation["arms"][a]["joints_rad"]).tolist() for a in ("A", "B")},
                    "goal_joints_deg": {a: np.rad2deg(goals[a]).tolist() for a in ("A", "B")},
                    "gripper_joint_positions_rad": {a: observation["arms"][a]["gripper_position_rad"] for a in ("A", "B")}}
+        if moving_arm is not None:
+            if moving_arm not in ('A', 'B') or terminal_return or carrying_binding is not None:
+                raise ValueError('invalid_single_arm_observation_return')
+            peer = 'B' if moving_arm == 'A' else 'A'
+            payload['moving_arm'] = moving_arm
+            payload['goal_joints_deg'][peer] = payload['start_joints_deg'][peer]
         result = self.request("/tools/plan_dual_observation", payload)
+        if moving_arm is not None:
+            fixed = np.asarray(result.get('trajectories', {}).get(peer), dtype=float)
+            if (result.get('moving_arm') != moving_arm or fixed.ndim != 2 or fixed.shape[1] != 7
+                    or not len(fixed) or not np.all(fixed == payload['start_joints_deg'][peer])):
+                raise AlgorithmError('observation_planner_changed_stationary_arm')
         if result.get("scene_token") != scene["scene_token"] or result.get("attached") is not (carrying_binding is not None):
             raise AlgorithmError("dual observation returned stale or attached trajectory")
         return {"paths": {a: np.deg2rad(result["trajectories"][a]).tolist() for a in ("A", "B")},
@@ -994,7 +1087,7 @@ class Algorithms:
                     goal_evidence = self._grasp_plan_evidence(
                         candidate, item, phases, snapshot, target_id, arm, scene, settings)
                 except AlgorithmError as error:
-                    if error.code != "planning_grasp_endpoint_rejected":
+                    if error.code not in {"planning_grasp_endpoint_rejected", "gripper_sweep_table_collision"}:
                         raise
                     batch_failures.append({"candidate_index": candidate["candidate_index"],
                         "score": candidate["score"], "code": error.code,
@@ -1038,10 +1131,6 @@ class Algorithms:
                             checks[name] = self.validate_execution(checking, arm, scene, 'grasp_lift',
                                 command, planning_settings=settings)
                         checking["arms"][arm]["joints_rad"] = points[-1].tolist()
-                        if name == 'grasp':
-                            close_command = {'positions_rad': [points[-1].tolist()], 'dt': command['dt']}
-                            checks['closure'] = self.validate_execution(checking, arm, scene, 'grasp_closure',
-                                close_command, planning_settings=settings)
                 except AlgorithmError as error:
                     check_cancelled()
                     if error.code not in {"planning_phase_start_changed", "execution_collision",
@@ -1083,7 +1172,7 @@ class Algorithms:
             if best is not None:
                 return {**best, **sampling, "arm": arm, "scene_token": scene["scene_token"], "target_id": target_id,
                         'lift_direction': response['lift_direction'],
-                        "excluded_object_ids": [target_id], "prior_failures": failures, "batches": batches,
+                        "excluded_object_ids": list(scene.get("excluded_object_ids", ())), "prior_failures": failures, "batches": batches,
                         "planned_candidate_count": planned_count,
                         "unplanned_candidate_indices": [row['candidate_index'] for row in remaining_candidates],
                         "selection": {"rule": "official_ranked_ik_goalset_selection",

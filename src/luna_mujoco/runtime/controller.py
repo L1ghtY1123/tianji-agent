@@ -95,16 +95,13 @@ class VerifyReleaseArguments(BaseModel):
         'operator-authorized contents occupancy. bound resolves an existing direct caller binding.'))
 
 
-class ObserveArguments(BaseModel):
+class SceneObserveArguments(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     capture_mode: Literal['reuse_current', 'fresh'] = Field(default='reuse_current', description=(
         'Use the latest three-camera capture when its action/scene/command versions and measured '
         'arm/gripper feedback still match. fresh always acquires a new capture. With reuse_current, age alone and a '
         'failed decision do not force another capture. A changed viewpoint or scene requires acquisition. '
         'An identical failed analysis is not repeated. Reuse preserves the original observation ID/time.'))
-
-
-class SceneObserveArguments(ObserveArguments):
     analysis_scope: Literal['scene', 'return_motion', 'next_input'] = 'scene'
 
 
@@ -128,10 +125,10 @@ class PolicyController(RobotOperations):
         self.environment_assumptions = copy.deepcopy(environment_assumptions or {})
         schemas = {'identify_target': TargetArguments, 'identify_destination': DestinationArguments,
                    'choose_arm': ArmArguments, 'build_scene': BuildSceneArguments,
-                   'prepare_unpack': PrepareUnpackArguments, 'observe_scene': SceneObserveArguments, 'capture_scene': ObserveArguments,
+                   'prepare_unpack': PrepareUnpackArguments, 'observe_scene': SceneObserveArguments,
                    'verify_release': VerifyReleaseArguments,
                    'move_to_observe': ObservationMotionArguments}
-        names = ('ground_task', 'capture_scene', 'move_to_observe', 'return_to_initial_pose', 'observe_scene', 'check_remaining_inputs', 'select_target', 'identify_target', 'identify_destination',
+        names = ('ground_task', 'move_to_observe', 'observe_scene', 'check_remaining_inputs', 'select_target', 'identify_target', 'identify_destination',
                  'choose_arm', 'build_scene', 'generate_grasps', 'filter_grasp_poses', 'plan_grasp', 'execute_grasp',
                  'verify_grasp', 'perceive_placement_zone',
                  'plan_place', 'execute_place', 'verify_release', 'verify_placement', 'prepare_unpack',
@@ -206,7 +203,7 @@ class PolicyController(RobotOperations):
             if step['skill'] in ('execute_grasp', 'execute_place'):
                 receipt = {'command': function.__name__, 'stage': step.get('stage'), 'disposition': 'uncertain'}
                 step.setdefault('motor_receipts', []).append(receipt)
-        self.state['facts'].update(observation_pose_ready=False, grasp_view_ready=False, at_initial_pose=False)
+        self.state['facts'].update(observation_pose_ready=False, grasp_view_ready=False)
         self.state['facts']['task_verified'] = False
         self.observation_epoch += 1
         try:
@@ -503,8 +500,6 @@ class PolicyController(RobotOperations):
         self.compiler.scene_context['environment_assumptions'] = copy.deepcopy(self.environment_assumptions)
         self.compiler.scene_context['completion_requirements'] = copy.deepcopy(
             self.environment_assumptions.get('completion_requirements', {}))
-        if context.get('initial_joint_reference'):
-            self.compiler.scene_context['initial_joint_reference'] = copy.deepcopy(context['initial_joint_reference'])
         capability = vla_unpack_configuration(context['planning_settings'])
         self.compiler.configured_regions[DESTINATION_ID] = {
             'description': '桌面放置位置A, fixed Link_Base XY in metres.',
@@ -538,20 +533,9 @@ class PolicyController(RobotOperations):
         self.state['facts']['observation_pose_ready'] = True
         self.compiler.initial_facts = {
             **getattr(self.compiler, 'initial_facts', {}), 'observation_pose_ready': True,
-            'collision_map_initialized': self.spatial_memory.initialized, 'at_initial_pose': True}
+            'collision_map_initialized': self.spatial_memory.initialized}
         self.begin_step('compile_task')
         self.record_observation(capture, 'initial')
-        warm = getattr(self.simulation, 'prefetch_collision', None)
-        if warm is not None:
-            run_id = self.run_id
-            loop = asyncio.get_running_loop()
-            def record_ready(future):
-                if not future.cancelled() and self.run_id == run_id and self.state['status'] == 'running':
-                    self.emit('collision_model_ready', 'Base 双臂静态几何准备', future.result())
-            def notify_ready(future):
-                if not loop.is_closed():
-                    loop.call_soon_threadsafe(record_ready, future)
-            warm(capture).add_done_callback(notify_ready)
         audit, done = self.visual_audit_sink()
         self.compiler.audit = audit
         try:
@@ -589,7 +573,7 @@ class PolicyController(RobotOperations):
                        identity_reference={'entities': {}, 'identity_references': {}})
         self.state['facts'].update(capture_ready=True, task_grounded=False)
         self.task_progress.configure_task(self.task_spec, [])
-        uncertain = [s for s in plan.task_selectors if s.initial_visibility == 'uncertain']
+        uncertain = [s for s in plan.grounding_selectors() if s.initial_visibility == 'uncertain']
         if uncertain:
             from ..core.grounding import InitialSubjectUnconfirmed
             from .grounding import prepare_grounding
@@ -1025,9 +1009,6 @@ class PolicyController(RobotOperations):
         if skill in {'identify_target', 'identify_destination', 'observe_scene', 'build_scene', 'choose_arm',
                      'generate_grasps'}:
             invalidate_placement(self, context, zone=skill in {'identify_target', 'identify_destination', 'observe_scene'})
-        if skill == 'capture_scene':
-            capture = await self.capture_scene_observation(context, arguments)
-            return {'success': True, 'observation_id': capture['observation_id'], 'source': 'base_rgbd'}
         if skill == 'ground_task':
             from .grounding import prepare_grounding
             return await prepare_grounding(self, context, context['latest_capture'],
@@ -1089,8 +1070,9 @@ class PolicyController(RobotOperations):
             if result_status(result) == 'success':
                 if arguments.get('viewpoint', 'configured') == 'configured':
                     arrival = await asyncio.to_thread(self.simulation.joint_feedback, self.state['generation'], refresh=True)
-                    from ..observation_motion import observation_view
-                    view = observation_view(arrival, self.observation_epoch, movement=result)
+                    from ..observation_motion import observation_poses, observation_view
+                    view = observation_view(arrival, self.observation_epoch, movement=result,
+                                            goals=observation_poses(context['planning_settings']))
                     context['observation_view'] = view
                     result['observation_view'] = view
                     release = context.get('post_place_capture') or {}
@@ -1421,7 +1403,7 @@ class PolicyController(RobotOperations):
             raise DiagnosticError('post_release_landing_unverified', {'target_id': identifier,
                 'observations': context.get('landing_observations', {}).get(receipt['binding_id'], [])})
         completed = self.task_progress.completed_input_ids(require_landing=True)
-        if context.get('post_place_capture') and self.task_spec.completion_pose in {None, 'observation'}:
+        if context.get('post_place_capture'):
             returned = context.get('delivery_return') or {}
             if (returned.get('release_id') != context['post_place_capture']['observation_id']
                     or returned.get('epoch') != self.observation_epoch or not self._observation_view_ready(context)):
@@ -1448,15 +1430,6 @@ class PolicyController(RobotOperations):
                     'actual_feedback': feedback})
             pose_proof = {'success': True, 'expected_pose': 'observation',
                           'observation_view': copy.deepcopy(context['observation_view']), 'actual_feedback': feedback}
-        if self.task_spec.completion_pose == 'initial':
-            from ..robot_skills.return_pose import initial_pose_verdict
-            if context.get('holding') or self.holding_state is not None:
-                raise DiagnosticError('completion_pose_unconfirmed', {'reason': 'empty_hands_unconfirmed'})
-            pose_proof = initial_pose_verdict(context['initial_joint_reference'], self.simulation.joint_feedback(self.state['generation']))
-            self.state['completion_pose_evidence'] = pose_proof
-            self.state['facts']['at_initial_pose'] = bool(pose_proof['success'])
-            if not pose_proof['success']:
-                raise DiagnosticError('completion_pose_unconfirmed', pose_proof)
         self.state['completion_pose_evidence'] = copy.deepcopy(pose_proof)
         returned = context.get('delivery_return') or {}
         capture = context.get('latest_capture') if (not returned or returned.get('next_capture_id')) else context.get('post_place_capture')
@@ -1519,7 +1492,8 @@ class PolicyController(RobotOperations):
         self.state['status'] = 'succeeded'
 
     async def _run(self, run_id, initial):
-        from ..robot_skills.return_pose import initial_joint_reference
+        from ..collision_objects import measured_arm_joints
+
         context = {'initial': initial, 'planning_settings': copy.deepcopy(self.state['planning_settings'])}
         graph_started = False
         from ..object_memory import ObjectMemory
@@ -1548,7 +1522,9 @@ class PolicyController(RobotOperations):
                                    observed=False, task_verified=False)
         self.emit('run_start', '执行在线策略图', {'instruction': self.state['instruction']})
         try:
-            context['initial_joint_reference'] = initial_joint_reference(initial)
+            for arm in ('A', 'B'):
+                measured_arm_joints(initial.get('arms', {}).get(arm, {}).get('joints_rad'),
+                                    arm=arm, sample='task_start')
             self.state['facts'].update(grasp_view_ready=False, capture_ready=False, task_grounded=False)
             self.begin_step('compile_task')
             await self._bootstrap(context)

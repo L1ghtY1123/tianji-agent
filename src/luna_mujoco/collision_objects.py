@@ -297,10 +297,9 @@ def reconcile_objects(previous, identity, grids, model, *, required_entity_ids=(
         'configured_workspace_bounds': deepcopy(workspace_bounds),
         'full_environment_coverage': False, 'camera_count_is_completeness_proof': False,
         'semantic_judgment_is_geometric_coverage': False}
-    if identity.get('exclusion_state') in ('selected', 'held'):
-        identity['disabled_obstacle_names'] = tuple(sorted(
-            name for layers in model.values() for name in layers
-            if layer_entity(name) == identity.get('target_id')))
+    identity['disabled_obstacle_names'] = tuple(sorted(
+        name for layers in model.values() for name in layers
+        if identity.get('exclusion_state') == 'held' and layer_entity(name) == identity.get('target_id')))
     return identity, grids, model
 
 

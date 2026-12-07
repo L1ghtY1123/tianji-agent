@@ -1,6 +1,6 @@
 {
   "id": "verify_task_completion",
-  "description": "核对指定取件来源、交付、落点、计数和末端姿态。清台任务另需本轮 Responses 确认来源完整可见且已清空。",
+  "description": "核对指定取件来源、交付、落点和计数。要求最终回到观测位时，用双臂实测反馈核验配置的观测姿态。清台任务另需本轮 Responses 确认来源完整可见且已清空。",
   "requires": {
     "grasp_held": false,
     "task_grounded": true
@@ -24,7 +24,7 @@
     "task_completion_unchanged_evidence"
   ],
   "invalidates_observation": false,
-  "capability": "核对指定取件来源、交付、落点、计数和末端姿态。清台任务另需本轮 Responses 确认来源完整可见且已清空。",
+  "capability": "核对指定取件来源、交付、落点和计数。要求最终回到观测位时，用双臂实测反馈核验配置的观测姿态。清台任务另需本轮 Responses 确认来源完整可见且已清空。",
   "repeatable": true,
   "captures_observation": true
 }

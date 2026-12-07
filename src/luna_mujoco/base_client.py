@@ -15,7 +15,6 @@ import uuid
 from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from numbers import Real
 from pathlib import Path
@@ -29,7 +28,7 @@ from PIL import Image
 
 BRIDGE_PATH = "/api/extensions/jodell.robot-bridge/v1"
 RGBD_MAX_AGE_MS = 500
-from .robot_errors import BaseFeedbackError, BaseStateError, BaseTimeout, base_response_errors
+from .robot_errors import JOINT_FEEDBACK_TOLERANCE_DEG, BaseFeedbackError, BaseStateError, BaseTimeout, base_response_errors
 from .robot_contracts import CAMERA_ROLES, RGBDCaptureIncomplete, RobotFeedbackUnavailable, detached_capture, immutable, verified_timestamp_group
 
 
@@ -331,8 +330,6 @@ class BaseClient:
         self._capture = None
         self._pending = None
         self._history = {arm: deque(maxlen=100) for arm in ("A", "B")}
-        self._model_workers = ThreadPoolExecutor(max_workers=1, thread_name_prefix='base-collision-model')
-        self._model_work = None
 
     @base_response_errors()
     def _request(self, method, path, **kwargs):
@@ -342,26 +339,6 @@ class BaseClient:
         if not isinstance(value, dict):
             raise ValueError("invalid_robot_bridge_response")  # noqa: TRY004 - invalid network data.
         return value
-
-    def prefetch_collision(self, capture):
-        """Start a read-only Base model query during task compilation, using one measured posture."""
-        trajectories = {arm: [np.rad2deg(capture['arms'][arm]['joints_rad']).tolist()] for arm in ('A', 'B')}
-        with self._lock:
-            if self._model_work is not None and not self._model_work.done():
-                return self._model_work
-            self._model_work = self._model_workers.submit(self._prefetch_collision, trajectories)
-            return self._model_work
-
-    def _prefetch_collision(self, trajectories):
-        started = time.monotonic()
-        try:
-            result = self._request('POST', self.endpoint + '/api/extensions/jodell.collision.marvin/v1/prewarm-trajectory',
-                                   json={'trajectories': trajectories}, timeout=httpx.Timeout(120., connect=2.))
-            record = {'evaluated': result.get('evaluated') is True, 'collision': result.get('collision')}
-        except (httpx.HTTPError, ValueError) as error:
-            record = {'evaluated': False, 'error_type': type(error).__name__}
-        return {**record, 'elapsed_s': time.monotonic() - started, 'started_monotonic_s': started,
-                'scope': 'static_model_and_one_measured_posture', 'execution_authorized': False}
 
     def viewer_manifest(self):
         path = '/api/extensions/jodell.urdf-viewer/v1'
@@ -576,8 +553,14 @@ class BaseClient:
         with self._lock:
             return detached_capture(self._capture)
 
-    def recording_views(self):
-        return self._request("GET", "recording-views")
+    def recording_views(self, after_sequence=None, recording_id=None):
+        params = {} if after_sequence is None else {"after_sequence": after_sequence}
+        if recording_id is not None:
+            params["recording_id"] = recording_id
+        return self._request("GET", "recording-views", params=params)
+
+    def end_recording(self, recording_id):
+        return self._request("POST", f"recording-views/{recording_id}/end")
 
     def preview_rgb(self):
         packet = self._request('GET', 'preview')
@@ -796,7 +779,7 @@ class BaseClient:
     def execute_dual_trajectory(self, paths, dt, generation):
         return self._execute_paths(paths, dt, generation)
 
-    def execute_trajectory_program(self, paths, dt, generation, *, times_s=None, tolerance_deg=1.,
+    def execute_trajectory_program(self, paths, dt, generation, *, times_s=None, tolerance_deg=JOINT_FEEDBACK_TOLERANCE_DEG,
                                    arrival_timeout_s=30.):
         return self._execute_paths(paths, dt, generation, times_s=times_s, tolerance_deg=tolerance_deg,
                                    arrival_timeout_s=arrival_timeout_s)
@@ -814,7 +797,7 @@ class BaseClient:
 
     @staticmethod
     def _check_start(arm, planned_deg, state, stage):
-        from .robot_errors import JOINT_FEEDBACK_TOLERANCE_DEG, CheckedStartChanged, joint_feedback_matches
+        from .robot_errors import CheckedStartChanged, joint_feedback_matches
         measured = np.rad2deg(state["arms"][arm]["joints_rad"])
         delta = measured - planned_deg
         index = int(np.argmax(np.abs(delta)))
@@ -826,7 +809,7 @@ class BaseClient:
                 'feedback_time': state['time'], 'generation': state['generation'], 'dispatched': False})
 
     def _execute_paths(self, paths, dt, generation, *,
-                       times_s=None, tolerance_deg=1., arrival_timeout_s=30.):
+                       times_s=None, tolerance_deg=JOINT_FEEDBACK_TOLERANCE_DEG, arrival_timeout_s=30.):
         if (not isinstance(paths, dict) or not paths or not set(paths) <= {"A", "B"}
                 or not math.isfinite(dt) or not .01 <= dt <= 1):
             raise ValueError("invalid_trajectory_or_sample_dt")
@@ -1164,6 +1147,10 @@ class BaseClient:
             if self._motion is not None:
                 result = self.end_motion(reason)
                 self._cancelled.clear()
+                if result.get("state") == "failed" and result.get("disable_confirmed") is True:
+                    # A failed motion can still have a successful, verified stop.
+                    return {"ok": True, "motion_id": result["motion_id"],
+                            "disable_confirmed": True, "ended_motion": result}
                 return result
         if pending is None:
             self._cancelled.clear()
@@ -1213,5 +1200,4 @@ class BaseClient:
             self._quit.set()
             if self._thread is not None:
                 self._thread.join(timeout=12.)
-            self._model_workers.shutdown(wait=True, cancel_futures=True)
             self.client.close()

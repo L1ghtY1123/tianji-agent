@@ -1,0 +1,390 @@
+{
+  "项目": "天机机器人真机抓取回放",
+  "图件": {
+    "01-collision-memory.png": "同一视角下的两次碰撞场景，使用归档 CAD 三角面、桌体包围盒及实测表面体素绘制。",
+    "02-object-memory.png": "从原始真机 RGB 数组裁取抓取前和放置后的画面。橙圈根据回放中的工件轮廓框定位。",
+    "03-task-sheet.png": "原始指令、工件、来源、目标盒及执行臂取自本轮回放。三列呈现对象观察、抓取核验和放置核验之后保存的任务单。"
+  },
+  "实验": {
+    "id": "bc36cc279c3248e1b7c3056725b0091b",
+    "runtime_mode": "real",
+    "initial_feedback_mode": "real",
+    "feedback_source": "tianji_base",
+    "local_start": "2026-11-29T19:40:45+08:00",
+    "instruction": "场景：一张桌子，桌子左侧有一个蓝色盒子，桌子右侧有一个蓝色盒子，桌子上有1个黑色物体（有CAD）。\n任务：把桌面上的黑色物体（有CAD）放到左侧盒子。",
+    "status": "succeeded",
+    "duration_s": 72.00822686700849,
+    "source_directory": "data/experiments/bc36cc279c3248e1b7c3056725b0091b",
+    "database_file": "data/runs/instances/bc36cc279c3248e1b7c3056725b0091b/object-memory.sqlite3"
+  },
+  "碰撞场景": {
+    "原始快照": [
+      "collision/stage-00065.json",
+      "collision/stage-00222.json"
+    ],
+    "几何坐标系": "world",
+    "绘图视角": {
+      "projection": "orthographic",
+      "elevation_deg": 60,
+      "yaw_deg": 11,
+      "same_camera_and_scale": true
+    },
+    "沿用的物体": {
+      "桌子": {
+        "cache_hit": true,
+        "source_observation_id": "1a82d4969fe64e6bb1f983f3a99f1b2d",
+        "table_ids": [
+          "2"
+        ],
+        "primary_table_id": "2",
+        "source": "initial_objects_ransac_table",
+        "tabletop_voxels": false,
+        "table_revision": "7b1a7878ae63cd25fd956356"
+      },
+      "蓝盒 ID": [
+        "3",
+        "4"
+      ],
+      "两个盒子前后位姿逐项一致": true
+    },
+    "更新的工件": {
+      "id": "1",
+      "rebuilt_cad_ids": [
+        "1"
+      ],
+      "before_xyz_m": [
+        0.5157751528125121,
+        0.1836362242199864,
+        0.5869204721902502
+      ],
+      "after_xyz_m": [
+        0.40495748364576056,
+        0.6704988049716064,
+        0.4899833721214355
+      ],
+      "xy_displacement_m": 0.4993152594660805,
+      "before_obstacle_enabled": false,
+      "after_obstacle_enabled": true,
+      "说明": "抓取前黑件是已登记的待抓目标，规划时从障碍物中排除。放置后其碰撞网格在左盒中启用。"
+    },
+    "背景表面": {
+      "voxel_size_m": 0.02,
+      "before_count": 574,
+      "after_count": 621,
+      "identical_center_xyz_count": 530,
+      "historical_cells_retained": true,
+      "配色": "绿色表示前后存档三维中心逐项一致的 530 个表面体素。其余实测体素为浅灰。"
+    },
+    "规划读取": {
+      "snapshot_event": 222,
+      "snapshot_scene_token": "rgbd:dfd46b5272496535b9f8570d",
+      "return_planner_input_event": 228,
+      "return_planner_input_scene_token": "rgbd:dfd46b5272496535b9f8570d",
+      "return_validation_event": 231,
+      "return_validation": {
+        "ok": true,
+        "scene_token": "rgbd:dfd46b5272496535b9f8570d",
+        "phase": "observation",
+        "collision_free": true
+      },
+      "scene_token_chain": [
+        "rgbd:ca771a7665df1710ae749090",
+        "rgbd-update:887b4b0f2586496ca8f450cb",
+        "rgbd:dfd46b5272496535b9f8570d"
+      ]
+    }
+  },
+  "物体记忆": {
+    "原图": [
+      {
+        "视角": "抓取前的头部相机",
+        "observation_id": "1a82d4969fe64e6bb1f983f3a99f1b2d",
+        "source_frame_file": "observations/frame-0001.json",
+        "source_label_file": "observations/labels-00025.json",
+        "raw_rgb_array": "arrays/d096755a59ec934a3f663f10d08eac2ba6242e9777077e7832723ce1ee5e430c.npz",
+        "npz_key": "data",
+        "recorded_elapsed_seconds": 0.32185449602548033,
+        "native_image_size_px": [
+          640,
+          480
+        ],
+        "display_crop_xyxy_px": [
+          0,
+          144,
+          481,
+          422
+        ],
+        "normalized_archived_box_xywh": [
+          0.325,
+          0.48333333333333334,
+          0.05937500000000001,
+          0.09166666666666662
+        ]
+      },
+      {
+        "视角": "放置后的左腕相机",
+        "observation_id": "60077fc72b0c47a5bf72eed855bb8e05",
+        "source_frame_file": "observations/frame-0002.json",
+        "source_label_file": "observations/labels-00203.json",
+        "raw_rgb_array": "arrays/e80809dea7040d7200b8396c3354a946f5bc18bc0a4949941eebd723b573edd8.npz",
+        "npz_key": "data",
+        "recorded_elapsed_seconds": 53.50635298201814,
+        "native_image_size_px": [
+          640,
+          480
+        ],
+        "display_crop_xyxy_px": [
+          117,
+          161,
+          632,
+          463
+        ],
+        "normalized_archived_box_xywh": [
+          0.3875,
+          0.7708333333333334,
+          0.09218749999999998,
+          0.10833333333333328
+        ]
+      }
+    ],
+    "身份判断原件": "decisions/call-83b5b47cd9974f6f9b877ff690941053.json",
+    "真实输入图": [
+      {
+        "image_id": "image_001",
+        "image_role": "reference_rgb",
+        "frame_role": "DATED_REFERENCE",
+        "subject": "ID1",
+        "camera_id": "2",
+        "camera_role": "left wrist, arm A",
+        "observation_id": "1a82d4969fe64e6bb1f983f3a99f1b2d",
+        "image_size_px": [
+          171,
+          240
+        ],
+        "source_subject_box": [
+          0.9046875,
+          0.07083333333333333,
+          1.0,
+          0.23958333333333334
+        ],
+        "crop_pixels": [
+          571,
+          26,
+          640,
+          123
+        ],
+        "file": "decisions/images/984b8cdb217185f061d731f96f36b83b2044e82e0fe54133cfde15f4333a37ef.webp",
+        "sha256": "984b8cdb217185f061d731f96f36b83b2044e82e0fe54133cfde15f4333a37ef"
+      },
+      {
+        "image_id": "image_002",
+        "image_role": "reference_rgb",
+        "frame_role": "DATED_REFERENCE",
+        "camera_id": "3",
+        "camera_role": "head",
+        "observation_id": "1a82d4969fe64e6bb1f983f3a99f1b2d",
+        "image_size_px": [
+          640,
+          480
+        ],
+        "file": "decisions/images/c727d834b2a36430d14d346f38eab66face503e0506dfb082dcb97763acd1f70.webp",
+        "sha256": "c727d834b2a36430d14d346f38eab66face503e0506dfb082dcb97763acd1f70"
+      },
+      {
+        "image_id": "image_003",
+        "image_role": "current_rgb",
+        "frame_role": "CURRENT",
+        "subject": "CURRENT",
+        "camera_id": "2",
+        "camera_role": "left wrist, arm A",
+        "observation_id": "60077fc72b0c47a5bf72eed855bb8e05",
+        "image_size_px": [
+          225,
+          204
+        ],
+        "source_subject_box": [
+          0.3875,
+          0.7708333333333334,
+          0.4796875,
+          0.8791666666666667
+        ],
+        "crop_pixels": [
+          240,
+          362,
+          315,
+          430
+        ],
+        "file": "decisions/images/61f4b3167ef5c2556a7c6315e4803cce6180eb9581e42b0ff255286b6cbc3afa.webp",
+        "sha256": "61f4b3167ef5c2556a7c6315e4803cce6180eb9581e42b0ff255286b6cbc3afa"
+      }
+    ],
+    "旧位置": {
+      "id": "1",
+      "description": "black mechanical part",
+      "last_position_measurement": {
+        "observation_id": "1a82d4969fe64e6bb1f983f3a99f1b2d",
+        "capture_time_s": 373362.310916,
+        "position_world_m": [
+          0.5157751528125121,
+          0.1836362242199864,
+          0.5869204721902502
+        ],
+        "visible_extent_world_m": [
+          0.05642866730690005,
+          0.05594537556171417,
+          0.060988252162933354
+        ],
+        "source": "registered_cad_pose"
+      }
+    },
+    "先前搬运操作": {
+      "entity_id": "1",
+      "kind": "release_commanded",
+      "arm": "A",
+      "generation": 1,
+      "feedback_time_s": 373415.165597
+    },
+    "本轮选择及评分": {
+      "type": "choice",
+      "name": "temporal_2e137eaad0358bd9",
+      "choice": "1",
+      "probabilities": [
+        {
+          "value": "1",
+          "probability": 0.47
+        },
+        {
+          "value": "physically_distinct",
+          "probability": 0.17
+        },
+        {
+          "value": "unconfirmed",
+          "probability": 0.36
+        }
+      ],
+      "confidence": 0.2
+    },
+    "request_hash": "11c34ff8d5d4f740b207a64feb9f94692a49f3f8de1cc052e0557d3443544224",
+    "关联写回事件": 204,
+    "对象记忆库": "data/runs/instances/bc36cc279c3248e1b7c3056725b0091b/object-memory.sqlite3",
+    "历史记录序号": 33,
+    "该条记录引用的同一请求": "11c34ff8d5d4f740b207a64feb9f94692a49f3f8de1cc052e0557d3443544224",
+    "范围": "此回放展示同一任务内的旧记录读取。ID 1 是此次系统采纳的候选。"
+  },
+  "附加核对": {
+    "原始事件摘录": "sources/events-excerpt.jsonl",
+    "写入入盒回执事件": 176,
+    "验收读取事件": 243,
+    "对象历史序号": 32,
+    "两处完整回执编号": "d2da660f1301cb45caf729ff93cab55e75858d81ae1ecf2a9ed9d47da603a1b9",
+    "验收": {
+      "source": "verified_task_ledger_and_joint_feedback",
+      "model_called": false,
+      "selected_input_ids": [
+        "1"
+      ],
+      "completed_input_ids": [
+        "1"
+      ],
+      "status": "completed",
+      "destination_id": "4",
+      "receipt_id": "d2da660f1301cb45caf729ff93cab55e75858d81ae1ecf2a9ed9d47da603a1b9",
+      "return_observation_pose_verified": true,
+      "return_pose": "observation"
+    },
+    "入盒回执的依据": {
+      "target_id": "1",
+      "destination_id": "4",
+      "arm": "A",
+      "receipt_id": "d2da660f1301cb45caf729ff93cab55e75858d81ae1ecf2a9ed9d47da603a1b9",
+      "status": "inside",
+      "rule": "bound_release_and_empty_gripper",
+      "post_release_metric_pose_measured": false,
+      "release_feedback_id": "feedback-1-373415.349313",
+      "placement_outcome": "execution_assumed"
+    }
+  },
+  "归档路径说明": "项目根目录为 /home/guangyu/projects/tianji-agent。原始快照、CAD、图像和判断请求的路径相对于本次实验目录。随包原件按相同路径放在 sources 目录下。事件时间以实验开始为零点。",
+  "原档 SHA-256": {
+    "arrays/d096755a59ec934a3f663f10d08eac2ba6242e9777077e7832723ce1ee5e430c.npz": "bf6a752f4ab8fb7cf128d267bc74c7459582ac0544ae7479dbe9eb2471774c98",
+    "arrays/e80809dea7040d7200b8396c3354a946f5bc18bc0a4949941eebd723b573edd8.npz": "6fd62d430f0c4c1529f16cf4fa3cb0d1cfd7663f04b4fb5217880dc0e151f331",
+    "collision/assets/v1-35f8ec94f1ae3e0806eb04f370f477e939ce41b2963d243d680fa82068547071.json": "c1d410442438e52a3e05afef07e84fdc18b4ca6c7689581ffcb7e7d9cd84fec1",
+    "collision/assets/v1-378ae7cdd8d9c3adf735d9d786a4014682bf5dcf6ec44ea52a6d629bf096a7e3.json": "9044bb0d9b57b12afd522d205a9b941e62dc1438c7cebbd281d1ace10f0c1b73",
+    "collision/stage-00065.json": "22bcc36435d8252e9b18fa85ed7f84b3b91c17f1811e59632852d59c7417a514",
+    "collision/stage-00222.json": "aa1d8af6fb52b3d7e4db15882a332998288b6c1e2b555fa64e5a8f108ed8e863",
+    "config.json": "894b8b7478eec499fe8568e779c14d5d3f513d69c19f2fd3a407312c2d6d8f24",
+    "decisions/call-83b5b47cd9974f6f9b877ff690941053.json": "dba5a2d45a13c5bd1a5c8334e16e844cecd9fd30513f7aeefd7e0e79a361b80e",
+    "decisions/images/61f4b3167ef5c2556a7c6315e4803cce6180eb9581e42b0ff255286b6cbc3afa.webp": "61f4b3167ef5c2556a7c6315e4803cce6180eb9581e42b0ff255286b6cbc3afa",
+    "decisions/images/984b8cdb217185f061d731f96f36b83b2044e82e0fe54133cfde15f4333a37ef.webp": "984b8cdb217185f061d731f96f36b83b2044e82e0fe54133cfde15f4333a37ef",
+    "decisions/images/c727d834b2a36430d14d346f38eab66face503e0506dfb082dcb97763acd1f70.webp": "c727d834b2a36430d14d346f38eab66face503e0506dfb082dcb97763acd1f70",
+    "events.jsonl": "b017896f69ae76924b9c65d2d9ad03441effc4931e8220b358e47733ef0040f2",
+    "manifest.json": "d2bbf50a4de97a6558491a1fd2cb72635cbd29d17687fa65ce0069d75a0f726c",
+    "observations/frame-0001.json": "700235bedd36562ce3cf4481081a2da9a330e274bd7286768e386bae1a40421e",
+    "observations/frame-0002.json": "cfa858f0187d2034fa2bdffa920b122fb31c51da856c39da0c8758a2e2764a5a",
+    "observations/labels-00025.json": "2d9ace4a170c734384c775b1e357f5189023de622a4b5809da3bb74dc2622ce1",
+    "observations/labels-00203.json": "14114cd9fa252bc53d655ec91690fb076d82fcff8c8ecb15a7379feaa6a8d880",
+    "result.json": "9fff92bf5f93b6f51db85b46bb7ce3aaae97ac8b6a0f3eb983b7aeb3cc253ee7"
+  },
+  "任务单": {
+    "同包数据": "sources/task-sheet.json",
+    "任务要求": "result.json 中的 task_spec",
+    "本轮执行记录": "events.jsonl 各次对象快照中的 task_progress",
+    "已领取名单": "selected_input_ids",
+    "已交付名单": "completed_input_ids",
+    "空": "该快照中的原始名单是空数组。",
+    "复核": [
+      {
+        "回放事件": 47,
+        "时间秒": 23.7257009500172,
+        "任务账本修订号": 3,
+        "检查点": "observe_scene",
+        "账本状态": "observed",
+        "已领取工件": [],
+        "已交付工件": []
+      },
+      {
+        "回放事件": 125,
+        "时间秒": 37.74965082400013,
+        "任务账本修订号": 7,
+        "检查点": "verify_grasp",
+        "账本状态": "selected",
+        "已领取工件": [
+          "1"
+        ],
+        "已交付工件": []
+      },
+      {
+        "回放事件": 178,
+        "时间秒": 55.974163134000264,
+        "任务账本修订号": 9,
+        "检查点": "verify_place",
+        "账本状态": "completed",
+        "已领取工件": [
+          "1"
+        ],
+        "已交付工件": [
+          "1"
+        ]
+      }
+    ],
+    "最终验收": {
+      "event_id": 243,
+      "elapsed_s": 71.84611857298296,
+      "event_line_sha256": "8f6ae28205d543ec3a124de5a0755758b884065207c1d1071c7d5f07466fefd9",
+      "success": true,
+      "source": "verified_task_ledger_and_joint_feedback",
+      "selected_input_ids": [
+        "1"
+      ],
+      "completed_input_ids": [
+        "1"
+      ],
+      "object_id": "1",
+      "destination_id": "4",
+      "receipt_id": "d2da660f1301cb45caf729ff93cab55e75858d81ae1ecf2a9ed9d47da603a1b9",
+      "expected_pose": "observation",
+      "pose_source": "actual_joint_feedback",
+      "pose_success": true
+    }
+  }
+}

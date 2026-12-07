@@ -1,6 +1,6 @@
 {
   "id": "execute_place",
-  "description": "Reuse the Base position-mode owner bound to this grasp, arm and target. Disable after release and retreat have completed. Keep the closed command through transport. At the release waypoint validate measured TCP, the opening sweep and the retreat connector before sending the open command. Wait for measured gripper completion. The optional post_gripper_hold_s defaults to zero. Validate carried motion, opening and detached retreat before execution. Record actual release TCP and action receipt, detach carrying geometry, and invalidate the affected spatial layer. Graph calls verify_release to judge the final destination from current RGBD.",
+  "description": "Reuse the Base position-mode owner bound to this grasp, arm and target. Disable after release and retreat have completed. Keep the closed command through transport. At the release waypoint validate the measured TCP and the retreat connector before opening. Wait for measured gripper completion. The optional post_gripper_hold_s defaults to zero. Validate carried motion, opening and detached retreat before execution. Record actual release TCP and action receipt, detach carrying geometry, and invalidate the affected spatial layer. Graph calls verify_release to judge the final destination from current RGBD. 开爪前核对实测 TCP 和目标释放位姿。按目的地的当前观测核对整爪张开行程与环境的净距。 已认证 CAD 工件在实测释放 TCP 下再次投影离线指尖包络，核对当前目标桌面或目标盒网格的净距。记录到位状态、对应的目的地实例和开爪行程检查结果。",
   "requires": {
     "needs_place": true,
     "grasp_held": true,
@@ -28,7 +28,10 @@
     "stale_generation_or_observation",
     "precondition_not_satisfied",
     "missing_measurement_or_evidence",
-    "service_or_execution_failure"
+    "service_or_execution_failure",
+    "gripper_sweep_table_collision",
+    "gripper_sweep_support_unobserved",
+    "gripper_sweep_unverified"
   ],
   "invalidates_observation": true,
   "planning_effects": {
@@ -39,7 +42,6 @@
     "scene_ready": false,
     "observation_map_ready": false,
     "observed": false,
-    "at_initial_pose": false,
     "observation_pose_ready": false
   },
   "failure_effects": {

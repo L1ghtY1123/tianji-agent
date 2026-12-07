@@ -102,8 +102,9 @@ class TaskSelector(StrictModel):
     segmentation_prompt: str = Field(min_length=1, max_length=256)
     segmentation_aliases: tuple[str, ...] = Field(default=(), max_length=2)
     proposal_refs: tuple[str, ...] = Field(default=(), description='Optional inventory hints, not proven identities.')
-    geometry_policy: Literal['auto', 'unknown_obb', 'unknown_tsdf'] = 'auto'
-    geometry_policy_instruction: str | None = None
+    # Archived graph fields. Current geometry is determined by exact CAD availability.
+    geometry_policy: Literal['auto', 'unknown_obb', 'unknown_tsdf'] = Field(default='auto', exclude=True)
+    geometry_policy_instruction: str | None = Field(default=None, exclude=True)
 
 
 class DestinationRegion(StrictModel):
@@ -181,11 +182,25 @@ class InitialPlan(StrictModel):
     task_selectors: list[TaskSelector] = Field(min_length=1, max_length=1024)
     destination_regions: list[DestinationRegion] = Field(default_factory=list)
     support_table_refs: list[str] = Field(description=(
-        'Refs of the visible TABLE entities needed for workspace collision geometry and requested '
-        'source/destination support measurements. Declare each as kind=table in task_selectors, including '
+        'Refs of TABLE entities explicitly mentioned by the operator, including the tabletop in a named '
+        'table placement area. Declare each as kind=table in task_selectors, including '
         'when destination_ref is a configured unmarked region on a table. Otherwise this list can be empty.'))
     task: TaskSpec
     graph: Graph
+
+    def grounding_selectors(self):
+        """Only the operator's action can name a physical instance for registration."""
+        from ..core.task_instruction import task_text
+        from ..named_positions import TABLE_NAME, TABLE_POSITION, destination_words
+
+        instruction = task_text(self.task.instruction)
+        named = {s.ref for s in self.task_selectors if s.instruction_quote.strip() and s.instruction_quote in instruction}
+        # Saved plans can quote 桌面位置A on the placement instead of repeating 桌面 on its support.
+        tasks = [self.task, *(scope.task for scope in self.graph.subgraphs if scope.task is not None)]
+        if any(task.destination_ref == TABLE_POSITION and task.placement_quote and task.placement_quote in instruction
+               and TABLE_NAME in destination_words(task.placement_quote) for task in tasks):
+            named.update(region.support_ref for region in self.destination_regions if region.ref == TABLE_POSITION)
+        return [s for s in self.task_selectors if s.ref in named]
 
     @field_validator('graph')
     @classmethod
@@ -279,10 +294,6 @@ class InitialPlan(StrictModel):
                 raise ValueError('selector_quote_not_in_user_instruction')
             if not selector.instruction_quote and selector.selection.role not in {'support', 'reference'}:
                 raise ValueError(f'requested_selector_requires_user_quote:{selector.ref}:{selector.selection.role}')
-            if selector.geometry_policy in {'unknown_obb', 'unknown_tsdf'} and (
-                    not selector.geometry_policy_instruction
-                    or selector.geometry_policy_instruction not in self.task.instruction):
-                raise ValueError('geometry_policy_quote_not_in_user_instruction')
         if not set(self.task.target_refs) <= refs:
             raise ValueError('unknown_task_target')
         for region in self.destination_regions:

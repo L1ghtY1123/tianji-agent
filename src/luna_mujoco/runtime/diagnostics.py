@@ -90,6 +90,12 @@ def _bounded(value, depth=0):
 def _component(code, details):
     if details.get('failure_source') == 'tianji_base':
         return details.get('component', 'tianji_base')
+    if code == 'CUROBOV2FAST_TRAJOPT_FAILED':
+        return 'motion_planning'
+    if code == 'CUROBOV2FAST_WORKSPACE_BLOCK_COORDINATES_INVALID':
+        return 'workspace_tsdf'
+    if code == 'CUROBOV2FAST_CUDA_CONTEXT_LOST':
+        return 'curobov2fast_gpu'
     if code == 'CUROBOV2FAST_CUDA_OUT_OF_MEMORY':
         return 'curobov2fast_resource'
     if code == 'unpacked_object_outside_execution_workspace':
@@ -225,6 +231,25 @@ def build_failure_report(code, details, state):
     elif details.get('failure_source') == 'tianji_base':
         summary = 'tianji_base 通信、设备反馈或命令执行失败。'
         next_step = '核对 Base 返回的原始错误和设备反馈。'
+    elif component == 'workspace_tsdf':
+        summary = '匿名 TSDF 地图块坐标越界，当前碰撞地图更新失败。'
+        for number, attempt in enumerate(details.get('attempts') or (), 1):
+            if not isinstance(attempt, dict):
+                continue
+            actual = {key: attempt[key] for key in (
+                'stage', 'axis', 'invalid_block_count', 'native_axis', 'native_range', 'message') if key in attempt}
+            if coordinates := attempt.get('block_coordinates'):
+                actual['first_invalid_block_xyz'] = coordinates[0]
+            limits = attempt.get('grid_range_xyz')
+            if isinstance(limits, (list, tuple)) and len(limits) == 2:
+                actual['grid_min_xyz'], actual['grid_max_xyz'] = limits
+            checks.append({'name': 'workspace_block_coordinates', 'status': 'failed',
+                           'attempt': number, 'parent_scene_token': details.get('parent_scene_token'),
+                           'actual': actual})
+        next_step = '按曝光和父地图标识重放建图，核对每次更新中异常块的坐标与合法范围。'
+    elif component == 'curobov2fast_gpu':
+        summary = 'cuRoboV2-Fast 的 CUDA 上下文失效，本次规划计算中断。'
+        next_step = '核对规划服务的首个 CUDA 错误和场景重建记录。'
     elif component == 'curobov2fast_resource':
         summary = 'cuRoboV2-Fast GPU 显存不足，本次计算未完成；不能据此判断任务不可达或碰撞无解。'
         if details.get('allocator_message'):
@@ -252,6 +277,9 @@ def build_failure_report(code, details, state):
     else:
         summary = '任务在当前步骤停止，具体原因见错误码和记录证据。'
         next_step = '核查失败步骤和归档证据；未记录的原因保持未知。'
+    if details.get('endpoint') and details.get('http_status'):
+        checks.append({'name': 'algorithm_response', 'status': 'failed',
+                       'actual': {'endpoint': details['endpoint'], 'http_status': details['http_status']}})
     if details.get('message'):
         checks.append({'name': 'reported_error', 'status': 'failed', 'actual': details['message']})
     if details.get('validation_errors'):

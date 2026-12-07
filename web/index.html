@@ -23,6 +23,7 @@
     <nav class="workbench-nav" aria-label="功能导航">
   <a href="#task" data-panel="task">任务</a><a href="#scene" data-panel="scene">仿真场景</a>
   <a href="#spheres" data-panel="spheres">碰撞球</a><a href="#workspaces" data-panel="workspaces">工作空间</a>
+  <a href="#grasp-poses" data-panel="grasp-poses">抓取姿态</a>
   <a href="#replay" data-panel="replay">实验回放</a><a href="#base" data-panel="base">Base 控制台</a>
 </nav>
 <main class="workspace" id="workspace">
@@ -76,7 +77,7 @@
             <label>保存方式<select id="experiment-save-mode"><option value="auto" selected>自动保存</option><option value="ask">完成后决定</option><option value="none">不保存</option></select></label>
             <label class="record-video"><input id="record-video" type="checkbox" checked /><span id="record-video-label">录制四视角视频</span></label>
           </div>
-          <div class="instruction-actions"><p id="start-hint">先准备设备与三相机，再开始任务。</p><div><button id="reset" class="button secondary" disabled title="结束任务。仿真模式恢复已应用的场景、双臂观测位与打开的夹爪">↺ 重置任务</button><button id="stop-task" class="button secondary" disabled>停止任务</button><button id="start" class="button primary start-button" disabled>开始任务</button></div></div>
+          <div class="instruction-actions"><p id="start-hint" aria-live="polite">先准备设备与三相机，再开始任务。</p><div><button id="reset" class="button secondary" disabled title="结束任务。仿真模式恢复已应用的场景、双臂观测位与打开的夹爪">↺ 重置任务</button><button id="stop-task" class="button secondary" disabled>停止任务</button><button id="start" class="button primary start-button" disabled>开始任务</button></div></div>
         </section>
       </section>
       <aside class="panel trace-panel" aria-label="运行记录">
@@ -142,6 +143,28 @@
     </main>
 
   </section>
+<section id="panel-grasp-poses" class="workbench-panel" aria-label="抓取姿态" hidden>
+  <header class="grasp-heading"><div><h2>抓取姿态限制</h2><p>指端 TCP · 以 Link_Base 为参照 · 使用已应用的抓取参数</p></div>
+    <div class="grasp-arms" role="group" aria-label="显示夹爪"><button type="button" data-arm="both" aria-pressed="true">双臂</button><button type="button" data-arm="A" aria-pressed="false">左臂 A</button><button type="button" data-arm="B" aria-pressed="false">右臂 B</button></div>
+  </header>
+  <div class="grasp-guides" role="group" aria-label="显示限制范围">
+    <label><input type="checkbox" data-guide="cone" checked><i class="x"></i> +X 朝内锥 <output data-limit="0"></output></label>
+    <label><input type="checkbox" data-guide="sector" checked><i class="z"></i> +Z 前下扇区容差 <output data-limit="1"></output></label>
+    <label><input type="checkbox" data-guide="outward" checked><i class="out"></i> +Z 外偏上限 <output data-limit="2"></output></label>
+  </div>
+  <div class="grasp-plot"><div class="grasp-panels"><span data-caption="A">左臂 A · 朝内 −Y₀</span><span data-caption="B">右臂 B · 朝内 +Y₀</span></div></div>
+  <div class="grasp-camera"><span>拖动旋转 · 滚轮缩放　｜　+X₀ 前 · +Y₀ 左 · +Z₀ 上</span>
+    <label>视角 <select data-camera><option value="oblique">后斜视</option><option value="rear">背视</option><option value="side">侧视</option><option value="top">俯视</option><option value="free" disabled>自由旋转</option></select></label></div>
+  <div class="grasp-controls"><label>示例姿态 <select data-preset><option value="diagonal">前下斜抓</option><option value="vertical">竖直下抓</option><option value="outside">向外侧倾斜</option><option value="roll">竖直下抓并滚转</option><option value="sector">向前上方接近</option><option value="behind">略向后下</option><option value="custom" disabled>自定义</option></select></label>
+    <div class="grasp-sliders">
+      <label>俯角（正前为 0°） <output data-value="pitch">60°</output><input type="range" min="-180" max="180" step="1" value="60" data-angle="pitch"></label>
+      <label>侧偏（正值向外） <output data-value="lateral">0°</output><input type="range" min="-90" max="90" step="1" value="0" data-angle="lateral"></label>
+      <label>绕指端 +Z 滚转 <output data-value="roll">0°</output><input type="range" min="-180" max="180" step="1" value="0" data-angle="roll"></label>
+    </div>
+  </div>
+  <div class="grasp-result" role="status" aria-live="polite"><strong data-result>正在读取限制…</strong><span data-rule="0"></span><span data-rule="1"></span><span data-rule="2"></span></div>
+  <p data-error role="alert" hidden></p>
+</section>
 <section id="panel-scene" class="workbench-panel scene-page" aria-label="仿真场景" hidden>
 
   <main><h2>仿真场景</h2><p id="scene-revision" data-id="revision">等待连接</p>
@@ -153,15 +176,15 @@
       <label>添加数量 <input id="scene-object-count" data-id="object-count" type="number" min="1" max="128" step="1" value="1"></label>
       <button id="scene-add-shape" data-id="add-shape">添加物体</button>
       <button id="scene-add-table" data-id="add-table">添加桌面</button>
-      <label>CAD 模型 <select id="scene-cad-asset" data-id="cad-asset"></select></label>
-      <button id="scene-add-cad" data-id="add-cad">添加 CAD</button>
+      <label>场景模型 <select id="scene-cad-asset" data-id="cad-asset"></select></label>
+      <button id="scene-add-cad" data-id="add-cad">添加模型</button>
       <button id="scene-apply-scene" data-id="apply-scene" class="primary">应用场景</button>
       <button data-id="reset-simulation" type="button" title="恢复已应用的物体布局、双臂观察姿态和打开的夹爪">复位仿真</button>
     </div>
     <div id="scene-scene-objects" data-id="scene-objects"></div>
     </fieldset>
     <p id="scene-scene-status" data-id="scene-status" role="status">正在读取…</p>
-    <p class="note">尺寸与位置：mm；旋转：XYZ 欧拉角（°）。圆柱与胶囊沿局部 Z 轴；胶囊高度包含两端半球。CAD 使用原尺寸。无重力物体仍可被推动；固定物体保持不动。修改后点击应用会重置场景中的物体位姿，任务需要重新采集三相机。真机模式不能使用此页。</p>
+    <p class="note">尺寸与位置：mm；旋转：XYZ 欧拉角（°）。圆柱与胶囊沿局部 Z 轴；胶囊高度包含两端半球。网格模型使用原尺寸。粉色包裹仅提供仿真外形，任务按无 CAD 物体抓取。无重力物体仍可被推动；固定物体保持不动。修改后点击应用会重置场景中的物体位姿，任务需要重新采集三相机。真机模式不能使用此页。</p>
   </main>
 
 </section>

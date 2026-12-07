@@ -7,6 +7,7 @@ import numpy as np
 
 from ..memory_contracts import ObjectRecord, ProductRegistration
 from ..motion_sequence import CONTROLLER_DT_S, controller_points
+from ..robot_errors import joint_feedback_matches
 from ..vla_configuration import vla_processing_effect, vla_unpack_configuration
 from .evidence import unpack_table_support, validate_table_release_reference
 
@@ -175,9 +176,8 @@ class ProcessingSkills:
         if feedback.get('generation') != self.state['generation']:
             raise ValueError('vla_preparation_feedback_stale')
         for arm, degrees in config['preparation_joints_deg'].items():
-            actual = np.asarray(feedback.get('arms', {}).get(arm, {}).get('joints_rad'), float)
-            if (actual.shape != (7,) or not np.isfinite(actual).all()
-                    or not np.allclose(actual, np.deg2rad(degrees), atol=np.deg2rad(1), rtol=0)):
+            actual = feedback.get('arms', {}).get(arm, {}).get('joints_rad')
+            if not joint_feedback_matches(actual, np.deg2rad(degrees)):
                 raise ValueError('vla_preparation_pose_changed:' + arm)
 
     def verify_unpacking(self, capture, **kwargs):
@@ -199,7 +199,7 @@ class ProcessingSkills:
         for arm in ('A', 'B'):
             path = np.asarray(plan['paths'][arm], float)
             current = feedback['arms'][arm]['joints_rad']
-            if np.max(np.abs(path[0] - current)) > np.deg2rad(1):
+            if not joint_feedback_matches(current, path[0]):
                 raise ValueError('vla_pose_trajectory_start_changed')
             paths[arm] = controller_points(np.vstack((current, path)), plan['dt']).tolist()
         await self.call_algorithm(self.algorithms.validate_dual_observation,
@@ -210,9 +210,8 @@ class ProcessingSkills:
         if feedback.get('generation') != self.state['generation']:
             raise ValueError('vla_preparation_feedback_stale')
         for arm, degrees in goals.items():
-            actual = np.asarray(feedback['arms'][arm]['joints_rad'], float)
-            if (actual.shape != (7,) or not np.isfinite(actual).all()
-                    or not np.allclose(actual, np.deg2rad(degrees), atol=np.deg2rad(1), rtol=0)):
+            actual = feedback['arms'][arm]['joints_rad']
+            if not joint_feedback_matches(actual, np.deg2rad(degrees)):
                 raise ValueError('vla_preparation_goal_unconfirmed:' + arm)
         context['vla_pose_execution'] = {'execution': result, 'target_id': self.state['target_id'],
             'release_feedback_id': release['release_feedback_id'], 'generation': self.state['generation'],

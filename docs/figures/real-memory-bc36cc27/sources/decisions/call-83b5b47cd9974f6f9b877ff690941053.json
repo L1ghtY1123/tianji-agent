@@ -1,0 +1,175 @@
+{
+  "endpoint": "/v1/decisions",
+  "request": {
+    "model": "gpt-6-luna",
+    "questions": [
+      {
+        "type": "choice",
+        "name": "temporal_2e137eaad0358bd9",
+        "instructions": "CURRENT 是black mechanical part，本帧头图中缺少定位。比较各选项中的历史位置和相机重合记录。结合当前和历史图像、实测三维范围及实际搬运回执。unchanged_mask_rgbd_views 表示同一相机位姿下轮廓、颜色和深度至少有80%逐像素重合。请选择同一历史 ID、有证据是另一件实物，或证据不足。",
+        "choices": [
+          {
+            "value": "1",
+            "description": "历史 ID 1，black mechanical part，历史头图中心 x=35%, y=53%（左半幅）；与 CURRENT 同位姿比对达到轮廓、颜色、深度重合的相机为无，有本次搬运回执"
+          },
+          {
+            "value": "physically_distinct",
+            "description": "有独立证据表明是两件实物"
+          },
+          {
+            "value": "unconfirmed",
+            "description": "无法确认相同或不同"
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "{\"current\": {\"description\": \"black mechanical part\", \"declared_color\": \"black\", \"visible_bounds_world_m\": [[0.3781789720058441, 0.6320504546165466, 0.5016597628593444], [0.43098066449165345, 0.6967174410820007, 0.5458643198013305]], \"xy_distance_to_carried_reference_at_open_m\": {\"1\": 0.08}}, \"dated_ids\": {\"1\": {\"description\": \"black mechanical part\", \"color\": \"black\", \"last_position_measurement\": {\"observation_id\": \"1a82d4969fe64e6bb1f983f3a99f1b2d\", \"capture_time_s\": 373362.310916, \"position_world_m\": [0.5157751528125121, 0.1836362242199864, 0.5869204721902502], \"visible_extent_world_m\": [0.05642866730690005, 0.05594537556171417, 0.060988252162933354], \"source\": \"registered_cad_pose\"}, \"initial_description\": \"black mechanical part\", \"initial_observation\": {\"reference_observation_id\": \"1a82d4969fe64e6bb1f983f3a99f1b2d\", \"capture_time_s\": 373362.310916, \"position_world_m\": [0.5118305891752243, 0.18191480964422224, 0.5854225671291351], \"visible_bounds_world_m\": [[0.48220428824424744, 0.14857670664787292, 0.5526406168937683], [0.5482035279273987, 0.21540407836437225, 0.6183655858039856]], \"head_bounds\": [[0.325, 0.48333333333333334, 0.6930000185966492], [0.384375, 0.575, 0.7599999904632568]]}, \"unchanged_mask_rgbd_views\": [], \"head_bbox\": [0.325, 0.48333333333333334, 0.384375, 0.575], \"same_head_viewpoint\": true, \"changes_at_previous_and_new_locations\": {}}}, \"recorded_transfers\": {\"1\": {\"entity_id\": \"1\", \"kind\": \"release_commanded\", \"arm\": \"A\", \"generation\": 1, \"feedback_time_s\": 373415.165597, \"description\": \"black mechanical part\", \"carried_geometry_at_open\": {\"source_observation_id\": \"1a82d4969fe64e6bb1f983f3a99f1b2d\", \"grasp_verification_observation_id\": \"gripper-1-A-373399623630-373399624791913\", \"object_reference_world_m\": [0.4660978326201439, 0.6138342413306236, 0.7278113546967506], \"source\": \"visually_verified_holding_and_actual_open_waypoint\", \"scope\": \"Rigid carrying prediction at the recorded opening command. Current RGBD supplies the subsequent landing and identity evidence.\"}, \"transfer\": {\"arm\": \"A\", \"destination_id\": \"4\", \"destination_ref\": \"4\", \"observation_id\": \"60077fc72b0c47a5bf72eed855bb8e05\", \"placement_outcome\": \"execution_assumed\", \"receipt_id\": \"d2da660f1301cb45caf729ff93cab55e75858d81ae1ecf2a9ed9d47da603a1b9\", \"release_feedback_id\": \"feedback-1-373415.349313\", \"release_motion_time_s\": 373415.165597, \"source\": \"bound_container_release\", \"transfer_index\": 0}}}}"
+          },
+          {
+            "type": "input_text",
+            "text": "{\"modality\": \"rgb\", \"excluded_pixels\": \"unobserved\", \"role\": \"dated_reference\", \"camera_id\": \"2\", \"camera_role\": \"left wrist, arm A\", \"observation_id\": \"1a82d4969fe64e6bb1f983f3a99f1b2d\", \"generation\": 1, \"time_s\": 373362.310916, \"subject\": \"ID1\", \"subject_boxes\": {\"ID1\": [0.11594202898550725, 0.08247422680412371, 1.0, 0.9175257731958762]}, \"subject_mask_labels\": [\"ID1\"], \"crop_pixels\": [571, 26, 640, 123], \"source_image_size_px\": [640, 480], \"source_subject_box\": [0.9046875, 0.07083333333333333, 1.0, 0.23958333333333334], \"box_coordinates\": \"normalized [left, top, right, bottom] in THIS cropped image\", \"input_scope\": \"full_stored_camera_frame\", \"annotation\": \"RGB subject detail. The label is in the adjacent metadata. An amber exterior contour marks this subject.\", \"image_size_px\": [171, 240], \"image_role\": \"reference_rgb\", \"frame_role\": \"DATED_REFERENCE\", \"evidence_input_version\": \"scene-association-v4-declared-scene\", \"image_id\": \"image_001\", \"image_index\": 1}"
+          },
+          {
+            "type": "input_image",
+            "image_url": {
+              "path": "decisions/images/984b8cdb217185f061d731f96f36b83b2044e82e0fe54133cfde15f4333a37ef.webp",
+              "sha256": "984b8cdb217185f061d731f96f36b83b2044e82e0fe54133cfde15f4333a37ef",
+              "media_type": "image/webp"
+            },
+            "detail": "high"
+          },
+          {
+            "type": "input_text",
+            "text": "{\"modality\": \"rgb\", \"role\": \"dated_reference\", \"camera_id\": \"3\", \"observation_id\": \"1a82d4969fe64e6bb1f983f3a99f1b2d\", \"generation\": 1, \"time_s\": 373362.310916, \"camera_role\": \"head\", \"input_scope\": \"full_stored_camera_frame\", \"excluded_pixels\": \"unobserved\", \"subject_boxes\": {\"ID1\": [0.325, 0.48333333333333334, 0.384375, 0.575]}, \"box_coordinates\": \"normalized [left, top, right, bottom], origin at image top-left, x right, y down\", \"image_direction\": \"Image left/right is local to this camera view. Robot left/right is named in camera_role.\", \"subject_mask_labels\": [\"ID1\"], \"image_size_px\": [640, 480], \"image_role\": \"reference_rgb\", \"frame_role\": \"DATED_REFERENCE\", \"evidence_input_version\": \"scene-association-v4-declared-scene\", \"image_id\": \"image_002\", \"image_index\": 2}"
+          },
+          {
+            "type": "input_image",
+            "image_url": {
+              "path": "decisions/images/c727d834b2a36430d14d346f38eab66face503e0506dfb082dcb97763acd1f70.webp",
+              "sha256": "c727d834b2a36430d14d346f38eab66face503e0506dfb082dcb97763acd1f70",
+              "media_type": "image/webp"
+            },
+            "detail": "high"
+          },
+          {
+            "type": "input_text",
+            "text": "{\"modality\": \"rgb\", \"excluded_pixels\": \"unobserved\", \"role\": \"current\", \"camera_id\": \"2\", \"camera_role\": \"left wrist, arm A\", \"observation_id\": \"60077fc72b0c47a5bf72eed855bb8e05\", \"generation\": 1, \"time_s\": 373415.434581, \"subject\": \"CURRENT\", \"subject_boxes\": {\"CURRENT\": [0.10666666666666667, 0.11764705882352941, 0.8933333333333333, 0.8823529411764706]}, \"subject_mask_labels\": [\"CURRENT\"], \"crop_pixels\": [240, 362, 315, 430], \"source_image_size_px\": [640, 480], \"source_subject_box\": [0.3875, 0.7708333333333334, 0.4796875, 0.8791666666666667], \"box_coordinates\": \"normalized [left, top, right, bottom] in THIS cropped image\", \"input_scope\": \"full_camera_frame\", \"annotation\": \"RGB subject detail. The label is in the adjacent metadata. An amber exterior contour marks this subject.\", \"image_size_px\": [225, 204], \"image_role\": \"current_rgb\", \"frame_role\": \"CURRENT\", \"evidence_input_version\": \"scene-association-v4-declared-scene\", \"image_id\": \"image_003\", \"image_index\": 3}"
+          },
+          {
+            "type": "input_image",
+            "image_url": {
+              "path": "decisions/images/61f4b3167ef5c2556a7c6315e4803cce6180eb9581e42b0ff255286b6cbc3afa.webp",
+              "sha256": "61f4b3167ef5c2556a7c6315e4803cce6180eb9581e42b0ff255286b6cbc3afa",
+              "media_type": "image/webp"
+            },
+            "detail": "high"
+          }
+        ]
+      }
+    ]
+  },
+  "response": {
+    "model": "gpt-6-luna",
+    "answers": [
+      {
+        "type": "choice",
+        "name": "temporal_2e137eaad0358bd9",
+        "choice": "1",
+        "probabilities": [
+          {
+            "value": "1",
+            "probability": 0.47
+          },
+          {
+            "value": "physically_distinct",
+            "probability": 0.17
+          },
+          {
+            "value": "unconfirmed",
+            "probability": 0.36
+          }
+        ],
+        "confidence": 0.2
+      }
+    ],
+    "usage": {
+      "input_tokens": 2456,
+      "input_tokens_details": {
+        "cached_tokens": 0,
+        "cache_write_tokens": 2170,
+        "cache_write_tokens_details": {
+          "ttl_30m_tokens": 2170,
+          "ttl_12h_tokens": 0
+        }
+      },
+      "output_tokens": 0,
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      },
+      "total_tokens": 2456
+    }
+  },
+  "evidence_input_version": "scene-association-v4-declared-scene",
+  "implementation_sha256": "ec05a04de333b3a34e1074637769579cef75a58668fedd1236a49684ad5f69f5",
+  "observation_id": "60077fc72b0c47a5bf72eed855bb8e05",
+  "request_hash": "11c34ff8d5d4f740b207a64feb9f94692a49f3f8de1cc052e0557d3443544224",
+  "purpose": "instance_temporal",
+  "elapsed_s": 1.467,
+  "http_status": 200,
+  "error": null,
+  "call_id": "83b5b47cd9974f6f9b877ff690941053",
+  "transport_attempt": 1,
+  "image_selection": {
+    "original_image_count": 3,
+    "image_count": 3,
+    "removed_image_count": 0
+  },
+  "text_char_count": 5664,
+  "http_started_monotonic_s": 373423.605216477,
+  "http_finished_monotonic_s": 373425.072306671,
+  "response_headers": {
+    "openai-processing-ms": "553",
+    "x-request-id": "req_66b54990493d4ab2b0bd9c93d964381c"
+  },
+  "diagnostic_checks": [
+    {
+      "name": "temporal_2e137eaad0358bd9",
+      "component": "decisions",
+      "question": "CURRENT 是black mechanical part，本帧头图中缺少定位。比较各选项中的历史位置和相机重合记录。结合当前和历史图像、实测三维范围及实际搬运回执。unchanged_mask_rgbd_views 表示同一相机位姿下轮廓、颜色和深度至少有80%逐像素重合。请选择同一历史 ID、有证据是另一件实物，或证据不足。",
+      "answer": {
+        "type": "choice",
+        "name": "temporal_2e137eaad0358bd9",
+        "choice": "1",
+        "probabilities": [
+          {
+            "value": "1",
+            "probability": 0.47
+          },
+          {
+            "value": "physically_distinct",
+            "probability": 0.17
+          },
+          {
+            "value": "unconfirmed",
+            "probability": 0.36
+          }
+        ],
+        "confidence": 0.2
+      },
+      "metric": "choice_probability_argmax",
+      "actual": 0.47,
+      "threshold": null,
+      "comparison": "argmax",
+      "selected_value": "1",
+      "reported_confidence": 0.2,
+      "status": "known",
+      "reason": "choice_probability_argmax"
+    }
+  ]
+}

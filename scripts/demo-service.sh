@@ -97,7 +97,8 @@ print(any(unfinished(path) for path in Path("data/experiments").glob("*/manifest
     "${compose[@]}" up -d --no-build --wait --wait-timeout 300 web
     echo 'Tianji Agent（Windows 经 SSH 转发）  http://127.0.0.1:8350/'
     ;;
-  stop) "${compose[@]}" stop web ;;
+  # Existing containers keep their creation-time timeout until the next compose up.
+  stop) "${compose[@]}" stop --timeout 900 web ;;
   status) "${compose[@]}" ps web ;;
   logs) "${compose[@]}" logs --tail 80 --follow web ;;
 esac

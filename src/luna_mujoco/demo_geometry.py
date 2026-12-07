@@ -63,7 +63,7 @@ def _locally_supported_plane(points, *, normal, offset):
     return centres[dense][supported]
 
 
-def fit_objects_table(view, bbox, excluded):
+def fit_objects_table(view, bbox, excluded, *, minimum_normal_z=1.e-6):
     """Bounded RANSAC on measured depth inside an initial RGB table rectangle."""
     rows, columns = np.indices(view['depth_m'].shape)
     height, width = rows.shape
@@ -84,7 +84,7 @@ def fit_objects_table(view, bbox, excluded):
         if magnitude < 1e-8:
             continue
         normal = normal / magnitude * (1 if normal[2] >= 0 else -1)
-        if normal[2] <= 1.e-6:
+        if normal[2] <= minimum_normal_z:
             continue
         offset = -float(normal @ triplet[0])
         count = int(np.count_nonzero(np.abs(sample @ normal + offset) <= .006))

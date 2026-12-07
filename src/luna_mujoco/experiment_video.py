@@ -109,7 +109,11 @@ class VideoRecorder:
     def _observe_time(self, kind, timestamp):
         stats = self._stats[kind]
         if stats["last_t_s"] is not None:
-            stats["max_gap_s"] = max(stats["max_gap_s"], timestamp - stats["last_t_s"])
+            gap = timestamp - stats["last_t_s"]
+            if gap > stats["max_gap_s"]:
+                stats.update(max_gap_s=gap, max_gap_start_s=stats["last_t_s"], max_gap_end_s=timestamp)
+            if gap > 1.:
+                stats["gaps_over_one_second"] = stats.get("gaps_over_one_second", 0) + 1
         else:
             stats["first_t_s"] = timestamp
         stats["last_t_s"] = timestamp
@@ -133,29 +137,34 @@ class VideoRecorder:
         identity = None
         first_capture = last_capture = last_sequence = None
         first_time = 0.
+        recording_id = self.directory.name
         try:
             with (self.directory / "videos" / "recording_frames.jsonl").open("x", encoding="utf-8") as output:
-                while not self._stop.is_set():
+                while not self._stop.is_set() or last_sequence is not None:
                     deadline = time.monotonic() + 1 / SCENE_FPS
                     try:
-                        group = self.simulation.recording_views()
+                        group = self.simulation.recording_views(after_sequence=last_sequence, recording_id=recording_id)
                     except httpx.HTTPStatusError as error:
-                        if error.response.status_code not in (502, 503, 504):
+                        # A previous experiment may be draining its last buffered frames.
+                        waiting_for_owner = (error.response.status_code == 409 and identity is None
+                                             and time.monotonic() - self.started_at < 8.)
+                        if not waiting_for_owner and error.response.status_code not in (502, 503, 504):
                             raise
-                        self._stop.wait(.1)
+                        if self._stop.wait(.1):
+                            break
                         continue
                     except httpx.TransportError:
-                        self._stop.wait(.1)
+                        if self._stop.wait(.1):
+                            break
                         continue
-                    if self._stop.is_set():
-                        break
                     received = time.monotonic()
                     source = (group["bridge_instance_id"], group["simulation_instance_id"])
                     stamp, sequence = group["capture_us"], group["sequence"]
                     if identity is None:
                         first_time = received - self.started_at - group["age_ms"] / 1000.
                         if first_time < 0:
-                            self._stop.wait(.05)
+                            if self._stop.wait(.05):
+                                break
                             continue
                         first_capture, identity = stamp, source
                         self._recording.update(bridge_instance_id=source[0], simulation_instance_id=source[1])
@@ -165,15 +174,28 @@ class VideoRecorder:
                         if last_capture is not None and (stamp <= last_capture or sequence < last_sequence):
                             raise ValueError("Recording frame order regressed")
                         timestamp = first_time + (stamp - first_capture) / 1e6
+                        if self._ended_at is not None and timestamp > self._ended_at - self.started_at:
+                            break
                         self._save_views(group, sequence)
                         output.write(json.dumps({"t_s": timestamp, "sequence": sequence, "capture_us": stamp}) + "\n")
                         output.flush()
                         for view in RECORDING_VIEWS:
                             self._observe_time(view, timestamp)
                         last_sequence, last_capture = sequence, stamp
-                    self._stop.wait(max(0., deadline - time.monotonic()))
+                    # Drain exposures already captured at stop, even if delivery lagged the task clock.
+                    if not group.get("buffered") and self._stop.wait(max(0., deadline - time.monotonic())):
+                        break
         except Exception as error:
             self._error("recording views", error)
+        finally:
+            try:
+                self.simulation.end_recording(recording_id)
+            except Exception as error:
+                self._error("end recording session", error)
+
+    def wait_for_capture_end(self):
+        if self._thread is not None and self._thread.ident is not None:
+            self._thread.join()
 
     def stop(self):
         """Freeze the run end time and signal sampling without waiting for GL or disk."""
@@ -188,8 +210,7 @@ class VideoRecorder:
             if self._result is not None:
                 return self._result
             self.stop()
-            if self._thread is not None and self._thread.ident is not None:
-                self._thread.join()
+            self.wait_for_capture_end()
             duration = max(0., self._ended_at - self.started_at)
             stats = self._stats["overview"]
             if stats["sample_count"]:
@@ -213,6 +234,8 @@ class VideoRecorder:
                 status = "partial"
             self._result = {**encoded, "video_status": status, "errors": errors,
                             "duration_s": duration, "streams": self._stats}
+            if (self.directory / "videos" / "recording_frames.jsonl").is_file():
+                self._result["capture_timeline"] = "videos/recording_frames.jsonl"
             if set(encoded.get('videos', {})) == set(RECORDING_VIEWS):
                 try:
                     self._discard_encoding_inputs()
@@ -229,7 +252,7 @@ class VideoRecorder:
                 path.unlink()
             if not any(frames.iterdir()):
                 frames.rmdir()
-        names = ["videos/recording_frames.jsonl", "videos/recording.json", "videos/result.json", "videos/encoding.log"]
+        names = ["videos/recording.json", "videos/result.json", "videos/encoding.log"]
         names.extend(f"videos/{view}.ffmpeg.log" for view in RECORDING_VIEWS)
         for name in names:
             path = root / name

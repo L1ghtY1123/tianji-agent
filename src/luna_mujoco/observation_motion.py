@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from .geometry import rigid_matrix
+from .robot_errors import JOINT_FEEDBACK_TOLERANCE_DEG, joint_feedback_matches
 
 
 # Maximum supported arrival tolerance in the Base joint trajectory command.
@@ -16,7 +17,6 @@ OBSERVATION_RETURN_TOLERANCE_DEG = 3.
 
 def collision_mapping_scope(observation, feedback, *, initialized=False):
     from .collision_objects import capture_joint_errors_deg, measured_arm_joints
-    from .robot_errors import JOINT_FEEDBACK_TOLERANCE_DEG
 
     if not observation.get('observation_id') or observation.get('generation') != feedback.get('generation'):
         raise ValueError('collision_mapping_capture_generation_changed')
@@ -39,7 +39,7 @@ def collision_mapping_scope(observation, feedback, *, initialized=False):
              'capture_drift_limit_deg': JOINT_FEEDBACK_TOLERANCE_DEG, 'live_error_deg': errors, 'camera_error_deg': exposures})
 
 
-def observation_view(feedback, epoch, *, capture_id=None, movement=None):
+def observation_view(feedback, epoch, *, capture_id=None, movement=None, goals=None):
     """Record the actual starting capture or completion of the graph's return action."""
     from .robot_errors import BaseFeedbackError
 
@@ -50,14 +50,26 @@ def observation_view(feedback, epoch, *, capture_id=None, movement=None):
             'feedback_time': feedback['time'], 'epoch': epoch}
     if capture_id and movement is None:
         return {**view, 'source': 'task_start_capture', 'capture_id': capture_id}
-    if movement and movement.get('already_at_observation_pose') is True:
+    if not goals or set(goals) != {'A', 'B'} or not near_observation_goal(feedback, goals):
+        raise BaseFeedbackError('observation_return_pose_unconfirmed')
+    moving = (movement or {}).get('moving_arms')
+    outcome = (movement or {}).get('movements')
+    if movement and movement.get('already_at_observation_pose') is True and moving == [] and not outcome:
         return {**view, 'source': 'already_near_observation'}
-    receipt = (movement or {}).get('movements') or {}
-    if (receipt.get('physical_completion_confirmed') is not True or receipt.get('state') != 'arrived'
-            or set(receipt.get('arms', ())) != {'A', 'B'} or not receipt.get('execution_id')
-            or receipt.get('expected_session_id') != view['session_id'] or receipt.get('generation') != view['generation']):
+    if moving not in (['A'], ['B'], ['A', 'B']) or not isinstance(outcome, dict):
         raise BaseFeedbackError('observation_return_execution_unconfirmed')
-    return {**view, 'source': 'completed_return_motion', 'execution_id': receipt['execution_id']}
+    # RobotRuntime records a single-arm program inside its sequence result.
+    # A coordinated program already returns the Base receipt directly.
+    receipt = outcome.get('execution') if len(moving) == 1 else outcome
+    if (not isinstance(receipt, dict) or outcome.get('generation') != view['generation']
+            or receipt.get('ok') is not True or receipt.get('physical_completion_confirmed') is not True
+            or receipt.get('target_reached') is not True or receipt.get('dispatch_uncertain') is not False
+            or receipt.get('state') != 'arrived' or sorted(receipt.get('arms') or []) != moving
+            or not receipt.get('execution_id') or receipt.get('expected_session_id') != view['session_id']
+            or receipt.get('generation') != view['generation']):
+        raise BaseFeedbackError('observation_return_execution_unconfirmed')
+    return {**view, 'source': 'completed_return_motion', 'execution_id': receipt['execution_id'],
+            'moving_arms': moving}
 
 
 def current_observation_view(view, feedback, epoch):
@@ -169,13 +181,9 @@ def observation_joint_limits():
 def near_observation_goal(feedback, goals):
     """An optional shortcut before sending a return motion."""
 
-    # Include the boundary after converting configured angles to radians.
-    tolerance = np.deg2rad(OBSERVATION_RETURN_TOLERANCE_DEG + 1e-9)
-    for arm, goal in goals.items():
-        joints = np.asarray(feedback.get('arms', {}).get(arm, {}).get('joints_rad'), dtype=float)
-        if joints.shape != (7,) or not np.allclose(joints, goal, atol=tolerance, rtol=0):
-            return False
-    return True
+    return all(joint_feedback_matches(feedback.get('arms', {}).get(arm, {}).get('joints_rad'), goal,
+                                      tolerance_deg=OBSERVATION_RETURN_TOLERANCE_DEG)
+               for arm, goal in goals.items())
 
 
 def observation_poses(settings=None):

@@ -666,6 +666,14 @@ class ExperimentStore:
             path.unlink(missing_ok=True)
             raise
 
+    def stop_recording_devices(self):
+        for session in list(self.sessions.values()):
+            if session.video is not None and session.busy:
+                session.video.stop()
+                wait = getattr(session.video, 'wait_for_capture_end', None)
+                if wait is not None:
+                    wait()
+
     def close(self):
         for session in list(self.sessions.values()):
             if session._finish_thread is not None:

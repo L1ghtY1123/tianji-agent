@@ -12,7 +12,7 @@ Responses 按当前三图、任务角色、历史参考和动作回执分组、�
 
 普通新任务用一次 Responses 输出 graph、初始三图框、同物分组和角色顺序。有活动历史 ID 时独立比对编号图和历史参考，初始按数量原地结束时独立核验计数。后续有新定位需求的帧在一次请求中输出框和归属。对给定的首帧候选框逐一分组、拒绝或暂缓。后续新帧直接按物理实例返回每路可见框。每组至多包含每路相机的一个框，再匹配一个活动 ID、声明新物体或暂不绑定。一个历史 ID 在一帧内只能使用一次。放后观测可以参考已执行的开爪记录，实际落点由当帧证据确认。必要证据不足时，graph 结束并保留诊断。
 
-逐关节实测漂移在 0.5° 以内（含边界）时，轨迹派发和静止观测复用视作同一关节位姿。真机和仿真均以本次同步采集的双臂实测关节为全局建图参考。各相机曝光和发布时逐关节与采集的偏差最多 0.5°（含边界）。初始化建全局图。逐个清台在每次交付回位后采集新三图。同一次 Responses 返回各实例的三路框、相关历史 ID、来源覆盖和余件顺序。来源完整可见且没有余件时结束循环。最后一件回位后结束。局部更新关联同一实验的上一版地图。局部图补入当前可见的障碍和空间体素。跨控制代次，只有核对本次实验的停止回执、物理世界和父图身份后，才可复用历史几何。新代次的运动仍需重新发布地图和规划。未见且无移动记录的物体沿用原碰撞层。操作或观测已使位置失效的物体保留旧障碍并等待重测。首次建图必须发布全局底图。超差或缺少关节反馈时报告采样环节、机械臂和关节。
+普通轨迹到位容差为逐关节 1°。逐关节实测漂移在 1° 以内（含边界）时，轨迹派发和静止观测复用视作同一关节位姿。真机和仿真均以本次同步采集的双臂实测关节为全局建图参考。各相机曝光和发布时逐关节与采集的偏差最多 1°（含边界）。初始化建全局图。逐个清台在每次交付回位后采集新三图。同一次 Responses 返回各实例的三路框、相关历史 ID、来源覆盖和余件顺序。来源完整可见且没有余件时结束循环。最后一件回位后结束。局部更新关联同一实验的上一版地图。局部图补入当前可见的障碍和空间体素。跨控制代次，只有核对本次实验的停止回执、物理世界和父图身份后，才可复用历史几何。新代次的运动仍需重新发布地图和规划。未见且无移动记录的物体沿用原碰撞层。操作或观测已使位置失效的物体保留旧障碍并等待重测。首次建图必须发布全局底图。超差或缺少关节反馈时报告采样环节、机械臂和关节。
 
 开爪与闭爪均读取同一 Base 动作的实测反馈。闭爪后抬升、开爪后撤退分别从当时的实测关节准备命令，碰撞检查覆盖实际派发的路径。任务图内的加工技能须被当前作用域的 TaskSpec.processing 声明。
 
@@ -45,7 +45,7 @@ Responses 按当前三图、任务角色、历史参考和动作回执分组、�
 
 - 每次实验使用独立的 SQLite 实例库，第一个实例 ID 为 1。历史实验按运行 UUID 独立归档。时间记忆数据库保存实例集合、永久 ID、历史观测、操作记录和加工谱系，通过 `ObjectRecord/ObjectObservation/ObjectOperation` 更新。空间记忆就是碰撞场景，保存实际几何及其来源、版本、启用和有效性状态，通过 `CollisionUpdate/CollisionSnapshot` 管理。原始观测、`GeometryMeasurement/GeometryObservation` 测量缓存及配置区域归执行层。`PolicyTaskProgress` 只持有本次任务责任和回执。Graph 接收 `GraphSkillResult`，Decisions 接收单题 `DecisionQuery`。回放使用“时间记忆数据库”和“空间记忆”，时间记忆显示独立提交快照。禁止将任务状态写回实例数据库。
 
-- 入口为初始 Responses（gpt-6.2-sol，low），输入自然语言、三相机初始 RGB、配置区域、CAD 目录、技能契约及 prompt，输出三路框、同物组、任务角色与顺序、目的地区域及策略图。操作员只输入任务，初始物体类别来自任务和当前三图。来源、目的地和顺序保留在任务指令中。模型可声明单件或批次搬运根模板，或写出完整自定义图；程序统一展开为 `version=2` 图后校验。边采用 `sources/outcomes/target/max_traversals` 路由组声明，程序按源与结果的笛卡尔积展开并生成唯一边 ID。模型通过 on_failure/on_unknown 显式声明作用域公共失败去向，单独路由覆盖相应默认，router/end 继续显式声明。模型决定任务组合、自定义路由和次数；可显式引用 resources/policy/subgraphs.json 的固定模板并绑定输入，程序展开模板及依赖，再对全部节点和边执行相同完整校验。模板不得隐藏物理动作或替代最终任务验收。开局只调用一次 Responses。完整输出与校验错误归档。校验通过后执行，失败立即结束编译。Responses 按当前三图、任务角色、历史参考和动作回执分组、绑定 ID 和排序。新实例确认后由独立登记器分配永久 ID。
+- 入口为初始 Responses（gpt-6.2-sol，low），输入自然语言、三相机初始 RGB、配置区域、CAD 目录、技能契约及 prompt，输出三路框、同物组、任务角色与顺序、目的地区域及策略图。操作员只输入任务。初始物体类别取自任务原文，三图用于定位和消歧。对任务原文提及并有实测依据的每个物理实例分配永久 ID，包括待逐件处理的实例和仅用作参照的物体。被提及的桌面以 RANSAC 拟合成 cuboid，其余具名物体有匹配的精确 CAD 就用配准网格，无 CAD 用实测 OBB。未提及的物体（包括未提及的桌面）的头部可见深度只进入匿名 TSDF/ESDF。来源、目的地和顺序保留在任务指令中。模型可声明单件或批次搬运根模板，或写出完整自定义图；程序统一展开为 `version=2` 图后校验。边采用 `sources/outcomes/target/max_traversals` 路由组声明，程序按源与结果的笛卡尔积展开并生成唯一边 ID。模型通过 on_failure/on_unknown 显式声明作用域公共失败去向，单独路由覆盖相应默认，router/end 继续显式声明。模型决定任务组合、自定义路由和次数；可显式引用 resources/policy/subgraphs.json 的固定模板并绑定输入，程序展开模板及依赖，再对全部节点和边执行相同完整校验。模板不得隐藏物理动作或替代最终任务验收。开局只调用一次 Responses。完整输出与校验错误归档。校验通过后执行，失败立即结束编译。Responses 按当前三图、任务角色、历史参考和动作回执分组、绑定 ID 和排序。新实例确认后由独立登记器分配永久 ID。
 - 编排失败记忆由独立 CompilationMemory 保存到 data/runs/compilation-memory.sqlite3，按请求哈希去重并按当前可执行契约指纹提供历史约束与反例。新任务和任务重置保留记录。真实终止技能失败独立存入同库 execution_failures，按运行去重、按可执行契约筛选，提供有日期的失败证据。Responses 修订保留此前各轮错误，数据流与失败终止规则的错误同轮报告。实例记忆继续独立保存物理身份和操作历史。
 - 实例集合属于可更新、可查询的时间记忆数据库。graph/subgraph 负责逐物体流程，允许共享子图使用 $selected 循环处理当前目标。独立 subgraph.task 为可选表达，执行账本在选中输入时登记处理责任。graph node ID 表示控制节点，不能当作物体 ID；CAD asset ID 表示可被多个物体实例共享的模型。
 - Responses 编排任务主线。visual router 以当前图像判断已有条件。技能失败或结果未确认时，执行器记录证据并终止。
@@ -77,8 +77,8 @@ execute_grasp 和 execute_place 均下发三段时间序列。放置在 place �
 - FoundationPose 输入当前 SAM3 掩码、RGBD、CAD 和对应标定；头部有效深度达门槛时使用头部，否则取有效深度支持最多的合格腕部，输出转换到世界坐标。采用来源和坐标绑定一致的配准位姿。敞口 CAD 盒用当帧已关联的各视角深度分别提取盒底和盒沿，按目录中的内高求共同朝向和底面高度。可见轮廓用于校正平面内位置与航向，校正需通过各参与视角的深度复核。无法测定位姿时报告该盒 ID。新观测更新位姿，不能把历史位姿当新测量。
 - 物体记录永久 ID 绑定 CAD/OBB。每次发布全工作空间碰撞场景。后续更新绑定前一场景版本，保留未见障碍和未获新测量的历史背景体素，按新测量更新物体层。动作影响几何后由 graph 显式观测、更新并验证运动覆盖。
 TCP 统一使用 gripper_front_A/B，实际机器人定义为安装端局部 +Z 185 mm。GraspGen 服务在边界将 Robotiq 模型的 base_frame 沿 +Z 195 mm 转为模型 TCP，应用与可视化消费末端位姿。训练模型的夹爪尺寸差异需保留在来源记录中。
-- 三段抓取使用锁定官方 plan_grasp 的接触链接参数，按执行臂排除两侧 Link3 夹指和 Link4 连杆。SDK 在 goalset/grasp/lift 求解时临时排除，approach 时恢复；适配器负责异常后的恢复。执行前逐段核对环境、另一臂、非接触部件与目标接触条件。MotionPlanBinding 绑定目标、目的地、臂、采集、场景和参数，变化后重新规划。
-- 抓取第二段及闭合的接触许可限定为当前目标与执行臂两侧 Link3 夹指和 Link4 连杆的配对，球索引从当前机器人配置读取。这些链接与其他环境物体、另一臂、其余部件与目标及自碰撞继续使用原数值检查。未知物体端点按完整实测点云检查张开接触垫网格凸包间隙，计入配置的测量不确定性和碰撞余量。
+- 三段抓取采用张开的夹爪。具名抓取目标保留在碰撞图，抓放阶段采用双方夹爪的 Link3/Link4 接触策略。执行前逐段核对环境、另一臂、非接触部件与目标接触条件。MotionPlanBinding 绑定目标、目的地、臂、采集、场景和参数，变化后重新规划。
+- 抓取目标的 CAD、OBB 或体素层从选中到抓取期间保持启用。左右夹爪各自两指的 Link3、Link4 共八条活动连杆使用接触豁免。掌部、Link2 和其他连杆继续检查目标，环境与双臂避碰另行核验。这些链接与其他环境物体、另一臂、其余部件与目标及自碰撞继续使用原数值检查。未知物体端点按完整实测点云检查张开接触垫网格凸包间隙，计入配置的测量不确定性和碰撞余量。
 - 工作空间使用已有离线包络；位置可达不代表姿态 IK 或路径无碰撞。两臂都能覆盖源点和释放点时，选两点中点所在侧的臂（基座 +Y 为 A，−Y 为 B，中线上选 A）。同一搬运期间锁定执行臂。通用任务不按颜色固定左右臂。
 桌面位置 A 使用基座固定 XY，入盒释放使用已配准盒子的内底面中心，实测支撑几何用于点位准入与碰撞检查，桌面释放时保持闭爪实测朝向。容器释放时夹爪 TCP 的 +Z 从基座 +X 朝 −Z 下倾，控制台可设 0° 到 90°，默认 45°。入盒时左臂 A 的 TCP +X 沿基座 −Y，右臂 B 的 TCP +X 沿基座 +Y。任务启动时冻结设置。夹爪指端 TCP 的释放 Z 等于实测桌面 Z 或盒口最高点 Z，加上抓取前测得的目标物体竖直高度，再加控制台冗余（默认 20 mm）。选臂与放置规划使用同一释放点。规划与执行按实际抓姿检查夹爪、持物和环境碰撞，目标或轨迹碰撞则停止。开爪时核对实测指端 TCP 与绑定的目标 XYZ，三维位置容差为 5 mm。
 - vla_unpack 的配置 XY、固定姿态和双臂起始状态是该 skill 前提，不是通用编排模板；prepare_unpack 显式执行并核验。仿真加工效果及产物随机位置只用于效果内部，视觉确认产物后再进入地图。
@@ -104,7 +104,7 @@ TCP 统一使用 gripper_front_A/B，实际机器人定义为安装端局部 +Z 
 
 GraspGen uses 100 candidates per round with one graph-controlled additional round. plan_grasp submits the configured grasp_goalset_size ranked candidates per request and retains all numerical validation. Confirmed surface release invalidates voxel geometry pending explicit RGBD remapping.
 
-Attachment follows completed Lift, confirmed holding and the target ID bound to this grasp. Planning and executing the entire grasp sequence use the detached robot and the official grasp-planning open-gripper model, with a separate closure check. Both Link3 fingers and both Link4 links of the executing gripper may contact the selected target during grasp, closure and Lift. The palm and the other arm retain their target checks. Other robot/environment and self-collision checks remain active. Successful verification prepares carrying geometry for later transport and placement. The earlier pre-Lift virtual carrying and opening-range path sweep implementation has been removed.
+Attachment follows completed Lift, confirmed holding and the target ID bound to this grasp. Pregrasp, approach and lift use the detached robot with the executing gripper fixed open. Base closes the gripper at the grasp waypoint and returns measured feedback. Keep the selected object enabled in the published collision scene. Both grippers use the Link3/Link4 finger exemption. All remaining links check the target. The independent environment and inter-arm checks use the measured world. Successful verification prepares carrying geometry for transport and placement using the actual gripper joint feedback at attachment time.
 
 Responses 每个任务只编排一次，解析或图校验失败立即结束编译。固定模板由程序展开，逐物体子图的 completion_pose 在输出 schema 中限定为空，最终回位由根任务声明。执行采用三倍时间伸长和五次 Hermite 插值，轨迹仅通过 Base 下发。真机和仿真共用双臂位置点列的 `position_dispatch=sequential`，由 Base 按先 A 后 B 调用各臂 SDK。控制器更新、仿真物理积分和实测跟踪检查由 Base/Simulation 承担。
 

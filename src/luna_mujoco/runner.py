@@ -27,7 +27,7 @@ from .perception import PerceptionError
 from .placement import carrying_binding, grasp_support_reference, held_height_observation, observed_object
 from .planning_settings import PlanningSettings
 from .planning_timing import collect_timings, timed_stage
-from .robot_errors import JOINT_FEEDBACK_TOLERANCE_DEG, joint_feedback_matches
+from .robot_errors import BaseStateError, JOINT_FEEDBACK_TOLERANCE_DEG, joint_feedback_matches
 from .skills import Registry
 from .video_scheduling import foreground_task
 from .workspace import WorkspaceAtlas
@@ -386,7 +386,7 @@ class Runner:
                     'pending_transfer', 'pending_landings', 'landing_observations', 'landing_failure',
                     'visual_inputs_consumed', 'scene_inputs_consumed',
                     'requires_observation_pose',
-                    'initial_joint_reference', 'objects_updates', '_observation_analysis', 'initial_plan',
+                    'objects_updates', '_observation_analysis', 'initial_plan',
                     'grounded_refs', 'grounded_observation', '_grounding_attempt', '_responses_assignment',
                     'responses_source', 'responses_target_order', 'source_presence_evidence') if key in context}
         grounded = self.state['facts'].get('task_grounded', False)
@@ -860,13 +860,10 @@ class Runner:
                                'mapping_lifecycle': self.spatial_memory.lifecycle()}
         previous_frame_ids = {key for key in self.spatial_memory.scene.get('object_layers', {}).get('entities', {})
                               if key.startswith('frame-obstacle:')} if replacing_scene else set()
-        current_frame_ids = {obj['id'] for obj in observation.get('frame_obstacles', [])}
-        if strategy['requested_scope'] == 'local':
-            mapping_observation['retained_frame_obstacle_ids'] = sorted(previous_frame_ids)
-        else:
+        if previous_frame_ids:
+            # When replacing an older map, retire its temporary OBBs so current head depth owns them.
             lifecycle = mapping_observation['mapping_lifecycle']
-            lifecycle['retired_entity_ids'] = sorted(set(lifecycle.get('retired_entity_ids', ()))
-                                                     | (previous_frame_ids - current_frame_ids))
+            lifecycle['retired_entity_ids'] = sorted(set(lifecycle.get('retired_entity_ids', ())) | previous_frame_ids)
         if observation.get('mapping_world'):
             mapping_observation['mapping_lifecycle']['mapping_world'] = observation['mapping_world']
         if replacing_scene and self.spatial_memory.scene['generation'] != observation['generation']:
@@ -935,7 +932,8 @@ class Runner:
                 'retired_entity_ids': copy.deepcopy(lifecycle.get('retired_entity_ids', [])),
                 'lost_entity_ids': copy.deepcopy(lifecycle.get('lost_entity_ids', [])),
                 'exclusion_state': exclusion_state,
-                'excluded_instance_id': self.state.get('target_id') if exclusion_state == 'selected' else None,
+                'selected_instance_id': published_scene.get('target_id') if exclusion_state in ('selected', 'held') else None,
+                'excluded_instance_id': next(iter(published_scene.get('excluded_object_ids', ())), None),
                 'world_semantics': 'measured_updates_with_spatial_memory' if replacing_scene else 'initial_workspace_measurement',
                 'object_labels': {key: value.get('description') or value.get('kind') or key
                                   for key, value in self.object_memory.entities().items()}
@@ -951,7 +949,8 @@ class Runner:
         table_cache = self.spatial_memory.scene.get('mapping_diagnostics', {}).get('table_cache', {})
         self.state['scene_evidence'] = {
             'scene_token': self.spatial_memory.motion_binding.get('scene_token'), 'exclusion_state': exclusion_state,
-            'excluded_instance_id': self.state['target_id'] if exclusion_state == 'selected' else None,
+            'selected_instance_id': published_scene.get('target_id') if exclusion_state in ('selected', 'held') else None,
+            'excluded_instance_id': next(iter(published_scene.get('excluded_object_ids', ())), None),
             'camera_ids': sorted(observation['views']),
             'observed_instance_ids': [item['id'] for item in observation['objects']],
             'table_cache': copy.deepcopy(table_cache),
@@ -1093,6 +1092,28 @@ class Runner:
     async def open_gripper(self, context, **kwargs):
         return await self.motor(self.simulation.set_gripper, self.state['arm'], False, **kwargs)
 
+    async def check_gripper_table(self, context, pose, driver_range_rad=None, *, release_goal=None):
+        observation = context.get('scene_observation') or context['observation']
+        scope = self.algorithms.table_sweep_scope(self.spatial_memory.scene, observation, context['planning_settings'],
+                                                 release_goal=release_goal)
+        return await self.call_algorithm(self.algorithms.require_gripper_table_clearance,
+                                         scope, self.state['arm'], pose, driver_range_rad)
+
+    async def check_grasp_closure(self, context, pose, stage):
+        from .cad_support_clearance import require_cad_pose, source_plane_scope
+
+        plan = context['plan']
+        if 'cad_fingertip_check' not in plan:
+            return {stage + '_closure_table_sweep': await self.check_gripper_table(context, pose)}
+        from .runtime.memory import planning_observation
+
+        frozen = context.get('scene_observation') or context['observation']
+        observation = planning_observation(frozen, self.object_memory, self.planning_regions)
+        scene = self.spatial_memory.scene
+        table = self.algorithms.table_sweep_scope(scene, observation, context['planning_settings'])
+        scope = source_plane_scope(scene, observation, self.state['target_id'], table)
+        return {stage + '_cad_fingertip_clearance': require_cad_pose(plan, pose, scope)}
+
     async def _dispatch_transfer(self, context, kind, motion_id, phases, binding, checks):
         from .motion_sequence import build_sequence
         arm = self.state['arm']
@@ -1111,12 +1132,23 @@ class Runner:
                 measured_observation=fresh, **options)
             phases['approach'] = command
         # End the first arm motion at contact. Closing the jaw can change the next measured start.
-        sequence = build_sequence(phases, ('approach', kind),
-            gripper_events={'grasp': {'closed': True}} if kind == 'grasp' else {}, gripper_transition_s=0.)
+        sequence = build_sequence(phases, ('approach', kind), gripper_events={}, gripper_transition_s=0.)
         try:
             executed = await self.execution_stage(context, kind + '_sequence', self.motor,
                 self.simulation.execute_trajectory, arm, sequence['positions_rad'], phases['approach']['dt'],
                 times_s=sequence['times_s'], gripper_events=sequence['events'], motion_id=motion_id)
+            if kind == 'grasp':
+                await self.verify_scene(context)
+                current = self.measured_state(context, motion_only=True)['arms'][arm]
+                checks.update(await self.check_grasp_closure(context, current['tcp'], 'measured'))
+                closing = await self.execution_stage(context, 'grasp_close', self.motor,
+                    self.simulation.execute_trajectory, arm, [current['joints_rad']], phases['grasp']['dt'],
+                    times_s=[0.], gripper_events=[{'phase': 'grasp', 'closed': True, 'time_s': 0.}], motion_id=motion_id)
+                for event in closing['gripper_events']:
+                    event['time_s'] += sequence['times_s'][-1]
+                closing['duration_s'] += executed['duration_s']
+                closing['execution_steps'] = executed['execution_steps'] + closing['execution_steps']
+                executed = closing
         except Exception as error:
             if kind == 'grasp' and (getattr(error, 'details', {}) or {}).get('dispatched') is not False:
                 try:
@@ -1179,6 +1211,13 @@ class Runner:
         if not endpoint['at_release_goal']:
             raise ValueError('release_endpoint_not_reached')
         opened = current['gripper_limits_rad'][0]
+        from .runtime.memory import planning_observation
+
+        frozen = context.get('scene_observation') or context['observation']
+        observation = planning_observation(frozen, self.object_memory, self.planning_regions)
+        checks['measured_opening_table_sweep'] = await self.call_algorithm(self.algorithms.check_release_opening,
+            self.spatial_memory.scene, observation, context['planning_settings'], context['holding'],
+            context['place_plan']['goal'], arm, current['tcp'], (current['gripper_position_rad'], opened))
         checks['release_collision_check'] = await self.validate_motion(context, 'open',
             {'positions_rad': [current['joints_rad']], 'dt': planned_retreat['dt']},
             binding, measured_observation=measured, gripper_end_position_rad=opened)
@@ -1220,6 +1259,16 @@ class Runner:
                                   observation, self.state['target_id'], feedback['tcp'],
                                   source_reference=context.get('plan', {}).get('lift_clearance'),
                                   scene_token=self.spatial_memory.motion_binding['scene_token'])}
+        plan = context.get('plan', {})
+        if 'cad_fingertip_check' in plan:
+            from .cad_support_clearance import certified_holding
+
+            scope = plan['cad_support_scope']
+            context['holding']['verified_cad_fingertip'] = {
+                **{k: scope[k] for k in ('source_sha256', 'instance_id', 'generation', 'observation_id')},
+                **{k: plan['cad_fingertip_check'][k] for k in
+                   ('method', 'cad_sha256', 'gripper_profile_sha256', 'support_geometry_sha256')}}
+            certified_holding(context['holding'])
         from .geometry import TOOL_PROFILE
 
         context['holding']['grasp_support_reference'].update(arm=arm,
@@ -1471,6 +1520,8 @@ class Runner:
         arm, plan = self.state['arm'], context['plan']
         self.require_plan_binding(context, plan)
         await self.verify_scene(context)
+        planned_tcp = plan.get('grasp_endpoint_fk', {}).get('T_world_tcp', plan['T_world_tcp'])
+        planned_clearance = await self.check_grasp_closure(context, planned_tcp, 'planned')
         grasp_support_reference(self.measured_state(context), self.state['target_id'], plan['T_world_tcp'],
             source_reference=plan.get('lift_clearance'), scene_token=self.spatial_memory.motion_binding['scene_token'])
         context['execution_started'] = True
@@ -1478,18 +1529,15 @@ class Runner:
             await self.execution_stage(context, 'open_gripper', self.open_gripper, context, motion_id=motion_id)
             feedback = self.measured_state(context)
             phases = copy.deepcopy(plan['phases'])
-            checks = {}
+            checks = dict(planned_clearance)
             checking = {key: feedback[key] for key in ('generation', 'observation_id', 'feedback_time')}
             checking['arms'] = copy.deepcopy(feedback['arms'])
-            # Grasp, closure and lift start at planned phase boundaries. The approach starts at the live arm.
+            # Grasp and lift start at planned phase boundaries. The approach starts at the live arm.
             checking['arms'][arm]['joints_rad'] = phases['approach']['positions_rad'][-1]
             checks['grasp'] = await self.validate_motion(context, 'grasp', phases['grasp'],
                 measured_observation=checking, contact_goal_pose_world=plan['T_world_tcp'],
                 previous_check=plan.get('command_checks', {}).get('grasp'))
             checking['arms'][arm]['joints_rad'] = phases['grasp']['positions_rad'][-1]
-            checks['closure'] = await self.validate_motion(context, 'grasp_closure',
-                {'positions_rad': [checking['arms'][arm]['joints_rad']], 'dt': .02},
-                measured_observation=checking)
             checks['lift'] = await self.validate_motion(context, 'grasp_lift', phases['lift'],
                 measured_observation=checking,
                 previous_check=plan.get('command_checks', {}).get('lift'))
@@ -1596,11 +1644,14 @@ class Runner:
         self.state['facts']['place_evidence_pending'] = False
         return result
 
-    async def dispatch_observation_path(self, context, scene, plan, stage, *, arrival_tolerance_deg=None, **validation):
+    async def dispatch_observation_path(self, context, scene, plan, stage, *, arrival_tolerance_deg=None,
+                                        moving_arms=('A', 'B'), **validation):
         paths = {arm: np.asarray(plan['paths'][arm], dtype=float) for arm in ('A', 'B')}
         if len(paths['A']) != len(paths['B']):
             raise ValueError('dual_trajectory_sample_counts_differ')
-        async with self.simulation.motion_scope(['A', 'B'], 'observe', self.state['generation'],
+        fixed_goals = {a: goal for a, goal in observation_poses(context['planning_settings']).items()
+                       if a not in moving_arms} if len(moving_arms) == 1 else {}
+        async with self.simulation.motion_scope(list(moving_arms), 'observe', self.state['generation'],
                                                 self.motion_epoch) as motion_id:
             measured = self.measured_state(context)
             checked = {}
@@ -1608,18 +1659,34 @@ class Runner:
                 start = measured['arms'][arm]['joints_rad']
                 if not joint_feedback_matches(start, path[0]):
                     raise TrajectoryStartError(arm, start, path[0], measured)
+                if arm in fixed_goals:
+                    if not near_observation_goal(measured, fixed_goals):
+                        raise ValueError('stationary_arm_left_observation_tolerance')
+                    path = np.broadcast_to(start, path.shape)
                 checked[arm] = controller_points(np.vstack((start, path)), plan['dt']).tolist()
             await self.call_algorithm(self.algorithms.validate_dual_observation, measured, scene, checked,
                                       planning_settings=context['planning_settings'], **validation)
             await self.verify_scene(context)
+            if len(moving_arms) == 1:
+                arm = moving_arms[0]
+                fresh = self.simulation.joint_feedback(self.state['generation'], refresh=True)
+                if not near_observation_goal(fresh, fixed_goals):
+                    raise ValueError('stationary_arm_left_observation_tolerance')
+                for name in ('A', 'B'):
+                    current = fresh['arms'][name]['joints_rad']
+                    if not joint_feedback_matches(current, checked[name][0]):
+                        raise TrajectoryStartError(name, current, checked[name][0], fresh)
+                return await self.execution_stage(context, stage, self.motor,
+                    self.simulation.execute_trajectory, arm, checked[arm], CONTROLLER_DT_S,
+                    arrival_tolerance_deg=arrival_tolerance_deg, motion_id=motion_id)
             return await self.execution_stage(context, stage, self.motor,
                 self.simulation.execute_dual_trajectory, checked, CONTROLLER_DT_S,
                 execution_settings=context['planning_settings'], arrival_tolerance_deg=arrival_tolerance_deg, motion_id=motion_id)
 
-    async def move_to_observe(self, context, *, joint_goals=None):
+    async def move_to_observe(self, context):
         if context.get("holding") or self.holding_state is not None:
             raise ValueError("observation_motion_requires_empty_hands")
-        poses = observation_poses(context["planning_settings"]) if joint_goals is None else joint_goals
+        poses = observation_poses(context["planning_settings"])
         original_arm = self.state["arm"]
         results = {}
         try:
@@ -1632,21 +1699,24 @@ class Runner:
                 raise ValueError('observation_motion_requires_current_map')
             if not scene:
                 raise ValueError('observation_motion_requires_current_map')
-            already_at_pose = False
-            if joint_goals is None:
-                from .robot_errors import BaseStateError
-
-                feedback = self.simulation.joint_feedback(self.state['generation'])
-                if feedback.get('active_commands'):
-                    raise BaseStateError('observation_return_requires_idle_robot')
-                already_at_pose = near_observation_goal(feedback, poses)
+            feedback = self.simulation.joint_feedback(self.state['generation'])
+            if feedback.get('active_commands'):
+                raise BaseStateError('observation_return_requires_idle_robot')
+            already_at_pose = near_observation_goal(feedback, poses)
+            moving_arms = ()
             if not already_at_pose:
-                motion_scene = scene | {'return_after_place': retained_return}
-                plan = await self.call_algorithm(self.algorithms.plan_dual_observation_motion,
-                    self.measured_state(context), motion_scene, poses,
-                    planning_settings=context["planning_settings"])
-                results = await self.dispatch_observation_path(context, motion_scene, plan, 'observe_pose_AB',
-                    arrival_tolerance_deg=OBSERVATION_RETURN_TOLERANCE_DEG if joint_goals is None else None)
+                measured = self.measured_state(context)
+                moving_arms = tuple(arm for arm in ('A', 'B')
+                                    if not near_observation_goal(measured, {arm: poses[arm]}))
+                already_at_pose = not moving_arms
+                if moving_arms:
+                    motion_scene = scene | {'return_after_place': retained_return}
+                    single = {'moving_arm': moving_arms[0]} if len(moving_arms) == 1 else {}
+                    plan = await self.call_algorithm(self.algorithms.plan_dual_observation_motion,
+                        measured, motion_scene, poses, planning_settings=context["planning_settings"], **single)
+                    results = await self.dispatch_observation_path(context, motion_scene, plan,
+                        'observe_pose_' + ''.join(moving_arms), moving_arms=moving_arms,
+                        arrival_tolerance_deg=OBSERVATION_RETURN_TOLERANCE_DEG)
             # Keep the prior world for collision checks until a complete
             # fresh scene replaces it. It must not authorize manipulation.
             self.spatial_memory.invalidate([])
@@ -1660,7 +1730,7 @@ class Runner:
         context['observation_checkpoint'] = 'geometry_capture_pending'
         self.state["facts"].update(views_ready=False, scene_ready=False, grasp_candidates_generated=False, grasps_ready=False, arms_evaluated=False,
                                   observation_map_ready=False, scene_available=True, geometry_capture_ready=False)
-        return {'movements': results, 'already_at_observation_pose': already_at_pose,
+        return {'movements': results, 'moving_arms': list(moving_arms), 'already_at_observation_pose': already_at_pose,
                 'capture_required': True, 'semantic_processing': False}
 
     async def execute(self, skill, context, arguments=None):

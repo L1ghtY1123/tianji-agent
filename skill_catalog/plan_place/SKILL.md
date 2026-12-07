@@ -2,7 +2,7 @@
 
 放置从释放点正上方 150 mm 沿世界 −Z 下降，开爪后沿世界 +Z 上撤 150 mm。
 
-Plan approach and placement with official BatchMotionPlanner.plan_grasp using the attached object, then plan retreat with official plan_pose using open detached gripper geometry. Bind the fixed release goal to the orientation of its release mode. Apply official cuRoboV2-Fast v0.9.0 solver defaults and validate all three execution trajectories and the opening sweep. Return the bound three-stage plan for execute_place.
+Plan approach and placement with official BatchMotionPlanner.plan_grasp using the attached object, then plan retreat with official plan_pose using open detached gripper geometry. Bind the fixed release goal to the orientation of its release mode. Apply the official solver defaults. Validate all three trajectories and the release pose. Return the bound three-stage plan for execute_place.
 
 Use the shared cuRoboV2-Fast v0.9.0 service and its official solver defaults. Inputs, prerequisites, effects, capture permissions and outcomes are defined in `contract.json`.
 
@@ -11,3 +11,7 @@ Use the shared cuRoboV2-Fast v0.9.0 service and its official solver defaults. In
 未知物体的 attachment 使用抓取前已发布的同次多相机 单视角实测表面体素，将每个体素的八个角点按闭爪时实际 TCP 转到夹爪坐标，再生成覆盖全部体素的碰撞球。放置足迹沿用同一组体素角点。来源绑定采集、代次、永久 ID 和体素尺寸，缺失或过期时报告失败。已知 CAD attachment 使用已配准 CAD。Lift 后按 Base 开度核验持物，小于 300 时由执行臂腕图 Decisions 核验。持物通过后沿用本次抓取的身份建立 attachment。
 
 释放朝向按桌面或容器两种放置方式绑定。规划器对每个候选执行持物碰撞与撤离检查。
+
+接近和放置段使用持物时的实测夹爪关节及 attachment，撤退段使用张开的夹爪。按目的地的当前观测核对整爪张开行程与环境的净距。
+
+已认证 CAD 工件的指尖全行程包络还须通过实际放置目的地的几何检查。桌面使用当前实测平面。投盒时先检查包络与盒沿的垂直净距，接近盒体时按绑定到当前盒姿态的网格检查净距。

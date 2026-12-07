@@ -87,7 +87,7 @@ def prepare_scene_update(scene, grids, model, request):
     content = json.dumps(request, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     identity = deepcopy(scene) | {'scene_token': 'rgbd-update:' + hashlib.sha256(content).hexdigest()[:24],
         'target_id': request['target_id'], 'exclusion_state': policy,
-        'disabled_obstacle_names': tuple(target_names) if policy == 'selected' else (), 'layer_evidence': evidence}
+        'disabled_obstacle_names': (), 'layer_evidence': evidence}
     if operation == 'select':
         points = np.asarray(request.get('selected_surface_world_m', []), dtype=float)
         if points.ndim != 2 or points.shape[1] != 3 or not len(points) or not np.isfinite(points).all():

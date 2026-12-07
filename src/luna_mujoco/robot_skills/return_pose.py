@@ -1,6 +1,4 @@
-"""Return to measured task-start joints; no task ordering or visual judgments."""
-import numpy as np
-
+"""Collision-scene and release checks before empty-hand observation motion."""
 from ..demo_transfer_verification import valid_container_entry
 
 
@@ -64,48 +62,3 @@ def prepare_empty_hand_motion_scene(context, *, collision):
         context['use_retained_scene_for_return'] = True
     else:
         context.pop('use_retained_scene_for_return', None)
-
-
-def initial_joint_reference(snapshot):
-    from ..collision_objects import measured_arm_joints
-
-    joints = {arm: measured_arm_joints(snapshot.get('arms', {}).get(arm, {}).get('joints_rad'),
-                                       arm=arm, sample='task_start') for arm in ('A', 'B')}
-    return {'generation': snapshot['generation'], 'feedback_time': snapshot.get('time'),
-            'joints_rad': {arm: value.tolist() for arm, value in joints.items()},
-            'source': 'task_start_joint_feedback'}
-
-
-def initial_pose_verdict(reference, snapshot):
-    errors = {}
-    for arm in ('A', 'B'):
-        goal = np.asarray(reference['joints_rad'][arm], dtype=float)
-        actual = np.asarray(snapshot.get('arms', {}).get(arm, {}).get('joints_rad', []), dtype=float)
-        errors[arm] = (float(np.rad2deg(np.max(np.abs(actual - goal))))
-            if goal.shape == actual.shape == (7,) and np.isfinite([goal, actual]).all() else None)
-    return {'success': snapshot.get('generation') == reference['generation']
-                and all(error is not None and error <= 1. for error in errors.values()),
-            'maximum_joint_error_deg': errors, 'tolerance_deg': 1.,
-            'expected_generation': reference['generation'], 'actual_generation': snapshot.get('generation'),
-            'source': 'actual_dual_arm_joint_feedback'}
-
-
-async def return_to_initial_pose(runner, context):
-    if context.get('holding') or getattr(runner, 'holding_state', None) is not None:
-        raise ValueError('initial_pose_return_requires_empty_hands')
-    if not release_allows_observation_motion(context, collision=runner.spatial_memory.collision_snapshot()):
-        raise ValueError('observation_release_evidence_insufficient')
-    reference = context['initial_joint_reference']
-    snapshot = runner.simulation.joint_feedback(runner.state['generation'])
-    if snapshot.get('generation') != reference['generation']:
-        raise ValueError('initial_pose_reference_stale')
-    proof = initial_pose_verdict(reference, snapshot)
-    if proof['success']:
-        return {'success': True, 'already_at_initial_pose': True, 'pose_verification': proof}
-    # Share the checked dual-arm joint planner, never replay an earlier path.
-    prepare_empty_hand_motion_scene(context, collision=runner.spatial_memory.collision_snapshot())
-    result = await runner.move_to_observe(context, joint_goals=reference['joints_rad'])
-    proof = initial_pose_verdict(reference, runner.simulation.joint_feedback(runner.state['generation']))
-    if not proof['success']:
-        raise ValueError('initial_pose_unconfirmed')
-    return {**result, 'success': True, 'already_at_initial_pose': False, 'pose_verification': proof}

@@ -14,9 +14,9 @@ export function collisionStages(events) {
     if (event.kind !== 'collision_scene_archived' || !event.data?.snapshot_artifact) continue;
     // Old recordings already contain exact build arguments; do not guess from colors or timing.
     const args = starts.get(event.invocation_id);
-    const context = event.data.stage_context ?? (args ? {...args,
-      excluded_instance_id: args.exclusion_state === 'selected' ? event.data.target_id : null} : {});
-    stages.push({...event, data: {...event.data, stage_context: context}});
+    const context = event.data.stage_context ?? args ?? {};
+    const selected = context.selected_instance_id ?? (context.exclusion_state === 'selected' ? event.data.target_id : null);
+    stages.push({...event, data: {...event.data, stage_context: {...context, selected_instance_id: selected}}});
   }
   return stages;
 }
@@ -36,6 +36,14 @@ export async function loadCollisionStage(event, load) {
     return [name, {...layer, vertices_local_m: mesh.vertices_local_m, faces: mesh.faces}];
   }));
   return {...snapshot, mesh_layers: Object.fromEntries(layers)};
+}
+
+export function selectedCollisionStatus(layers, id) {
+  const target = layers.filter(layer => layer.instance_id === id);
+  if (!target.length) return '未归档目标图层';
+  if (target.every(layer => layer.enabled === true)) return '参与环境碰撞';
+  if (target.every(layer => layer.enabled === false)) return '环境图层已排除';
+  return '各图层状态见下方图例';
 }
 
 export function createCollisionReplay(root, {load}) {
@@ -59,22 +67,22 @@ export function createCollisionReplay(root, {load}) {
       const snapshot = await loadCollisionStage(event, load);
       if (current !== version) return;
       viewer = createReplayCloud(container, {collisionScene: snapshot, collisionColor: colorFor});
-      const context = snapshot.stage_context ?? event.data.stage_context;
+      const context = {...event.data.stage_context, ...snapshot.stage_context};
       const stageLabels = new Map(labels);
       for (const [id, label] of Object.entries(context.object_labels ?? {})) stageLabels.set(id, label);
       const name = (id, fallback) => displayEntityName(id, stageLabels, fallback);
       const layers = [...Object.values(snapshot.mesh_layers ?? {}),
         ...(snapshot.cuboid_layers ?? []), ...(snapshot.voxel_layers ?? [])];
       const scope = {global: '全局更新', local: '局部更新'}[context.scope] ?? '更新范围未归档';
+      const target = context.selected_instance_id;
       status.textContent = [
         `${event.t_s.toFixed(1)} 秒 · ${scope}`,
-        context.excluded_instance_id ? `本阶段排除：${name(context.excluded_instance_id)}（抓取目标）。`
-          : '本阶段没有指定排除目标。',
-        '半透明面和表面体素参与碰撞。虚线轮廓表示已排除，大线框表示 ESDF 存储范围。颜色对应下方图例。',
-      ].join('\n');
+        target ? `抓取目标 ${name(target)} · ${selectedCollisionStatus(layers, target)}` : null,
+        '虚线表示环境图层已排除，大线框表示 ESDF 存储范围。',
+      ].filter(Boolean).join('\n');
       if (details) details.textContent = JSON.stringify({
         scene_token: snapshot.scene_token, observation_id: snapshot.observation_id,
-        generation: snapshot.generation, exclusion_state: snapshot.exclusion_state,
+        generation: snapshot.generation, exclusion_state: context.exclusion_state, selected_instance_id: target,
         objects: layers
           .map(layer => ({name: name(layer.instance_id), id: layer.instance_id ?? layer.name,
             geometry: layer.geometry_source, enabled: layer.enabled})),
@@ -85,8 +93,8 @@ export function createCollisionReplay(root, {load}) {
         const type = voxel ? 'TSDF / ESDF' : layer.geometry_source === 'observed_obb' ? 'OBB' : layer.asset_id ? 'CAD' : 'CUBOID';
         const label = layer.name === 'workspace_environment' ? '工作空间匿名几何'
           : name(layer.instance_id, layer.role === 'measured_table' ? '桌面' : layer.asset_id ?? layer.name ?? '未知物体');
-        const exclusion = layer.instance_id === context.excluded_instance_id ? '抓取目标从环境排除' : '已排除（未归档具体原因）';
-        row.textContent = `${label} · ${type} · ${layer.enabled ? '参与碰撞' : exclusion}`;
+        const collision = layer.enabled === true ? '参与环境碰撞' : layer.enabled === false ? '环境图层已排除' : '未归档开关状态';
+        row.textContent = `${label} · ${type} · ${collision}`;
         const color = voxel ? (layer.enabled ? (layer.role === 'background' ? '#4bdcca' : '#ffb05c') : '#8a92a3') : colorFor(layer);
         const swatch = document.createElement('i'); swatch.className = 'collision-swatch'; swatch.style.color = color;
         if (layer.enabled) swatch.style.background = color; else swatch.style.borderStyle = 'dashed';
@@ -109,7 +117,11 @@ export function createCollisionReplay(root, {load}) {
       for (const [index, event] of stages.entries()) {
         const option = document.createElement('option');
         option.value = String(index);
-        option.textContent = `阶段 ${index + 1} · ${event.t_s.toFixed(2)} 秒 · ${({global: '全局更新', local: '局部更新'})[event.data.stage_context.scope] ?? '范围未归档'} · ${event.data.stage_context.excluded_instance_id ? displayEntityName(event.data.stage_context.excluded_instance_id, event.data.stage_context.object_labels, displayEntityName(event.data.stage_context.excluded_instance_id, labels)) : '空手观测／运动准备'}`;
+        const context = event.data.stage_context;
+        const target = context.selected_instance_id;
+        const scope = {global: '全局更新', local: '局部更新'}[context.scope] ?? '范围未归档';
+        const label = target ? displayEntityName(target, context.object_labels, displayEntityName(target, labels)) : '观测或运动准备';
+        option.textContent = `阶段 ${index + 1} · ${event.t_s.toFixed(2)} 秒 · ${scope} · ${label}`;
         select.append(option);
       }
       select.disabled = !stages.length;

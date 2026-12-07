@@ -42,6 +42,16 @@ def rag_contact_geometry(pose, points, uncertainty_m):
             'width_source': 'pad_band', 'opening_margin_m': margin, 'pad_span_m': hi - lo}
 
 
+GRASP_INWARD_Y = {'A': -1, 'B': 1}
+GRASP_ANGLE_TOLERANCE_DEG = 1.e-5
+
+
+def grasp_pose_limits(settings):
+    return {'x_from_inward_deg': settings.grasp_tcp_x_inward_limit_deg,
+            'z_from_forward_down_sector_deg': settings.grasp_tcp_z_sector_limit_deg,
+            'z_outward_deg': settings.grasp_tcp_z_outward_limit_deg}
+
+
 def tcp_axis_angles(pose, inward_y):
     """Signed front-TCP directions in Link_Base, at the final fingertip pose."""
     forward = float(pose[0, 2])
@@ -89,15 +99,13 @@ def screen_grasp_poses(candidates, arm, planning_settings):
     if arm not in ('A', 'B'):
         raise ValueError('grasp_pose_filter_requires_selected_arm')
     settings = PlanningSettings.model_validate(planning_settings)
-    inward_y = -1 if arm == 'A' else 1
-    limits = {'x_from_inward_deg': settings.grasp_tcp_x_inward_limit_deg,
-              'z_from_forward_down_sector_deg': settings.grasp_tcp_z_sector_limit_deg,
-              'z_outward_deg': settings.grasp_tcp_z_outward_limit_deg}
+    inward_y = GRASP_INWARD_Y[arm]
+    limits = grasp_pose_limits(settings)
     accepted, rejected = [], []
     for candidate in candidates:
         angles = tcp_axis_angles(np.asarray(candidate['T_world_tcp']), inward_y)
         # Inference rotations can arrive in float32, including on a configured boundary.
-        exceeded = [axis for axis, value in angles.items() if value > limits[axis] + 1.e-5]
+        exceeded = [axis for axis, value in angles.items() if value > limits[axis] + GRASP_ANGLE_TOLERANCE_DEG]
         if exceeded:
             rejected.append({'index': candidate['index'], 'reason': 'grasp_tcp_axis_limit',
                              'exceeded': exceeded, 'tcp_axis_angles_deg': angles})

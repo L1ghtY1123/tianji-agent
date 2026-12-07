@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, model_validator
 
 from .geometry import ROBOTIQ_MOUNT_TO_CONTACT_M, TIANJI_MOUNT_TO_FRONT_M
 from .observation_motion import observation_joint_limits, observation_poses
+from .robot_errors import JOINT_FEEDBACK_TOLERANCE_DEG
 from .vla_configuration import default_vla_input_size
 
 CUROBOV2FAST_DEFAULTS = {
@@ -117,17 +118,20 @@ class PlanningSettings(BaseModel):
 
     holding_position_tolerance_fraction: float = setting(.02, "夹爪稳定位置容差", "执行稳定窗口内允许的位置变化，占有效行程的比例。", "verification", ge=.001, le=.1, step=.005)
     gripper_timeout_s: float = setting(3., "夹爪到位超时", "独立开闭爪及抓取轨迹内开闭爪的反馈等待上限。Base 根据设备反馈判定动作完成。", "verification", unit="s", step=.1, ge=.5, le=15)
-    motion_position_tolerance_rad: float = setting(.005, "运动到位误差", "轨迹结束后关节位置误差上限；不改变沿途跟踪保护。", "execution", unit="°", scale=180 / math.pi, step=.1, gt=0, le=.02)
+    motion_position_tolerance_rad: float = Field(
+        default=math.radians(JOINT_FEEDBACK_TOLERANCE_DEG), title="普通轨迹关节到位容差",
+        description="普通轨迹结束时，每个关节允许的最大位置偏差。",
+        json_schema_extra={"group": "execution", "unit": "°", "display_scale": 180 / math.pi, "readOnly": True})
     motion_settle_timeout_s: float = setting(3., "运动到位超时", "轨迹结束后的最大等待时间；超时失败。", "execution", unit="s", step=.1, gt=0, le=15)
     grasp_goalset_size: int = setting(32, "抓取候选批大小", "每次 goalset 请求的候选上限，通过完整数值检查的首条轨迹结束搜索。", "grasp", ge=1, le=128, strict=True)
     grasp_tcp_x_inward_limit_deg: float = setting(
-        30., "GraspGen TCP +X 向内最大夹角", "左臂 +X 相对基座 −Y、右臂 +X 相对基座 +Y 的最大夹角。",
+        30., "抓取 TCP +X 向内最大夹角", "左臂 +X 相对基座 −Y、右臂 +X 相对基座 +Y 的最大夹角。",
         "grasp", unit="°", ge=0, le=90)
     grasp_tcp_z_sector_limit_deg: float = setting(
-        30., "GraspGen TCP +Z 偏离前下扇区上限", "相对基座正前（+X）到正下（−Z）之间最近方向的最大夹角。",
+        30., "抓取 TCP +Z 偏离前下扇区上限", "相对基座正前（+X）到正下（−Z）之间最近方向的最大夹角。",
         "grasp", unit="°", ge=0, le=89)
     grasp_tcp_z_outward_limit_deg: float = setting(
-        20., "GraspGen TCP +Z 最大外偏角", "相对基座前后竖直平面，限制左臂向左、右臂向右的外偏。",
+        20., "抓取 TCP +Z 最大外偏角", "相对基座前后竖直平面，限制左臂向左、右臂向右的外偏。",
         "grasp", unit="°", ge=0, le=90)
     rag_mount_advance_m: float = setting(
         .020, "GraspGen 夹爪安装端总前移量", "从两夹爪安装原点重合处沿局部 +Z 前移。10 mm 时天机指端与模型接触点齐平，20 mm 时比接触点深入 10 mm。",
@@ -203,6 +207,8 @@ class PlanningSettings(BaseModel):
         if not isinstance(values, dict):
             return values
         migrated = dict(values)
+        # Older snapshots stored an editable arrival tolerance. Use the fixed joint policy.
+        migrated.pop('motion_position_tolerance_rad', None)
         if 'rag_grasp_insertion_m' in migrated:
             old_depth = migrated.pop('rag_grasp_insertion_m')
             if 'rag_mount_advance_m' not in migrated:

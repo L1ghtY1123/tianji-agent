@@ -7,20 +7,20 @@ import numpy as np
 
 JOINT_COMMAND_PERIOD_S = .02
 MAX_TRAJECTORY_TRACKING_ERROR_RAD = .03
-JOINT_FEEDBACK_TOLERANCE_DEG = .5
+JOINT_FEEDBACK_TOLERANCE_DEG = 1.
 
 
-def joint_drift_within_limit(delta_deg):
-    return 0 <= delta_deg <= JOINT_FEEDBACK_TOLERANCE_DEG or isclose(delta_deg, JOINT_FEEDBACK_TOLERANCE_DEG, rel_tol=1e-12)
+def joint_drift_within_limit(delta_deg, tolerance_deg=JOINT_FEEDBACK_TOLERANCE_DEG):
+    return 0 <= delta_deg <= tolerance_deg or isclose(delta_deg, tolerance_deg, rel_tol=1e-12)
 
 
-def joint_feedback_matches(actual_rad, expected_rad):
+def joint_feedback_matches(actual_rad, expected_rad, *, tolerance_deg=JOINT_FEEDBACK_TOLERANCE_DEG):
     actual = np.asarray(actual_rad, dtype=float)
     expected = np.asarray(expected_rad, dtype=float)
     if actual.shape != (7,) or expected.shape != (7,):
         return False
     delta_deg = float(np.rad2deg(np.max(np.abs(actual - expected))))
-    return joint_drift_within_limit(delta_deg)
+    return joint_drift_within_limit(delta_deg, tolerance_deg)
 
 
 class BaseStateError(RuntimeError):

@@ -4,7 +4,7 @@ import './simulation-scene.css';
 export function mountSimulationScene(root) {
   const document = root.ownerDocument;
   const byId = id => root.querySelector(`[data-id="${id}"]`);
-  const shapes = { box: '长方体', sphere: '球', cylinder: '圆柱', capsule: '胶囊', ellipsoid: '椭球', mesh: 'CAD' };
+  const shapes = { box: '长方体', sphere: '球', cylinder: '圆柱', capsule: '胶囊', ellipsoid: '椭球', mesh: '网格模型' };
   const colors = { 红色: '#e34444', 橙色: '#e88c30', 黄色: '#f0d44c', 绿色: '#36ad65', 蓝色: '#225bcf', 粉色: '#e64d8c', 紫色: '#9861cc', 黑色: '#080808', 白色: '#eeeeee', 灰色: '#999999', 棕色: '#735039' };
   let snapshot;
   let busy = false;
@@ -121,7 +121,9 @@ export function mountSimulationScene(root) {
   function addCopies(template, count = byId('object-count').valueAsNumber) {
     if (!Number.isInteger(count) || count < 1 || snapshot.configuration.objects.length + count > 128) throw new Error('数量应为正整数，场景最多 128 个物体');
     for (let i = 0; i < count; i += 1) {
-      const item = structuredClone(template); item.id = uniqueName(item.shape);
+      const item = structuredClone(template);
+      const source = template.id?.replace(/(?:_\d+)+$/, '') ?? item.shape;
+      item.id = uniqueName(source.slice(0, 59));
       item.pose_wxyz[1] += (i + (template.id ? 1 : 0)) * (Math.max(...item.size_m) + 0.03);
       snapshot.configuration.objects.push(item);
     }

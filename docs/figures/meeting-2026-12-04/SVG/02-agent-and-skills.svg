@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-label="任务图的编排与执行" width="1600" height="900" viewBox="0 0 1600 900">
+<title>任务图的编排与执行</title><desc>每项任务编排一次。执行期间出现新观测时，可以再次定位实例或判断视觉条件，动作仍由同一张图调度。。ResponsesCompiler.compile  /  validate_capabilities  /  NativeGraphExecutor._scope  /  Registry.execute</desc>
+<rect x="0" y="0" width="1600" height="900" rx="0" fill="#fcfcf9" stroke="none" stroke-width="2"/>
+<text x="70" y="91" font-size="50" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">任务图的编排与执行</text>
+<text x="72" y="145" font-size="25" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">每项任务编排一次。执行期间出现新观测时，可以再次定位实例或判断视觉条件，动作仍由同一张图调度。</text>
+<text x="1530" y="81" font-size="22" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="500" text-anchor="end" fill="#506870">图 2 / 5</text>
+<line x1="70" y1="177" x2="1530" y2="177" stroke="#c4d2d2" stroke-width="2" stroke-linecap="round"/>
+<line x1="70" y1="835" x2="1530" y2="835" stroke="#c4d2d2" stroke-width="1.6" stroke-linecap="round"/>
+<text x="72" y="870" font-size="17" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="600" text-anchor="start" fill="#506870">代码定位</text>
+<text x="175" y="870" font-size="17" font-family="'Segoe UI','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-weight="400" text-anchor="start" fill="#506870">ResponsesCompiler.compile  /  validate_capabilities  /  NativeGraphExecutor._scope  /  Registry.execute</text>
+<text x="1528" y="870" font-size="18" font-family="'Segoe UI','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-weight="600" text-anchor="end" fill="#506870">Tianji Agent</text>
+<text x="70" y="231" font-size="24" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#295b8a">任务启动时</text>
+<rect x="70" y="251" width="411" height="145" rx="12" fill="#ffffff" stroke="#c4d2d2" stroke-width="2"/>
+<text x="93" y="293" font-size="28" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">任务输入</text>
+<text x="93" y="333" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">用户指令和首帧三路图像</text>
+<text x="93" y="366" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">SKILL.md、contract.json 及可用区域</text>
+<rect x="550" y="251" width="430" height="145" rx="12" fill="#eaf2fa" stroke="#aac2d5" stroke-width="2"/>
+<text x="573" y="293" font-size="28" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#295b8a">Responses 编排</text>
+<text x="573" y="333" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">输出 TaskSpec 和任务图声明</text>
+<text x="573" y="366" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">框选候选物体，按实例分组和分配角色</text>
+<rect x="1050" y="251" width="480" height="145" rx="12" fill="#ffffff" stroke="#c4d2d2" stroke-width="2"/>
+<text x="1073" y="293" font-size="27" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">程序展开并校验任务图</text>
+<text x="1073" y="333" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">展开模板，检查参数、图结构和结果绑定</text>
+<text x="1073" y="366" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">校验技能前提和完成条件</text>
+<g class="connector">
+<line x1="483" y1="324" x2="548" y2="324" stroke="#295b8a" stroke-width="3" stroke-linecap="round"/>
+<polygon fill="#295b8a" points="548.00,324.00 538.00,329.30 538.00,318.70"/>
+</g>
+<g class="connector">
+<line x1="982" y1="324" x2="1048" y2="324" stroke="#295b8a" stroke-width="3" stroke-linecap="round"/>
+<polygon fill="#295b8a" points="1048.00,324.00 1038.00,329.30 1038.00,318.70"/>
+</g>
+<text x="70" y="466" font-size="24" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#096b62">执行任务时</text>
+<rect x="70" y="537" width="411" height="182" rx="12" fill="#e6f3ee" stroke="#9cc4b8" stroke-width="2"/>
+<text x="93" y="580" font-size="26" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#096b62">图执行器读取当前节点</text>
+<text x="93" y="625" font-size="20" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">从校验通过的任务图入口开始</text>
+<text x="93" y="657" font-size="20" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">处理技能、条件分支、子图和结束节点</text>
+<text x="93" y="689" font-size="20" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">读取节点参数和已绑定的实例 ID</text>
+<rect x="550" y="537" width="430" height="182" rx="12" fill="#ffffff" stroke="#c4d2d2" stroke-width="2"/>
+<text x="573" y="580" font-size="27" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">执行一个技能节点</text>
+<text x="573" y="625" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">注册表检查参数与执行前提</text>
+<text x="573" y="657" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">调用已注册的实现函数</text>
+<text x="573" y="689" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">返回结构化结果及对应证据</text>
+<rect x="1050" y="476" width="480" height="317" rx="12" fill="#ffffff" stroke="#c4d2d2" stroke-width="2"/>
+<text x="1073" y="518" font-size="27" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">节点结果决定下一步</text>
+<text x="1074" y="558" font-size="22" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#096b62">继续执行</text>
+<text x="1074" y="587" font-size="19" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">成功或得到 empty 等业务结果时，沿匹配边继续。</text>
+<text x="1074" y="635" font-size="22" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#096b62">成功结束</text>
+<text x="1074" y="665" font-size="19" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">verify_task_completion 核对完成事实和所需姿态。</text>
+<text x="1074" y="716" font-size="22" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#895017">失败或证据不足</text>
+<text x="1074" y="747" font-size="19" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">failure 或 unknown 会停止派发，保留诊断和回执。</text>
+<g class="connector">
+<line x1="483" y1="627" x2="548" y2="627" stroke="#096b62" stroke-width="3" stroke-linecap="round"/>
+<polygon fill="#096b62" points="548.00,627.00 538.00,632.30 538.00,621.70"/>
+</g>
+<g class="connector">
+<line x1="982" y1="627" x2="1048" y2="627" stroke="#096b62" stroke-width="3" stroke-linecap="round"/>
+<polygon fill="#096b62" points="1048.00,627.00 1038.00,632.30 1038.00,621.70"/>
+</g>
+</svg>

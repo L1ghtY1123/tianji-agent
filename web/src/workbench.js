@@ -5,6 +5,7 @@ import {boundBaseUrl} from './base-view.js';
 const modules = {
   scene: async root => (await import('./simulation-scene.js')).mountSimulationScene(root),
   spheres: async root => (await import('./collision-sphere-page.js')).mountCollisionSpheres(root),
+  'grasp-poses': async root => (await import('./grasp-pose-page.js')).mountGraspPoseView(root),
   workspaces: async root => (await import('./workspace-page.js')).mountWorkspaces(root),
   replay: async (root, params) => (await import('./replay.js')).mountReplayPage(root, params),
   base: async root => {

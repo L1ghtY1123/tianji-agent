@@ -9,6 +9,8 @@ services:
       tianji.agent.web-revision: ${TIANJI_AGENT_WEB_REVISION:-unspecified}
     init: true
     restart: unless-stopped
+    # The archive shutdown hook joins offline video encoders before exit.
+    stop_grace_period: 15m
     network_mode: host
     user: ${LUNA_UID:-1000}:${LUNA_GID:-1000}
     environment:

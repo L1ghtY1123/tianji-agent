@@ -19,6 +19,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from .demo_grasp import GRASP_ANGLE_TOLERANCE_DEG, GRASP_INWARD_Y, grasp_pose_limits
+from .geometry import front_tcp_offset
 from .experiment_api import experiment_router
 from .experiments import ExperimentOptions, ExperimentStore
 from .gripper import CLOSED_TARGET, OPEN_TARGET
@@ -127,9 +129,12 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
                     await asyncio.to_thread(algorithms.close)
                 # Offline video rendering reads only frozen files. It may outlive the controller by minutes.
                 try:
-                    await asyncio.to_thread(simulation.close)
+                    await asyncio.to_thread(experiments.stop_recording_devices)
                 finally:
-                    await asyncio.to_thread(experiments.close)
+                    try:
+                        await asyncio.to_thread(simulation.close)
+                    finally:
+                        await asyncio.to_thread(experiments.close)
 
     app = FastAPI(title="Tianji Agent", lifespan=lifespan)
     app.state.runner = runner
@@ -182,6 +187,14 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
     def settings_state():
         return {"settings": runner.planning_settings.model_dump(),
                 "revision": runner.planning_settings.revision()}
+
+    @app.get("/api/grasp-pose-view")
+    async def grasp_pose_view():
+        return {'reference_frame': 'Link_Base', 'limits_deg': grasp_pose_limits(runner.planning_settings),
+                'tolerance_deg': GRASP_ANGLE_TOLERANCE_DEG,
+                'urdf_url': '/assets/marvin_urdf/marvin_with_grippers.urdf',
+                'arms': {arm: {'inward_y': sign, 'front_offset_m': front_tcp_offset(arm).tolist()}
+                         for arm, sign in GRASP_INWARD_Y.items()}}
 
     @app.get("/api/planning-settings")
     async def get_planning_settings():

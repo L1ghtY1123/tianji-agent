@@ -6,6 +6,7 @@ import numpy as np
 
 from .algorithms import GRASPGEN_CANDIDATE_COUNT, AlgorithmError, determinate_grasp_failure
 from .geometry import TCP_FRAMES, TOOL_PROFILE
+from .robot_errors import joint_feedback_matches
 
 
 def grasp_candidate_count(sampling_round):
@@ -65,8 +66,8 @@ def validate_sampling_evaluation(evaluation, snapshot, target, arm, scene, setti
         raise AlgorithmError("IK evaluation is stale or incomplete", code="planning_stale_evaluation")
     for key, checked_arm in (("start_joints_deg", arm), ("other_joints_deg", "B" if arm == "A" else "A")):
         joints = np.asarray(evaluation.get(key), dtype=float)
-        current = np.rad2deg(snapshot["arms"][checked_arm]["joints_rad"])
-        if joints.shape != (7,) or not np.isfinite(joints).all() or np.max(np.abs(joints - current)) > 1.:
+        current = snapshot["arms"][checked_arm]["joints_rad"]
+        if not joint_feedback_matches(current, np.deg2rad(joints)):
             raise AlgorithmError("IK evaluation start changed", code="planning_start_changed")
 
 

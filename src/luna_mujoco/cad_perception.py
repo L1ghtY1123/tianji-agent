@@ -215,21 +215,6 @@ class CadGeometryResolver:
                             'confirmed_identity_color': color},
                 'observation_id': capture['observation_id'], 'generation': generation}
             return result
-        policy = target.get('geometry_policy', {})
-        # Read the former stored policy name while emitting the current OBB provenance.
-        if policy.get('mode') in {'unknown_tsdf', 'unknown_obb'}:
-            quote = policy.get('instruction_quote')
-            if (policy.get('source') != 'user_instruction_interpreted_by_responses'
-                    or policy.get('instance_id') != target['id'] or not isinstance(quote, str)
-                    or not quote.strip() or quote not in instruction):
-                raise ValueError('geometry_policy_binding_invalid')
-            if (generation, target['id']) in self.confirmed_models:
-                raise ValueError('geometry_policy_conflicts_with_validated_cad')
-            result = deepcopy(target)
-            result['cad_match'] = {'status': 'not_requested', 'geometry_policy': 'explicit_unknown_obb',
-                'evidence': deepcopy(policy), 'observation_id': capture['observation_id'],
-                'generation': generation, 'identity_source': target.get('identity_source', 'preconfirmed_group')}
-            return result
         self.confirmed_models = {key: value for key, value in self.confirmed_models.items()
                                  if key[0] == generation}
         if len(records) != 1:

@@ -1,6 +1,6 @@
 {
   "id": "generate_grasps",
-  "description": "生成与执行臂无关的天机指端候选。CAD v2 将基本位姿及其局部 Z 轴 180° 变体按实测 CAD 位姿变换到基座。无 CAD 时从当前掩码点云生成 GraspGen 候选，换算为共同指端，沿局部 +Z 伸入一次，再用实测指垫带检查开口。",
+  "description": "生成与执行臂无关的天机指端候选。已认证 CAD 抓姿使用离线指尖全闭合行程与工件承托面的净距，按本次配准姿态核对适用的承托面。CAD v2 将基本位姿及其局部 Z 轴 180° 变体按实测 CAD 位姿变换到基座。无 CAD 时从当前掩码点云生成 GraspGen 候选，换算为共同指端，沿局部 +Z 伸入一次，再用实测指垫带检查开口。",
   "requires": {
     "target_selected": true,
     "grasp_completed": false,
@@ -16,7 +16,7 @@
     "current_observation",
     "planning_settings"
   ],
-  "capability": "生成与执行臂无关的天机指端候选。CAD v2 将基本位姿及其局部 Z 轴 180° 变体按实测 CAD 位姿变换到基座。无 CAD 时从当前掩码点云生成 GraspGen 候选，换算为共同指端，沿局部 +Z 伸入一次，再用实测指垫带检查开口。",
+  "capability": "生成与执行臂无关的天机指端候选。已认证 CAD 抓姿使用离线指尖全闭合行程与工件承托面的净距，按本次配准姿态核对适用的承托面。CAD v2 将基本位姿及其局部 Z 轴 180° 变体按实测 CAD 位姿变换到基座。无 CAD 时从当前掩码点云生成 GraspGen 候选，换算为共同指端，沿局部 +Z 伸入一次，再用实测指垫带检查开口。",
   "outputs": [
     "grasp_candidates_generated",
     "execution_or_evidence_record"

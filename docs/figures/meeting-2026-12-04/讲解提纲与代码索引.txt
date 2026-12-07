@@ -1,0 +1,97 @@
+Tianji Agent 系统架构与任务流程
+会议讲解提纲与代码索引
+
+代码基线为 2026 年 12 月 4 日 Ubuntu 上的 /home/guangyu/projects/tianji-agent。读取的是 main 的实际工作区，包含 c596668 之后尚未提交的修改。以下代码路径均相对该项目根目录。图 3 和图 5 采用同一次已保存的 MuJoCo 仿真观测。
+
+图 1　谁负责决策，谁负责驱动设备
+
+讲解时可以从操作者的一句话开始。工作台把原始指令交给 PolicyController。控制器把技能目录交给 Responses 编排任务，用图执行器调度已经注册的 Python 函数。感知和规划通过 HTTP/RPC 访问独立算法服务。三路 RGBD、实测关节、夹爪反馈及运动命令经 tianji_base 的 WebSocket 传递。选择真机或仿真 Base 时，上层沿用同一套技能和执行图机制。
+
+每个实验有独立的 SQLite 物体实例库。永久 ID 标识本次实验中的物理实例，随观测、搬运和交付更新。空间记忆维护几何和地图版本。工作台回放可以把图节点与观测、模型请求、动作回执和视频对照。
+
+主要入口
+  src/luna_mujoco/app.py:53　组装 BaseClient、RobotRuntime、算法客户端和 PolicyController
+  src/luna_mujoco/app.py:365　任务启动接口
+  src/luna_mujoco/runtime/controller.py:136　24 个技能与实现的显式注册
+  src/luna_mujoco/runtime/controller.py:182　按实验创建实例数据库
+  src/luna_mujoco/base_transport.py:29　Base WebSocket 传输
+  src/luna_mujoco/robot_interface.py:15　设备网关接口
+
+
+图 2　一次编排如何驱动多步任务
+
+SKILL.md 说明技能用途，同目录的 contract.json 描述输入、前提、能建立的事实和可能结果。注册表把契约与实际函数绑定。任务开始时冻结指令和首帧观测，Responses 输出 TaskSpec、图声明及初始物体框和角色。程序展开固定模板，校验任务图的拓扑、参数、引用及完成条件。
+
+执行器处理技能、子图、条件路由和结束节点。程序分支根据已有事实选边，显式视觉条件可以读取当前有效图像。技能返回结构化的结果和证据。failure 或 unknown 会立即终止后续派发并保留回执。empty 可作为已声明的业务分支，例如转到批次验收。最终还要核对当前动作代次和任务账本版本对应的完成证据。新观测需要的视觉调用沿用已编译的任务图。
+
+主要入口
+  src/luna_mujoco/agent/responses.py:166　冻结输入与单次编排
+  src/luna_mujoco/agent/responses.py:416　展开根图和路由
+  src/luna_mujoco/agent/subgraph_library.py:57　实例化固定技能子图
+  src/luna_mujoco/runtime/validation.py:58　技能前提、绑定及完成条件校验
+  src/luna_mujoco/skills.py:139　加载 SKILL.md 与 contract.json
+  src/luna_mujoco/skills.py:205　对单个技能做参数和前提检查并调用实现
+  src/luna_mujoco/runtime/native_graph.py:33　节点派发、结果路由和停止规则
+  src/luna_mujoco/runtime/controller.py:1439　最终验收
+  resources/policy/transfer_roots.json　单件和逐件搬运的根图
+  resources/policy/subgraphs.json　单臂搬运、观测建图和回位子图
+
+
+图 3　从相机像素到规划器使用的几何
+
+先用三路图像定位对象并按物理实例分组，再用 SAM3 在各自视角的框内分割。掩码提供轮廓，深度和相机标定提供三维测量。一个视角需要至少 30 个有效点、至少 50% 的掩码深度覆盖，才能贡献实例点云。对于绑定 CAD 的物体，FoundationPose 利用当前掩码和 RGBD 估计模型位姿。对于没有 CAD 的物体，系统把同一实例各合格视角的可见表面转到世界坐标系，再拟合有向包围盒。
+
+碰撞图组合桌面、带实例 ID 的 CAD 或包围盒，以及头部深度融合出的匿名背景。TSDF 融合表面测量，ESDF 为规划提供到障碍物的距离。首次建立全局地图，后续局部更新引用父图，并依据实测变化更新碰撞层。
+
+主要入口
+  src/luna_mujoco/association_depth.py:14　单视角有效深度判断
+  src/luna_mujoco/candidate_observation.py:23　为对应框选择掩码
+  src/luna_mujoco/agent/registration.py:13　登记实例、跨帧绑定身份
+  src/luna_mujoco/object_surface.py:40　合并当前实例的实测表面
+  src/luna_mujoco/cad_perception.py:197　CAD 绑定与当前位姿估计
+  src/luna_mujoco/object_obb.py:9　拟合实例有向包围盒
+  src/luna_mujoco/algorithms.py:259　提交建图输入与核对头部匿名 TSDF/ESDF
+  src/luna_mujoco/spatial_memory.py:70　空间记忆和地图发布状态
+
+
+图 4　某个抓姿如何变成一次已验证的交付
+
+先从工作空间覆盖抓取点和释放点的机械臂中选定执行臂。已知 CAD 使用该臂的离线抓姿和实测配准位姿。无 CAD 时，GraspGen 使用有效深度像素最多的单路目标点云。当前实现一次生成汇总四批、每批 100 个原始候选，按分数排序，再检查末端坐标换算、朝向和夹爪张开范围。地图使用的多视角几何与 GraspGen 使用的单视角点云有不同用途。
+
+cuRoboV2-Fast 求解抓取轨迹，程序复核正运动学、碰撞和实际可派发的路径。抓取动作含接近、进给和抬升，进给后闭爪。抬升后读取执行臂的 Base 夹爪编码器计数。在 300 至 10000 之间（含两端）判为持物，超过 10000 判为空爪，低于 300 用腕部图像请求 Decisions 判断。确认持物之后，程序才把本次实例的碰撞几何绑定到夹爪，用于携物规划。
+
+交付证据随目标而变。投盒以在绑定释放点的实测全开回执登记物体及目标盒 ID，撤退另行核验。桌面放置还会通过新观测找回原物体，检查落点与承托。加工任务可把 prepare_unpack、vla_unpack、verify_unpack 作为额外的显式技能加入图中。
+
+主要入口
+  skill_catalog/choose_arm/contract.json　同臂搬运的选臂前提
+  src/luna_mujoco/algorithms.py:464　按是否有 CAD 选择候选来源
+  src/luna_mujoco/demo_grasp.py:61　准备及筛选 GraspGen 候选
+  src/luna_mujoco/algorithms.py:870　批量评估候选和完整抓取轨迹
+  src/luna_mujoco/core/manipulation.py:9　目标、目的地、臂、代次、观测、地图和参数绑定
+  src/luna_mujoco/runner.py:1461　抓取派发与实测回执
+  src/luna_mujoco/gripper.py:16　夹爪编码器计数的区间
+  src/luna_mujoco/runner.py:1259　抬升后持物核验与持物碰撞模型
+  src/luna_mujoco/runner.py:1510　放置执行与撤退
+  src/luna_mujoco/runtime/task_ledger.py:135　按绑定的释放回执登记入盒
+
+
+图 5　一次已归档的逐件投盒任务
+
+可以指着头部画面讲解。初始桌面上有两件黑色工件，第一轮选中靠右的 ID 1。右臂 B 在右侧盒 ID 4 的绑定释放位姿实测开爪，60.1 秒登记第一件交付。Agent 使用释放后的观测更新回位所需的局部地图，回到观测位并重新查看桌面，第二轮选中 ID 6。第二件交付回执出现在 118.9 秒。再次回位后，新的观测报告 EMPTY_CONFIRMED，程序核对两条交付记录和双臂实测姿态，在 137.1 秒结束任务。
+
+本次调用记录包含 1 次 compile_task、2 次 locate_and_assign_instances。两次抓后实测开度分别为 4939 和 4911，均落在直接判定持物的区间。两次入盒时的实测开度都是 10049。入盒回执记录了目标盒、释放位姿和开爪反馈，这一实验将盒内最终精确落点标为未测量。图下方的秒数是各事件距任务开始的时间，属于这一轮仿真。
+
+归档位置
+  data/experiments/b2c4000b53274e07bde67dfc9d2167ea/
+  manifest.json、result.json　仿真模式、终态、完成 ID、双臂回位和完成证据
+  events.jsonl　两条 container_entry_confirmed、source_survey 和最终 run_end
+  model_calls/calls.jsonl　模型调用目的和次数
+  observations/frame-0001.json、frame-0003.json、frame-0005.json　图 5 的三幅头部画面
+  observations/labels-00022.json、labels-00290.json　前两张头部图上所选实例框的帧内坐标
+  图 3 的三幅视图取自 frame-0001，对应头部 3、左腕 2、右腕 1。
+
+文件格式
+  Tianji-Agent-architecture.pdf　五页 16∶9 演示图册
+  PNG/　五张 2560 × 1440 图片，可直接插入幻灯片
+  SVG/　五张矢量图，文字与连线可在矢量编辑器中调整
+

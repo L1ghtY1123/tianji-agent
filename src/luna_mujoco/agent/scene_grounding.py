@@ -132,11 +132,11 @@ def landing_witness(value, groups, target_id):
 
 
 def _validate_assignment(answer, current, selector_map, entities, inspect_source, evidence):
-    names, used_ids = set(), set()
+    categories, used_ids = {}, set()
     accounted = [*answer['reject'], *answer['hold']]
     for row in answer['groups']:
         name, members, old = row['group'], row['members'], row['history']
-        if name in names or not members or not set(members) <= current.keys():
+        if name in categories or not members or not set(members) <= current.keys():
             raise VisualDecisionError('invalid_responses_instance_group', evidence=evidence)
         if len({current[k].camera_id for k in members}) != len(members) or len({current[k].scene_quote for k in members}) != 1:
             raise VisualDecisionError('incompatible_responses_group_members', evidence=evidence)
@@ -144,13 +144,15 @@ def _validate_assignment(answer, current, selector_map, entities, inspect_source
             raise VisualDecisionError('duplicate_responses_history_assignment', evidence=evidence)
         if old in entities:
             used_ids.add(old)
-        names.add(name)
+        categories[name] = current[members[0]].scene_quote
         accounted.extend(members)
     if sorted(accounted) != sorted(current):
         raise VisualDecisionError('responses_box_accounting_mismatch', evidence=evidence)
     for key, assigned in answer['selector_groups'].items():
-        if not set(assigned) <= names or len(set(assigned)) != len(assigned):
+        if not set(assigned) <= categories.keys() or len(set(assigned)) != len(assigned):
             raise VisualDecisionError('invalid_responses_role_group', evidence=evidence)
+        if any(categories[name] != selector_map[key].scene_quote for name in assigned):
+            raise VisualDecisionError('role_instance_category_mismatch', evidence=evidence)
         if selector_map[key].selection.binding_mode == 'once' and len(assigned) > 1:
             raise VisualDecisionError('ambiguous_responses_single_role', evidence=evidence)
     if inspect_source and answer['source_state'] == 'NOT_REQUESTED':
@@ -189,10 +191,6 @@ def initial_scene_assignment(plan, capture, evidence, box_instances, role_instan
               'source_state': source_state, 'request_hash': evidence['request_hash'], 'purpose': 'compile_task',
               'observation_id': capture['observation_id'], 'generation': capture['generation']}
     _validate_assignment(answer, current, {s.ref: s for s in plan.task_selectors}, {}, survey, evidence)
-    for selector in plan.task_selectors:
-        for name in roles[selector.ref]:
-            if current[groups[name]['members'][0]].scene_quote != selector.scene_quote:
-                raise VisualDecisionError('initial_role_instance_category_mismatch', evidence=evidence)
     return answer
 
 
@@ -253,11 +251,11 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         rules += 'There is no prior ID. Each group is a list of labels. Put ambiguous labels and excluded receiving-bin contents in hold. '
     rules += (
         'Match each active prior ID at most once using dated images, motion receipts and current pixels. Missing old IDs are normal. '
-        'NEW means an observed instance without a matching ID in active_history. Previously visible unselected batch inputs '
-        'may still lack IDs. Use NO_BIND for genuinely ambiguous identity or an item in the receiving bin. '
+        'NEW means a currently measured instance without a match in active_history. Previously registered batch members '
+        'retain their own ID before and after another member is moved. Use NO_BIND for genuinely ambiguous identity or an item in the receiving bin. '
         'The head view establishes left/right. The wrist name does not identify a bin. '
         'Assign groups to requested roles according to source, containment and order. For a collection rank eligible inputs '
-        'only, best pick first. Exclude the receiving bin contents. Keep a once-bound role matched to the same old ID. '
+        'for all matches, best pick first. For an explicit count respect the requested quantity. Exclude the receiving bin contents. Keep a once-bound role matched to the same old ID. '
         'When checking the landing of a specific target, look for its moved ID anywhere. An absent or ambiguous role has an empty list. '
         'HAS_MATCH means a source target is visible even if it cannot be localized. EMPTY_CONFIRMED requires the entire '
         'source to be visible and empty of matching inputs. Otherwise use NOT_COVERED. Return compact JSON.')
@@ -343,6 +341,20 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
                 'generation': capture['generation']}
 
     return client.request(payload, capture, purpose, parse)
+
+
+def task_role_groups(assignments, selectors, remaining_count=None):
+    """Return the measured candidates named by each role in their requested order."""
+    groups = {}
+    for selector in selectors:
+        names = assignments['selector_groups'][selector.ref]
+        if selector.selection.quantifier == 'count':
+            limit = selector.selection.quantity
+            if remaining_count is not None:
+                limit = min(limit, remaining_count)
+            names = names[:limit]
+        groups[selector.ref] = names
+    return groups
 
 
 def resolved_roles(assignments, selectors, group_ids, bound_refs):

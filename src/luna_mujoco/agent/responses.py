@@ -243,7 +243,8 @@ class ResponsesCompiler(VisualAPI):
                 'This is a fresh task. In the same response group visible boxes by physical instance number, '
                 'at most one box per camera per instance. Use the head to resolve left/right and the wrists for detail. '
                 'Keep identical-looking separate objects distinct. Assign the matching numbers to each selector, respecting '
-                'source, ordinal and region. Preserve requested order; for all with no stated order put the most accessible first. '
+                'source, ordinal and region. List every identifiable match for all and at most the requested number for count. '
+                'Preserve requested order; when unspecified rank the most accessible first. '
                 'scope=all requires HAS_MATCH, EMPTY_CONFIRMED only for a fully visible empty source, or NOT_COVERED. '
                 'For every other scope use NOT_REQUESTED. The program allocates permanent IDs after measuring masks.')
         else:
@@ -272,14 +273,16 @@ class ResponsesCompiler(VisualAPI):
                                  'properties': ranked, 'required': list(ranked), 'additionalProperties': False})
         schema['$defs']['SelectionRule'] = {'anyOf': variants}
         selector = schema['$defs']['TaskSelector']
-        optional = ('initial_visibility', 'segmentation_aliases', 'appearance_constraints',
-                    'geometry_policy', 'geometry_policy_instruction')
+        for field in ('geometry_policy', 'geometry_policy_instruction'):
+            selector['properties'].pop(field, None)
+        selector['required'] = [key for key in selector['required'] if key in selector['properties']]
+        optional = ('initial_visibility', 'segmentation_aliases', 'appearance_constraints')
         if combine_instances:
             optional += ('segmentation_prompt', 'proposal_refs')
             selector['properties']['segmentation_prompt'] = {'anyOf': [{'type': 'null'}, selector['properties']['segmentation_prompt']]}
             selector['properties']['proposal_refs'] = {'anyOf': [{'type': 'null'}, selector['properties']['proposal_refs']]}
         options = {key: selector['properties'].pop(key) for key in optional}
-        selector['properties']['options'] = {'description': 'Null for visible, default geometry and no extra appearance or aliases. Otherwise supply overrides.',
+        selector['properties']['options'] = {'description': 'Null for visible subjects with no extra appearance constraints or aliases.',
             'anyOf': [{'type': 'null'}, {'type': 'object', 'properties': options,
                                          'required': list(options), 'additionalProperties': False}]}
         selector['required'] = [key for key in selector['required'] if key not in optional] + ['options']
@@ -380,10 +383,8 @@ class ResponsesCompiler(VisualAPI):
             validation_catalog = deepcopy(catalog)
             final_facts = {}
             if result.task.supported:
-                if result.task.completion_pose:
-                    pose_fact = {'initial': 'at_initial_pose',
-                                 'observation': 'observation_pose_ready'}[result.task.completion_pose]
-                    final_facts[pose_fact] = True
+                if result.task.completion_pose == 'observation':
+                    final_facts['observation_pose_ready'] = True
                 if 'verify_task_completion' in validation_catalog:
                     validation_catalog['verify_task_completion']['requires'].update(final_facts)
                     final_facts['task_verified'] = True
@@ -479,9 +480,6 @@ class ResponsesCompiler(VisualAPI):
                 validate_control_flow(result)
                 revision_allowed = False
                 for entity in result.task_selectors:
-                    if (entity.geometry_policy in {'unknown_obb', 'unknown_tsdf'}
-                            and entity.geometry_policy_instruction not in context['instruction']):
-                        raise ValueError('geometry_policy_instruction_not_supplied:' + entity.ref)
                     if entity.ref in context['configured_regions']:
                         raise ValueError('configured_region_is_not_visual_entity:' + entity.ref)
                 for declared in result.declared_objects:

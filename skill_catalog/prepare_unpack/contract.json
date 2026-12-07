@@ -35,8 +35,7 @@
     "observation_map_ready": false,
     "observed": false,
     "views_ready": false,
-    "scene_ready": false,
-    "at_initial_pose": false
+    "scene_ready": false
   },
   "captures_observation": false
 }

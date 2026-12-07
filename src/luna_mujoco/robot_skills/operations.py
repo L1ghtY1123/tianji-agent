@@ -22,6 +22,7 @@ from ..demo_transfer_verification import (
 )
 from ..observation_motion import source_view_evidence
 from ..placement import observed_object
+from ..robot_errors import joint_feedback_matches
 from ..runner import Runner
 from ..skills import Registry
 from .container_geometry import container_transport_region
@@ -106,10 +107,9 @@ class RobotOperations(ProcessingSkills, Runner):
                 or current.get('generation') != self.state.get('generation')):
             raise ValueError('grasp_view_changed')
         for arm in ('A', 'B'):
-            measured = np.asarray(capture.get('arms', {}).get(arm, {}).get('joints_rad'), float)
-            live = np.asarray(current.get('arms', {}).get(arm, {}).get('joints_rad'), float)
-            if (measured.shape != (7,) or live.shape != (7,) or not np.isfinite(measured).all()
-                    or not np.isfinite(live).all() or not np.allclose(live, measured, atol=np.deg2rad(1), rtol=0)):
+            measured = capture.get('arms', {}).get(arm, {}).get('joints_rad')
+            live = current.get('arms', {}).get(arm, {}).get('joints_rad')
+            if not joint_feedback_matches(live, measured):
                 raise ValueError('grasp_view_changed')
         product_capture = context.get('unpacked_grasp_capture')
         if product_capture is not None and (
@@ -128,13 +128,20 @@ class RobotOperations(ProcessingSkills, Runner):
         result = await super().plan_grasp(snapshot, target, arm, context)
         return {**result, "sampling_evidence": copy.deepcopy(context["sampling_evidence"])}
 
-    def filter_bound_grasps(self, context, observation):
+    async def filter_bound_grasps(self, context, observation):
         binding = self.motion_plan_binding(context, observation=observation)
         generated = context['generated_grasps']
         if (generated['target_id'] != binding.target_id or generated['observation_id'] != observation['observation_id']
                 or generated['generation'] != observation['generation']):
             raise AlgorithmError('stale generated grasp pool', code='planning_stale_evaluation')
-        grasps = self.algorithms.filter_grasp_poses(generated, binding.arm, context['planning_settings'])
+        scope = self.algorithms.table_sweep_scope(self.spatial_memory.scene, observation, context['planning_settings'])
+        from ..cad_support_clearance import certified_pool, source_plane_scope
+
+        if certified_pool(generated):
+            scope['cad_support'] = source_plane_scope(self.spatial_memory.scene, observation, binding.target_id, scope)
+        grasps = await self.call_algorithm(self.algorithms.filter_grasp_poses,
+            generated, binding.arm, context['planning_settings'], table_scope=scope)
+        self.check_generation()
         binding.require_current(self.motion_plan_binding(context))
         context['grasp_sampling_input'] = {'binding': binding, 'placement': copy.deepcopy(context['grasp_placement_request']),
                                            'input': grasp_input_identity(grasps)}
@@ -228,10 +235,7 @@ class RobotOperations(ProcessingSkills, Runner):
             return await self._vla_unpack(context)
         if skill == 'verify_unpack':
             return await self._verify_unpack(context)
-        if skill in {"move_to_observe", "return_to_initial_pose"}:
-            if skill == 'return_to_initial_pose':
-                from .return_pose import return_to_initial_pose
-                return await return_to_initial_pose(self, context)
+        if skill == 'move_to_observe':
             prepare_empty_hand_motion_scene(context, collision=self.spatial_memory.collision_snapshot())
             return {**await self.move_to_observe(context), 'viewpoint': 'configured'}
         if skill == "observe_scene":
@@ -284,7 +288,7 @@ class RobotOperations(ProcessingSkills, Runner):
                     'transport_region': container_transport_region(destination, self.spatial_memory.scene, observation)}
             else:
                 context['grasp_placement_request'] = copy.deepcopy(self._bind_region(observation))
-            context['grasps'] = self.filter_bound_grasps(context, observation)
+            context['grasps'] = await self.filter_bound_grasps(context, observation)
             return context['grasps']
         if skill == "execute_place":
             result = await super().execute(skill, context, arguments)

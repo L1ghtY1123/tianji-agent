@@ -19,6 +19,26 @@ from .visual_identity import mask_box
 TABLE_MEASUREMENT_UNCERTAINTY_M = .006
 
 
+def anonymous_gripper_support(observation):
+    """A head-depth support measurement for jaw motion, independent of collision-map ownership."""
+    identity = {key: observation[key] for key in ('observation_id', 'generation')}
+    head = observation['views']['3']
+    if head.get('robot_mask_source') != 'curobo.perception.RobotSegmenter.get_robot_mask' or 'robot_mask' not in head:
+        return {**identity, 'status': 'unobserved', 'reason': 'head_robot_mask_missing'}
+    excluded = np.asarray(head['robot_mask'], bool).copy()
+    for group in ('identity_masks', 'instance_masks'):
+        for mask in head.get(group, {}).values():
+            excluded |= np.asarray(mask, bool)
+    try:
+        fit = fit_objects_table(head, (0., 0., 1., 1.), excluded, minimum_normal_z=np.cos(np.deg2rad(15.)))
+    except PerceptionError as error:
+        return {**identity, 'status': 'unobserved', 'reason': str(error)}
+    return {**identity, 'status': 'measured', 'source': 'head_depth_ransac_for_gripper_only',
+            'camera_id': '3', 'normal': fit['normal'], 'plane_offset_m': fit['plane_offset_m'],
+            'polygon_xy_m': fit['surface_polygon_world_xy_m'], 'inlier_count': fit['inlier_count'],
+            'uncertainty_m': fit['fit']['distance_threshold_m']}
+
+
 def remeasure_fixed_table(capture, table, dated, head_masks):
     """Measure the stationary support surface without assigning an unresolved silhouette a track ID."""
     from .temporal_geometry import unchanged_mask_rgbd
@@ -99,8 +119,7 @@ class DemoPerception(Perception):
         for group in groups:
             entity = (entities or {}).get(group[0].get('entity_id'), {})
             diameter = None
-            if (self.cad_resolver and entity.get('kind') == 'bin'
-                    and (entity.get('geometry_policy') or {}).get('mode') not in {'unknown_obb', 'unknown_tsdf'}):
+            if self.cad_resolver and entity.get('kind') == 'bin':
                 records = self.cad_resolver.matching_models(entity)
                 if len(records) == 1 and (records[0].get('placement_support') or {}).get('kind') == 'interior_floor':
                     geometry = self.cad_resolver.catalog.geometry(records[0]['mesh_key'])
@@ -142,13 +161,17 @@ class DemoPerception(Perception):
 
     def _table_for_entities(self, capture, hint, entities, reference, detections, *, background_points=()):
         reference_id = (reference or {}).get('observation_id')
+        if not any(entity.get('kind') == 'table' for entity in entities.values()):
+            # A measured lift reference does not own a collision layer or any head-depth pixels.
+            self.demo_tables = {'source_observation_id': capture['observation_id'], 'primary_table_id': None, 'tables': {}}
+            return super()._table_for_entities(capture, hint, entities, reference, detections)
         cached = (self.demo_tables or {}).get('tables', {})
         # A map-only use of this frame may have retained the older collision measurement.
         needs_visual_fit = any(
             identifier in cached and cached[identifier].get('measurement_observation_id') != reference_id
             and (reference or {}).get('identity_references', {}).get(identifier, {}).get('observation_id') == reference_id
             for identifier in hint.get('fixed_table_landing_ids', ()))
-        if self.demo_tables is None or self.demo_tables['source_observation_id'] != reference_id or needs_visual_fit:
+        if not cached or self.demo_tables['source_observation_id'] != reference_id or needs_visual_fit:
             measurement = capture
             historical = reference_id != capture['observation_id']
             if historical:
@@ -249,6 +272,8 @@ class DemoPerception(Perception):
         observation.update(object_memory_snapshot=deepcopy((reference or {}).get('object_memory_snapshot', {})),
                            demo_mapping=True, demo_tables=deepcopy(self.demo_tables))
         tables = observation['demo_tables']['tables']
+        if not tables:
+            observation['anonymous_gripper_support'] = anonymous_gripper_support(observation)
         for identifier in hint.get('fixed_table_landing_ids', ()):
             if len(tables) == 1 and identifier in tables:
                 check = remeasure_fixed_table(observation, tables[identifier],

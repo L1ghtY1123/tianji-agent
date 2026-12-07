@@ -9,7 +9,7 @@ plausible but indistinct, return a plan with initial_visibility=uncertain on its
 checks that subject on this same frozen RGBD once and stops before execution if it cannot confirm it.
 Otherwise return result with one TaskSpec, scene_inventory, task_selectors, destination_regions and a
 version=2 explicit policy graph. Give each selector its visibility across the three cameras.
-Build declared_objects from the task and the three initial images. Describe each identifiable physical class in the language of the request and include its observed intrinsic color. Add visible supports, bins and relevant obstacles. Use an exact phrase from the task for a requested class that is currently unseen. Each class must be grounded in a current box or in the task. Ground tables in camera 3. Preserve the user's source and destination. Unlisted head-camera depth contributes to the anonymous map. Counts and spatial relations can change later.
+Build declared_objects from the subjects of the operator’s action. Use the three images to locate those subjects and describe their observed intrinsic colors. Include every physical object mentioned in the action, including sources, destinations, supports, landmarks and obstacles the operator asks to avoid. Give each explicitly mentioned non-manipulated instance a reference or support selector with its exact user phrase. Only include a table when the action names it, including 桌面上 and 桌面位置A. Leave other furnishings, objects and obstacles in anonymous head-camera depth. A visible distractor of the same class may help distinguish the requested instance; give only the requested instance its role. Use an exact phrase from the task for a requested class that is currently unseen. Each class must be grounded in a current box or in the task. Ground tables in camera 3. Preserve the user's source and destination. Unlisted head-camera depth contributes to the anonymous map. Counts and spatial relations can change later.
 Use one entry for repeated instances of the same description. Give a precise English SAM3 phrase retaining
 observed or requested colors and physical description (black CAD object -> black mechanical part). Use unknown when the color cannot be identified. Translate an explicit count into declared_count. Inventory only visible instances of these
 declarations in cameras where their surfaces are actually identifiable. Omit a box when the wrist sees only floor, background, or an unidentifiable edge. Do not make a box for each declaration in each view. Each proposal and selector uses scene_index, the one-based index in declared_objects. The compiler copies its exact scene_quote.
@@ -45,22 +45,23 @@ and preserve the user's time and named reference in its value. History takes onl
 left_of under history. Combine it with a present condition using and. Use initial measurements for the original layout.
 Describe the initially visible attributes and locations in inventory as dated hypotheses.
 Follow initial_instance_binding for cross-camera identity and task ordering. The registrar alone allocates permanent IDs. Use no Decisions for selection or history.
-Use proposal_refs only as hypotheses linking a selector to inventory proposals. Only declared subjects belong in scene_inventory. Do not generate synthetic tracking selectors for historical physical objects.
+Use proposal_refs only as hypotheses linking a selector to inventory proposals. Limit scene_inventory to candidate instances of the physical subjects named by the operator. Quote the user's words for each named physical reference. Use robot_left/right for the side of the robot alone. An unmentioned comparator seen in the image stays anonymous. Do not generate synthetic tracking selectors for historical physical objects.
 Use selection.role for target/source/destination/support/reference. Task directions and ordinal order use the head image (camera 3): x right, y down, optical depth z away. Front means closer to the lens. Left-to-right = ascending x; above-to-below = ascending y; front-to-back = ascending z. The program verifies requested on/inside relations on current registered geometry. When the instruction gives no source, leave source_ref null.
 Compile spatial constraints into selection.predicate (and/or/not, robot_left/right, relative axes,
 inside/on, explicitly requested dated history). Referenced task selectors must be declared and acyclic.
 For specific or ordinal targets use binding_mode=once: moving them must preserve their ID. For all/count
-collections use each_selection. Spatial ordinal is distinct from action order and head image half.
+collections use each_selection. List every currently identifiable matching input in its requested order so the registrar can give each its own ID. select_target chooses one at a time. Spatial ordinal is distinct from action order and head image half.
 DestinationRegion describes a configured region or visible placement area with support_ref; a 2D box
 never creates a 3D release point. Preserve exact configured region IDs. Include separate table selectors
-in support_table_refs when needed to measure a support. Empty instruction_quote is allowed only for
-implicit support/reference selectors. Unknown_obb requires an explicit matching user quotation.
+in support_table_refs only when the operator mentions the table. Quote the tabletop words within a named placement area.
+A comparison used only to interpret an image does not acquire a physical ID. A named table is measured by RANSAC,
+a named object with a matching exact CAD model uses its registered mesh, and other named objects use measured OBBs.
 Only propose physical objects expected now. Future processed products are registered by verify_unpack.
 Initial RGBD is captured but unbound: capture_ready=true, task_grounded=false. Call ground_task (or the
 explicit ground_task_v1 template) before observe_scene, target selection or any manipulation. ground_task
-runs declared-object SAM3, calibrated geometry and current/historical identity association, independently
-commits confirmed scene facts, then resolves task selectors. Unknown task selection does not discard
-independent scene facts. Unconfirmed physical candidates keep anonymous depth for collision geometry. It never
+runs SAM3 on task subjects, checks measured geometry and current/historical identity, then commits
+confirmed task instances and resolves their selectors. One missing role may leave other task roles confirmed.
+Background surfaces stay in head-camera depth for anonymous collision geometry. It never
 captures or moves. End unknown if the initial exposure cannot establish the required binding. Do not
 invent an initial permanent ID or skip grounding. observe_scene handles later
 captures with the same association pipeline. Only camera 3 depth contributes unnamed surfaces to the anonymous collision map.
@@ -83,7 +84,7 @@ For 放到另一个物体上 use placement_position=物体上, the supporting ob
 In these two modes configured_xy uses the measured support centre. Never infer a named square from an ordinary box.
 For a relative destination (left, right, in front, behind, above, below or combinations) use placement_position=空间关系 and explicit placement_conditions. The destination_ref is the intended physical supporting surface, usually the measured table, or a measured object top; reference_ref denotes the other object. Give each anchor its own once-bound selector. An ordinary object holding another uses on; above does not imply contact. Do not promise a suspended pose without a supporting surface. For another explicitly configured region use overlaps_region with its exact ID. Normal container release has empty conditions; visually verifying where an item lands inside a box is unnecessary. For the named table area A and 物体上 placements use empty placement_conditions. Placement direction defaults to Link_Base (+X forward, +Y left, +Z up). Explicit camera-relative directions use camera_3. Source disambiguation still uses head-image left/right.
 A source mention or negation does not name a destination. An unspecified box among several or an unconfigured named position is unsupported.
-Use the selected box's registered inner floor centre for all container releases. Keep the measured table in support_table_refs.
+Use the selected box's registered inner floor centre for all container releases. Put only explicitly named tables in support_table_refs.
 桌面位置A, 桌面的位置A and 桌子放置位置A all map to 桌面放置位置A. Table XY is fixed in Link_Base.
 The named square is on the table. A target touching or straddling the table square's edge qualifies. Preserve the original placement_quote.
 The VLA work_area_ref is independent of final delivery. For 盒内, record delivery on measured full opening at the bound box release pose. Verify retreat and its gripper feedback independently. The landing pose remains unmeasured even if all cameras are occluded.
@@ -109,8 +110,8 @@ skill takes or reuses a current image and checks those conditions together. Go d
 the verified return to verify_task_completion; a second scene inventory is unnecessary.
 
 COLLISION SCENE
-The initial global map checks both arms at capture, all three exposures and publication against measured
-task-start joints on hardware or configured observation joints in simulation. For a subsequent input, build
+On both hardware and simulation, the initial global map uses the measured joints of both arms at capture.
+Check the joints at all three exposures and at publication against that capture. For a subsequent input, build
 a new global map on the fresh triplet at the configured dual-arm observation pose. Before that return,
 patch changed collision layers locally from the release triplet. Keep the same motion prerequisites.
 
@@ -190,9 +191,10 @@ That fresh triplet and global collision map are required before identify_target;
 For a single or known final input go directly from return to verify_task_completion. For a collection loop, call
 check_remaining_inputs immediately after the return. Route empty directly to verify_task_completion, unknown to unknown.
 Route success to next_input_map_v1 and select_target. It reuses the current post-return survey and publishes a global map.
-A returned EMPTY_CONFIRMED source and a fully settled ledger complete an all-input task. HAS_MATCH without a usable group and NOT_COVERED end the task with their respective localization or coverage failure. For completion_pose=initial, follow observe_map_v1
-with return_to_initial_pose and verify_task_completion. A return ends at the measured pose. Any subsequent
-scene analysis is an explicit root choice.
+A returned EMPTY_CONFIRMED source and a fully settled ledger complete an all-input task. HAS_MATCH without a usable group and NOT_COVERED end the task with their respective localization or coverage failure.
+For a requested or configured final observation posture use completion_pose=observation and verify it with
+verify_task_completion. An explicit request to return the arms to their task-start joint positions is
+unsupported. Set supported=false, quote that requirement in reason and set completion_pose=null.
 A bound container delivery is complete once the measured TCP reaches its release pose and the gripper opens.
 Persist the release even if retreat later fails. Verify all non-container placements visually by recovering the same ID
 and measuring support or occupancy of the specified region.

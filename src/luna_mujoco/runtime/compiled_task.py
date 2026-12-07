@@ -60,7 +60,8 @@ def bind_compiled_task(plan, registration, memory_entities):
     support_ref = plan.task.work_area_ref or plan.task.destination_ref
     proposals = {entity.ref: entity for entity in plan.task_selectors}
     if support_ref not in proposals or proposals[support_ref].kind != 'table':
-        support_ref = next(iter(plan.support_table_refs), None)
+        support_ref = next((ref for ref in (*plan.support_table_refs, plan.task.source_ref)
+                            if ref in identifiers and ref in proposals and proposals[ref].kind == 'table'), None)
     objects = {'source_id': task.source_ref, 'support_id': identifiers.get(support_ref),
                  'entity_ref_bindings': identifiers,
                  'destination_id': task.destination_ref, 'work_area_id': task.work_area_ref,

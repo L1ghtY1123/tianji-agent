@@ -7,6 +7,7 @@ import httpx
 from .gripper import position_state
 from .base_client import BRIDGE_PATH
 from .base_transport import base_client, base_origin
+from .robot_errors import joint_drift_within_limit
 
 
 class SimulationSceneClient:
@@ -118,7 +119,7 @@ class SimulationSceneClient:
                     if (len(actual) == len(goals[arm]) and all(math.isfinite(v) for v in actual)
                             and opening == 'fully_open'):
                         errors[arm] = max(abs(q - ref) for q, ref in zip(actual, goals[arm], strict=True))
-                if len(errors) == 2 and max(errors.values()) <= math.radians(1):
+                if len(errors) == 2 and joint_drift_within_limit(math.degrees(max(errors.values()))):
                     self._require_idle(current)
                     return {**scene, 'robot_reset': True, 'joint_error_rad': errors,
                             'reset_world_revision': current['world_revision']}

@@ -56,7 +56,9 @@ def measured_object_region(observation, identifier):
     centered = surface - surface.mean(axis=0)
     _, _, vectors = np.linalg.svd(centered, full_matrices=False)
     normal = vectors[-1]
-    if abs(normal[2]) < np.cos(np.deg2rad(5)):
+    if normal[2] < 0:
+        normal = -normal
+    if normal[2] < np.cos(np.deg2rad(5)):
         raise ValueError('placement_horizontal_surface_unobserved:' + identifier)
     lower, upper = surface[:, :2].min(0), surface[:, :2].max(0)
     if np.any(upper - lower < .02):
@@ -71,6 +73,8 @@ def measured_object_region(observation, identifier):
             'support_entity_id': identifier, 'observation_id': observation['observation_id'],
             'generation': observation['generation'], 'floor_z_m': height, 'position_world_m': position,
             'region_polygon_world_xy_m': polygon,
+            'normal': normal.tolist(),
+            'plane_offset_m': -float(normal @ surface.mean(axis=0)),
             'measured_support_xy_m': surface[:, :2].tolist(),
             'support_sample_distance_m': SURFACE_SUPPORT_DISTANCE_M,
             'support_scope': 'observed_horizontal_surface_only_not_mass_or_stability_certificate'}}

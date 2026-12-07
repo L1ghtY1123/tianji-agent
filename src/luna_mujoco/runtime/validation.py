@@ -196,8 +196,7 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
     if single_transfer:
         for scope in (data, *data['subgraphs']):
             for node in scope['nodes']:
-                skill = node.get('skill')
-                if (skill == 'capture_scene' or skill == 'observe_scene'
+                if (node.get('skill') == 'observe_scene'
                         and node['arguments'].get('capture_mode', 'reuse_current') != 'reuse_current'):
                     issues.append('single_transfer_forbids_recapture:' + node['id'])
     if issues:

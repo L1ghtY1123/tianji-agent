@@ -1,5 +1,7 @@
 > 2026-11-17：Agent 仅通过 HTTP/RPC 调用算法；应用镜像不安装算法 SDK。所有服务端算法计算和部署由独立算法项目管理。
 
+[天机双臂机器人的 Agent 架构与技能手册](docs/agent-base-simulation-skills.md) 涵盖真机与仿真接入、规划与建图，以及全部 23 个运行时技能。
+
 ## Responses 调用与任务验收
 
 控制台只需输入任务，例如「把左侧盒子中的粉色物体放到桌面位置 A」。首轮 Responses 结合三张图建立物体清单。来源、目的地、先后顺序和条件由任务指令指定，未标记的 A 区使用控制台配置。
@@ -17,7 +19,7 @@
 
 首帧无历史 ID 时，Responses 按物体汇总头部、左腕、右腕的框与可见性。实例编号在各自类别内使用，Agent 展开为逐相机证据并核对角色。技能的参数约束由 Responses 输出 schema 定义。工作台读取状态、数据库检查点与任务结束时生成完整的记忆快照，逐事件的算法输入输出仍独立归档。
 
-整项验收由根图的 `verify_task_completion` 核对。指定 ID 或数量时检查哪些已完成。逐个清台时，每件交付后双臂回观测位。每个关节都在目标 3° 以内时可直接复用当前视角，否则由 Base 执行并确认回位。真机和仿真走同一 Base 接口，双臂位置点列使用 `position_dispatch=sequential`，A 接受后下发 B。Agent 通过 cuRobo 校验控制器的 20 ms 点列和两臂独立进度时的间距。Base 负责下发、设备状态核对与到位回执。复用观测、下发前复核起点和全局建图曝光匹配都使用每关节 0.5° 的容差。随后一次三图 Responses 同时给出来源覆盖、当前实例及顺序。只有本轮来源完整可见且余件为零才能确认清空。用户明确要求独立视觉分支时，graph 引用任务中的条件原文。普通投盒后继续下一件沿用该件的交付成功结果。
+整项验收由根图的 `verify_task_completion` 核对。任务图支持的回位目标是工作台配置的观测位。明确要求双臂回到任务开始时关节位置的指令按不支持处理。指定 ID 或数量时检查哪些已完成。逐个清台时，每件交付后双臂回观测位。每个关节都在目标 3° 以内时可直接复用当前视角，否则由 Base 执行并确认回位。真机和仿真走同一 Base 接口，双臂位置点列使用 `position_dispatch=sequential`，A 接受后下发 B。Agent 通过 cuRobo 校验控制器的 20 ms 点列和两臂独立进度时的间距。Base 负责下发、设备状态核对与到位回执。普通轨迹到位、复用观测、下发前复核起点和全局建图曝光匹配都使用逐关节 1° 容差（含边界）。随后一次三图 Responses 同时给出来源覆盖、当前实例及顺序。只有本轮来源完整可见且余件为零才能确认清空。用户明确要求独立视觉分支时，graph 引用任务中的条件原文。普通投盒后继续下一件沿用该件的交付成功结果。
 
 每件任务记录原件 ID、要求的来源、取件时的实测来源、对应的搬运及放后结果。例如左盒粉件到 A，要能核对从左盒取了原件、确实释放、原件在桌面 A。指定两件时，第一件满足这些条件只完成第一项。
 
@@ -35,7 +37,7 @@
 
 普通新任务用一次 Responses 输出 graph、初始三图框、同物分组和角色顺序。有活动历史 ID 时独立比对编号图和历史参考，初始按数量原地结束时独立核验计数。后续有新定位需求的帧在一次请求中输出框和归属。对给定的首帧候选框逐一分组、拒绝或暂缓。后续新帧直接按物理实例返回每路可见框。每组至多包含每路相机的一个框，再匹配一个活动 ID、声明新物体或暂不绑定。一个历史 ID 在一帧内只能使用一次。放后观测可以参考已执行的开爪记录，实际落点由当帧证据确认。必要证据不足时，graph 结束并保留诊断。每个视角保留 RGB 掩码，独立达到 30 个有效点且深度覆盖至少 50% 的视角提供点云。
 
-任务初始化时建立一次完整的全局碰撞场景。真机和仿真均以本次同步采集的双臂实测关节为全局建图参考。各相机曝光和发布时逐关节与采集的偏差最多 0.5°（含边界）。每件释放后先用释放帧建立避障局部图，再核对观测位。双臂静止且每个关节偏差均在 3° 以内（含边界）时直接记录到位，任一关节超出范围时规划并执行回位。Base 确认回位动作完成后即可使用该视角；随后若发生新动作则需要重新取得有效观测。回位前的局部图按数据库移动记录和显式失效记录更新实例层。其余已建模物体按 ID 沿用父图，匿名障碍由当帧头部深度更新。静态桌面沿用已发布 cuboid；只有目视核验桌面落点才需要当前桌面测量。该测量不触发桌面碰撞层失效。逐个清台在每次交付回位后采集新三图。同一次 Responses 返回各实例的三路框、相关历史 ID、来源覆盖和余件顺序。来源完整可见且没有余件时结束循环。局部更新关联同一实验、同一代次的上一版地图，补入当前可见的障碍和空间体素。未见且无移动记录的物体沿用原碰撞层。操作或观测已使位置失效的物体保留旧障碍并等待重测。首次建图必须发布全局底图。超差或缺少关节反馈时报告采样环节、机械臂和关节。
+任务初始化时建立一次完整的全局碰撞场景。真机和仿真均以本次同步采集的双臂实测关节为全局建图参考。各相机曝光和发布时逐关节与采集的偏差最多 1°（含边界）。每件释放后先用释放帧建立避障局部图，再核对观测位。双臂静止时，按每条臂的最大关节偏差判断。两臂都在 3° 以内（含边界）时直接记录到位，只有一臂超出时只规划并执行该臂的回位，两臂都超出时执行双臂回位。Base 确认回位动作完成后即可使用该视角；随后若发生新动作则需要重新取得有效观测。回位前的局部图按数据库移动记录和显式失效记录更新实例层。其余已建模物体按 ID 沿用父图，匿名障碍由当帧头部深度更新。静态桌面沿用已发布 cuboid；只有目视核验桌面落点才需要当前桌面测量。该测量不触发桌面碰撞层失效。逐个清台在每次交付回位后采集新三图。同一次 Responses 返回各实例的三路框、相关历史 ID、来源覆盖和余件顺序。来源完整可见且没有余件时结束循环。局部更新关联同一实验、同一代次的上一版地图，补入当前可见的障碍和空间体素。未见且无移动记录的物体沿用原碰撞层。操作或观测已使位置失效的物体保留旧障碍并等待重测。首次建图必须发布全局底图。超差或缺少关节反馈时报告采样环节、机械臂和关节。
 
 每次实验使用独立的 SQLite 实例库，第一个实例 ID 为 1，历史回放按运行 UUID 区分。
 
@@ -109,7 +111,7 @@ observe_scene 的实时状态显示分割、桌面与候选几何、跨时刻身
 - **attachment**：抬升成功且确认持物后建立；持物模型随臂、抓取变换、场景版本绑定。
 桌面位置 A 使用基座固定 XY，入盒释放使用已配准盒子的内底面中心，实测支撑几何用于点位准入与碰撞检查，桌面释放时保持闭爪实测朝向。容器释放时夹爪 TCP 的 +Z 从基座 +X 朝 −Z 下倾，控制台可设 0° 到 90°，默认 45°。入盒时左臂 A 的 TCP +X 沿基座 −Y，右臂 B 的 TCP +X 沿基座 +Y。任务启动时冻结设置。夹爪指端 TCP 的释放 Z 等于实测桌面 Z 或盒口最高点 Z，加上抓取前测得的目标物体竖直高度，再加控制台冗余（默认 20 mm）。选臂与放置规划使用同一释放点。规划与执行按实际抓姿检查夹爪、持物和环境碰撞，目标或轨迹碰撞则停止。开爪时核对实测指端 TCP 与绑定的目标 XYZ，三维位置容差为 5 mm。
 - 当前注册 23 个任务技能。参数、前提和结果见 `skill_catalog/`。
-- **抓取碰撞一致性**。官方三段式接口按执行臂临时排除两侧 Link3 夹指和 Link4 连杆，接近段恢复，调用返回或异常时再次恢复。实际命令逐段检查环境、另一臂、非接触部件和目标接触条件。第三段完成后执行 verify_grasp，通过后建立 OBB/CAD attachment，回执绑定物体、执行臂、任务、采集和场景。
+- **抓取碰撞一致性**。选中目标始终参与环境碰撞；抓放阶段使用双方夹爪的 Link3/Link4 接触策略。实际命令逐段检查环境、另一臂、非接触部件和目标接触条件。第三段完成后执行 verify_grasp，通过后建立 OBB/CAD attachment，回执绑定物体、执行臂、任务、采集和场景。
 - **夹爪实测反馈**。位置、开合结果和到位回执来自 Base，抓后持物判断使用实际反馈与 RGBD。规划终点使用 cuRoboV2-Fast FK 核对关节轨迹和目标位姿；本地夹爪宽度预测及旧放置配置筛查已移除。
 - **轨迹**：调用官方 cuRoboV2-Fast v0.9.0（42498cf4），统一启用 GPU RRT、B-spline TrajOpt 和 TimeOpt。抓取向官方 goalset 提交当前候选，逐次验证实际选中项；已确定的放置目标使用 BatchMotionPlanner、batch=1。放置包含接近、放下及释放后的撤离。
 - **抓取候选**。单次生成的候选按批提交 cuRoboV2-Fast goalset，检查返回的三段轨迹、端点与命令碰撞。耗尽后技能返回失败并终止任务。
@@ -195,7 +197,7 @@ Agent 容器启动时从挂载的前端源码构建回放资源。后端与技�
 
 身份请求明确区分历史观测与当前采集，同帧已核验的放置记录作为关联证据保留。
 
-真机首次建全局图使用任务开始时双臂的实测关节作为参考。采集、各相机曝光和发布时逐关节偏离该参考最多 1°。仿真首次建图使用配置观测位姿作为参考。底图完成后在任何观测位姿都按永久 ID 局部更新。新物体、有移动历史或当前深度明确显示移动的物体更新自身碰撞层。已知模型由 FoundationPose 定位，未知模型使用同一 ID 的一致掩码深度拟合的 OBB。其余沿用原层和几何来源。已移动但看不见的物体保留旧障碍，等待重测。只有本任务自然语言声明并已登记的无 CAD 实例才以选定视图的掩码深度建 OBB。控制台必须填写任务。场景描述选填，需要限定识别类别时填写。声明并登记的物体和实测桌面有各自的碰撞层。头部相机 3 在建图体积内看到的其余有效表面进入匿名 TSDF/ESDF，也参与避碰。腕部深度提供具名实例测量；匿名 TSDF 保留头相机深度。
+真机与仿真首次建全局图都以本次同步采集的双臂实测关节为参考。各相机曝光及建图发布时的反馈逐关节允许偏离 1°（含边界）。底图完成后在任何观测位姿都按永久 ID 局部更新。新物体、有移动历史或当前深度明确显示移动的物体更新自身碰撞层。已知模型由 FoundationPose 定位，未知模型使用同一 ID 的一致掩码深度拟合的 OBB。其余沿用原层和几何来源。已移动但看不见的物体保留旧障碍，等待重测。只有本任务自然语言声明并已登记的无 CAD 实例才以选定视图的掩码深度建 OBB。控制台必须填写任务。场景描述选填，需要限定识别类别时填写。声明并登记的物体和实测桌面有各自的碰撞层。头部相机 3 在建图体积内看到的其余有效表面进入匿名 TSDF/ESDF，也参与避碰。腕部深度提供具名实例测量；匿名 TSDF 保留头相机深度。
 
 Agent 与仿真中的机器人和立柱为灰白色，夹爪和三相机为黑色；Base 常规控制台保留彩色机器人。三相机 Responses 检查场景声明中的外部物体、容器和支撑面。
 
@@ -279,7 +281,7 @@ Responses 只编排已注册技能并填写其任务参数，不能修改技能�
 
 显式视觉分支由 Responses 在图中已声明的选项内选择。初始 prompt 保存已验证的通用编排经验，区分规划失败与部分执行后的不同前提，不保存固定任务图。
 
-抓取第二段及闭合的接触许可限定为当前目标与执行臂两侧 Link3 夹指和 Link4 连杆的配对，球索引从当前机器人配置读取。Link2 全部球参与目标碰撞检查。这些链接与其他环境物体、另一臂、其余部件与目标及自碰撞继续使用原数值检查。
+抓取目标的 CAD、OBB 或体素层从选中到抓取期间保持启用。左右夹爪各自两指的 Link3、Link4 共八条活动连杆使用接触豁免。掌部、Link2 和其他连杆继续检查目标，环境与双臂避碰另行核验。Link2 全部球参与目标碰撞检查。这些链接与其他环境物体、另一臂、其余部件与目标及自碰撞继续使用原数值检查。
 
 整机使用 370 个碰撞球、38 个碰撞连杆。每只夹爪的基座有 3 球，每个 Link3 指腹保留 18 球，每个 Link4 指尖使用 13 球。用 401 个开度核对球伸入夹口的距离和指尖接触面的贴合。两臂离线工作空间使用同一配置和 cuRoboV2-Fast v0.9.0，加载时核对模型指纹。[球体来源及夹爪测量](resources/robot/contact-fit-20261127.json)
 
@@ -319,7 +321,7 @@ Responses 按当前三图、任务角色、历史参考和动作回执分组、�
 ## 2026-11-10 RGBD 操作证据
 
 
-实验归档保存 graph、观测图、时间记忆数据库、空间记忆和原始输入输出。RGBD、掩码、点云及轨迹数组按内容哈希共享，模型请求图片按原始字节共享。事件索引引用已有观测、模型调用和空间快照。机器人反馈随观测与执行数据保存。在 Agent 控制台勾选「录制四视角视频」后，MuJoCo 提供外部、头部、左腕、右腕同帧画面，Agent 保存四个同步 MP4。
+实验归档保存 graph、观测图、时间记忆数据库、空间记忆和原始输入输出。RGBD、掩码、点云及轨迹数组按内容哈希共享，模型请求图片按原始字节共享。事件索引引用已有观测、模型调用和空间快照。机器人反馈随观测与执行数据保存。在 Agent 控制台勾选「录制四视角视频」后，Base 从当前仿真后端（MuJoCo 或无窗口 Isaac）取得外部、头部、左腕、右腕同帧画面，Agent 保存四个同步 MP4，在「实验回放 → 视频」播放。
 
 二值事实判断按较大概率输出结果，P(true)>0.5 为 true，P(true)<0.5 为 false。概率仅作为审计证据，二值平分且无显式选择、拒答或响应无效均记为调用失败。
 
@@ -336,9 +338,9 @@ Responses 按当前三图、任务角色、历史参考和动作回执分组、�
 
 For an unknown object, one generation node combines four native 100-candidate GraspGen batches on the same cloud, sorts all 400 by score, and filters the executing arm’s TCP axes and physical jaw opening before planning. Each cuRoboV2-Fast grasp request contains the configured grasp_goalset_size ranked candidates. Fully rejected candidates are removed, later batches remain available, and the first grasp that passes all numerical checks ends planning. After a confirmed table release, voxel geometry retains its occupied cells with stale provenance until graph-controlled RGBD remapping.
 
-Command-validation profiling isolated 15-22 seconds in full closure-range lift sweeps after an early collision. Validation now stops on a proven invalid chunk and records partial evaluation. Successful paths still complete all checks. Coverage bounds use the same numerical inputs in bounded chunks, including each next endpoint.
+Trajectory validation stops on a proven invalid chunk and records partial evaluation. Successful paths still complete all checks. Coverage bounds use the same numerical inputs in bounded chunks, including each next endpoint.
 
-Attachment follows completed Lift, confirmed holding and the target ID bound to this grasp. Planning and executing the entire grasp sequence use the detached robot and the official grasp-planning open-gripper model, with a separate closure check. Both Link3 fingers and both Link4 links of the executing gripper may contact the selected target during grasp, closure and Lift. The palm and the other arm retain their target checks. Other robot/environment and self-collision checks remain active. Successful verification prepares carrying geometry for later transport and placement. The earlier pre-Lift virtual carrying and opening-range path sweep implementation has been removed.
+Attachment follows completed Lift, confirmed holding and the target ID bound to this grasp. Pregrasp, approach and lift use the detached robot with the executing gripper fixed open. Base closes the gripper at the grasp waypoint and returns measured feedback. Keep the selected object enabled in the published collision scene. Both grippers use the Link3/Link4 finger exemption. All remaining links check the target. The independent environment and inter-arm checks use the measured world. Successful verification prepares carrying geometry for transport and placement using the actual gripper joint feedback at attachment time.
 
 Responses 每个任务只编排一次，解析或图校验失败立即结束编译。固定模板由程序展开，逐物体子图的 completion_pose 在输出 schema 中限定为空，最终回位由根任务声明。执行采用三倍时间伸长和五次 Hermite 插值。轨迹经 Base 的 20 ms 有限缓冲接口执行，保持非均匀原始时间点；完成与夹爪事件以 Base 实测反馈为准。
 
@@ -370,6 +372,8 @@ Decisions 输入以实际发送图片的顺序编号，每张图标明相机角�
 持物判断中，Decisions 根据当前指间图像和实测开度判断是否夹住材料，包含薄物、形变和深色物体。state 说明接近闭合时仍可持物、背景与遮挡的区别、深色材料及历史图片角色。verify_grasp 仅在开度小于 300 时调用此视觉判断。verify_release 核对本次实测开爪。持物后沿用本次抓取的目标 ID。
 
 候选沿 generate_grasps → filter_grasp_poses → plan_grasp 传递。
+
+已认证 CAD 抓姿使用离线指尖全闭合行程与工件承托面的净距，按本次配准姿态核对适用的承托面。无 CAD 或缺少离线证明的候选在抓取闭合前做在线扫掠。所有物体放置开爪时都按目的地的实测几何复核整爪行程。已认证 CAD 另以共享的离线指尖包络在计划与实测释放位姿核对目标桌面或盒体。cuRobo 按标定模型在驱动关节全行程取 81 个角度，以各碰撞球的运动上界补足采样间隔。最小间距须大于桌面测量误差与配置碰撞间距之和。已登记桌面使用当前场景中所有桌面的有向长方体；任务未提桌面时，头部 RGBD 独立测量匿名支撑平面，桌面仍归匿名 TSDF/ESDF。匿名平面缺失或超出实测范围时，三相机原始深度可逐球证明扫掠空间位于首个有效回波之前。投盒另可根据同一场景中已配准目标盒的内底投影与最高盒沿，证明固定手腕下所有活动指节远离承托该盒的桌面；记录内底边界、盒沿净距和活动碰撞球数，同时保留原有环境与持物校验。缺少这些证据时停止。计划终点 FK 和下探到位的实测 TCP 分别复核闭爪；放置规划先核对绑定释放位姿，释放到位后再按实测 TCP 与开度复核开爪。
 
 CAD 模型绑定采用 resources/cad_subject_policy.json 中的用户场景声明。已确认身份的 black/object 绑定黑色工件 CAD，blue/bin 绑定蓝盒 CAD，其余身份使用已关联实测点云的 OBB。程序按该声明绑定模型并保留来源，FoundationPose 使用当前 SAM3 掩码和 RGBD 估计位姿。
 

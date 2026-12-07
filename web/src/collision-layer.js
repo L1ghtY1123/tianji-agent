@@ -60,6 +60,7 @@ export function addCollisionLayers(object, scene, colorFor = defaultCollisionCol
     addShape(new THREE.BoxGeometry(...layer.model.dims), layer, layer.model.pose);
   }
   const table = scene.table;
+  if (!table) return;
   const tableAlreadyRendered = scene.cuboid_layers?.some(layer => layer.role === 'measured_table' &&
     ['pose', 'dims'].every(key => layer.model[key].every((value, index) => value === table.model[key][index])));
   if (!tableAlreadyRendered) {

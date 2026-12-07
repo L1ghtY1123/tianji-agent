@@ -1,5 +1,7 @@
 # Luna 当前技能与模型边界
 
+[架构与完整技能手册](agent-base-simulation-skills.md) 列出了 23 个已注册技能的参数、前提、执行过程、验收依据和实现入口。
+
 ## 三相机观测与抓放验收
 
 初始 Responses 输入任务、技能契约、区域与三路 RGB，一次生成 graph、本帧框、同物分组及任务角色。后续 graph 节点需要当前场景事实时，同一次调查给出所需框、身份、角色和来源状态。模型返回临时组名，SQLite 登记器分配永久 ID。批次未领取物体仅在当帧建碰撞几何。来源完全可见且已无目标、任务单无欠项时才可清台完成。
@@ -41,7 +43,7 @@ TaskSpec 一次绑定来源、目标、处理要求、顺序、允许中间区�
 
 | 能力 | 职责 |
 | --- | --- |
-| move_to_observe / return_to_initial_pose | 显式执行观测或初始姿态运动，实际关节反馈核验 |
+| move_to_observe | 按臂检查配置观测位与实测关节的偏差，只规划、执行超出 3° 的臂 |
 | observe_scene | 采集、候选分割、原始视觉身份关联及数值测量；不隐式移动 |
 | select_target | 本帧 Responses 的候选顺序与实体测量 | 领取一件当前可执行的目标 |
 | identify_target | 绑定目标；当前数值支撑明确时直接采用，否则一次原始视觉选择 |
@@ -179,9 +181,9 @@ plan_grasp 对官方 goalset 实际选中的抓姿完成三段数值验证。确
 
 For an unknown object, one generation node combines four native 100-candidate GraspGen batches on the same cloud, sorts all 400 by score, and filters the executing arm’s TCP axes and physical jaw opening before planning. Each cuRoboV2-Fast grasp request contains the configured grasp_goalset_size ranked candidates. Fully rejected candidates are removed, later batches remain available, and the first grasp that passes all numerical checks ends planning. After a confirmed table release, voxel geometry retains its occupied cells with stale provenance until graph-controlled RGBD remapping.
 
-Command-validation profiling isolated 15-22 seconds in full closure-range lift sweeps after an early collision. Validation now stops on a proven invalid chunk and records partial evaluation. Successful paths still complete all checks. Coverage bounds use the same numerical inputs in bounded chunks, including each next endpoint.
+Trajectory validation stops on a proven invalid chunk and records partial evaluation. Successful paths still complete all checks. Coverage bounds use the same numerical inputs in bounded chunks, including each next endpoint.
 
-Attachment follows completed Lift and Decisions holding presence and continuous execution identity inheritance. Planning and executing the entire grasp sequence use the detached robot and the official grasp-planning open-gripper model, with a separate closure check. The executing Link3/Link4 links retain the selected-target contact policy during grasp and Lift. Other robot/environment and self-collision checks remain active. Successful verification prepares carrying geometry for later transport and placement. The earlier pre-Lift virtual carrying and opening-range path sweep implementation has been removed.
+Attachment follows lift and holding verification for the object bound to this grasp. All three arm trajectories use the detached robot with the executing gripper fixed open. The executing Link3/Link4 links retain the selected-target contact policy during grasp and Lift. Other robot/environment and self-collision checks remain active. Successful verification prepares carrying geometry using the current measured gripper joint positions.
 
 Responses 每个任务只编排一次，解析或图校验失败立即结束编译。框与角色用声明列表下标引用原文，程序恢复完整引用、默认字段和原任务后验证整张图。固定模板由程序展开，逐物体子图的 completion_pose 在输出 schema 中限定为空，最终回位由根任务声明。执行采用三倍时间伸长和五次 Hermite 插值。MuJoCo 关节目标以 50 Hz 更新，物理积分与跟踪误差检查按原物理步运行。
 
@@ -214,6 +216,8 @@ Decisions 输入以实际发送图片的顺序编号，每张图标明相机角�
 持物判断中，Decisions 根据当前指间图像和实测开度判断是否夹住材料，包含薄物、形变和深色物体。state 说明接近闭合时仍可持物、背景与遮挡的区别、深色材料及历史图片角色。抬升后先读执行臂的 Base 实测开度。超过 10000 判空，300 至 10000（含边界）判持物，小于 300 调用一次执行臂腕图 Decisions。指定盒位的实测全开回执可确认入盒。任务指定落点或支撑时，verify_placement 使用放后视觉证据。抓后身份从连续执行绑定继承，明确记录推定来源，不另发身份题。
 
 候选沿 generate_grasps → filter_grasp_poses → plan_grasp 传递。
+
+CAD 与 GraspGen 的指端候选都须通过闭爪扫掠检查。cuRobo 按标定模型在驱动关节全行程取 81 个角度，以各碰撞球的运动上界补足采样间隔。最小间距须大于桌面测量误差与配置碰撞间距之和。已登记桌面使用当前场景中所有桌面的有向长方体；任务未提桌面时，头部 RGBD 独立测量匿名支撑平面，桌面仍归匿名 TSDF/ESDF。匿名平面缺失或超出实测范围时，三相机原始深度可逐球证明扫掠空间位于首个有效回波之前。投盒另可根据同一场景中已配准目标盒的内底投影与最高盒沿，证明固定手腕下所有活动指节远离承托该盒的桌面；记录内底边界、盒沿净距和活动碰撞球数，同时保留原有环境与持物校验。缺少这些证据时停止。计划终点 FK 和下探到位的实测 TCP 分别复核闭爪；放置规划先核对绑定释放位姿，释放到位后再按实测 TCP 与开度复核开爪。
 
 CAD 模型绑定采用 resources/cad_subject_policy.json 中的用户场景声明。已确认身份的 black/object 绑定黑色工件 CAD，blue/bin 绑定蓝盒 CAD，无 CAD 的物体使用已关联实测点云的 OBB。程序按该声明绑定模型并保留来源，FoundationPose 使用当前 SAM3 掩码和 RGBD 估计位姿。
 

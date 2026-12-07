@@ -3,7 +3,7 @@ import { renderFailureReport } from './failure-report.js';
 import './styles.css';
 import { failureSourceLabel, request } from './api.js';
 import { runConclusion } from './run-conclusion.js';
-import { controlsForState, formatJson, mergeEvents, performanceSummary, candidateCount } from './model.js';
+import { controlsForState, motionCleanupHint, formatJson, mergeEvents, performanceSummary, candidateCount } from './model.js';
 import { createBaseView } from './base-view.js';
 import { createTraceList } from './trace.js';
 import { createTaskClock } from './task-clock.js';
@@ -16,7 +16,7 @@ const byId = id => document.getElementById(id);
 const objectList = createObjectList(byId('task-object-list'));
 const renderTrace = createTraceList(byId('trace-list'), byId('event-count'));
 const taskClock = createTaskClock();
-const state = { connected: false, busy: false, dirty: false, dragging: false, planningLoading: false, snapshot: null, run: {}, events: [], draft: null, selectedId: null, manifestRevision: null, operation: 0, lastServerTime: 0, receivedAt: 0 };
+const state = { connected: false, busy: false, resetting: false, dirty: false, dragging: false, planningLoading: false, snapshot: null, run: {}, events: [], draft: null, selectedId: null, manifestRevision: null, operation: 0, lastServerTime: 0, receivedAt: 0 };
 let activeView = 'scene';
 let taskPanelActive = false;
 let taskVisible = false;
@@ -44,6 +44,10 @@ function errorMessage(error) {
     if (Array.isArray(details)) return details.map(item => `${(item.loc ?? []).filter(part => part !== 'body').join(' / ')}：${item.msg ?? '参数无效'}`).join('\n');
   } catch { /* Plain backend error codes are handled below. */ }
   const hints = {
+    motion_disable_unconfirmed: 'tianji_base 尚未确认机械臂已撤使能。',
+    robot_stop_unconfirmed: 'tianji_base 尚未确认轨迹已停止。',
+    task_stop_not_confirmed: '重置尚未完成，正在等待 tianji_base 确认停止。',
+    robot_busy: '当前有操作占用机器人，正在等待 tianji_base 释放控制权。',
     robot_must_be_disabled: '请先在 Base 控制台确认双臂轨迹已停止，并将两臂撤使能，再点击「准备设备与三相机」。',
     robot_in_motion_during_capture: '双臂反馈显示仍在运动。等两臂静止后重新准备。',
     camera_capture_skew: '三路 RGB 和深度的采集时间差超过 20 ms。请检查三台相机的帧流，再重新准备。',
@@ -130,7 +134,7 @@ function taskInstruction() {
 function renderControls() {
   const instruction = taskInstruction();
   const tooLong = Array.from(instruction).length > 4000;
-  const inputs = { connected: state.connected, busy: state.busy, dirty: state.dirty, confirmed: state.snapshot?.confirmed, status: state.run.status, instruction };
+  const inputs = { connected: state.connected, busy: state.busy, resetting: state.resetting, dirty: state.dirty, confirmed: state.snapshot?.confirmed, status: state.run.status, instruction };
   const controls = controlsForState({ ...inputs, busy: state.busy || state.dragging });
   const gripperArm = byId('gripper-arm').value;
   const gripperCount = state.snapshot?.arms?.[gripperArm]?.gripper_position_counts;
@@ -142,6 +146,7 @@ function renderControls() {
   byId('prepare-devices').disabled = state.busy || state.run.status === 'running';
   byId('start').disabled = controls.startDisabled || tooLong || Boolean(state.run.algorithm_pending || state.run.algorithm_cleanup_error) || state.planningLoading || !planningEditor.ready || planningEditor.dirty;
   byId('reset').disabled = controls.resetDisabled;
+  byId('reset').textContent = state.resetting ? '正在重置…' : '↺ 重置任务';
   byId('stop-task').disabled = !state.connected || state.run.status !== 'running';
   byId('instruction').disabled = controls.editDisabled;
   for (const id of ['experiment-name', 'record-video', 'experiment-save-mode']) byId(id).disabled = controls.editDisabled;
@@ -171,7 +176,10 @@ function renderControls() {
   const errors = prep?.details?.observation_errors?.map(item => item.error) ?? [];
   const reason = blocker || (prep?.state === 'failed' ? [prep.error, ...new Set(errors)].join(':') : '');
   const prepareHint = reason ? errorMessage(reason).split('（')[0] : '点击准备设备，等待实测反馈和三相机就绪。';
-  byId('start-hint').textContent = state.busy ? '请求处理中…' : state.run.status === 'running' ? '任务运行中' : state.run.algorithm_pending ? '等待后台算法返回' : !instruction ? '请填写任务描述。' : tooLong ? '场景和任务合计最多 4000 字（含段落标签）。' : !confirmed ? prepareHint : planningEditor.dirty ? '请先应用算法参数。' : '设备就绪，每次任务观测重新检查三相机。';
+  const cleanupHint = motionCleanupHint(state.snapshot, state.run.failure);
+  const startHint = state.busy ? '请求处理中…' : state.run.status === 'running' ? '任务运行中' : state.run.algorithm_pending ? '等待后台算法返回' : !instruction ? '请填写任务描述。' : tooLong ? '场景和任务合计最多 4000 字（含段落标签）。' : !confirmed ? prepareHint : planningEditor.dirty ? '请先应用算法参数。' : '设备就绪，每次任务观测重新检查三相机。';
+  const hint = !state.connected ? '等待连接任务控制台。' : cleanupHint || (state.resetting ? '正在重置任务…' : startHint);
+  if (byId('start-hint').textContent !== hint) byId('start-hint').textContent = hint;
   byId('open-planning').classList.toggle('has-draft', planningEditor.dirty);
 }
 
@@ -519,8 +527,15 @@ byId('apply-planning').addEventListener('click', () => {
   } catch (error) { showError(error); }
 });
 byId('stop-task').addEventListener('click', () => void perform('/api/stop'));
-byId('reset').addEventListener('click', () => {
-  void perform('/api/reset', {}, { manifest: true, afterSuccess: () => { taskClock.reset(); renderTaskClock(); } });
+byId('reset').addEventListener('click', async () => {
+  if (state.resetting) return;
+  state.resetting = true;
+  try {
+    await perform('/api/reset', {}, { manifest: true, afterSuccess: () => { taskClock.reset(); renderTaskClock(); } });
+  } finally {
+    state.resetting = false;
+    renderControls();
+  }
 });
 byId('start').addEventListener('click', () => {
   if (byId('start').disabled) return;

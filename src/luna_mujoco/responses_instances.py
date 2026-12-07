@@ -25,19 +25,21 @@ def _inside_receiving_bin(members, receipts):
     return False
 
 
-def ground_assigned_instances(capture, observation, assignments, entities, *, existing_only=False, batch_refs=(), completed_bins=()):
+def ground_assigned_instances(capture, observation, assignments, entities, *, existing_only=False, completed_bins=()):
     if (assignments['generation'], assignments['observation_id']) != (observation.generation, observation.observation_id):
         raise ValueError('responses_assignment_frame_mismatch')
     rows = observation.candidates
     by_proposal = {source['proposal_id']: n for n, row in enumerate(rows) for source in row['retrieval_sources']}
     groups, matches, metadata, names, claimed = [], [], {}, {}, set()
-    collection = {name for ref in batch_refs for name in assignments['selector_groups'][ref]}
-    first = {ranked[0] for ref in batch_refs if (ranked := assignments['selector_groups'][ref])}
+    role_groups = {name for assigned in assignments['selector_groups'].values() for name in assigned}
     for item in assignments['groups']:
         members = tuple(dict.fromkeys(by_proposal[p] for p in item['proposals'] if p in by_proposal))
-        if claimed.intersection(members):
-            raise ValueError('responses_groups_share_sam_mask')
-        claimed.update(members)
+        old = item['history']
+        anonymous = item['group'] not in role_groups and old in {'NEW', 'NO_BIND'}
+        if not anonymous:
+            if claimed.intersection(members):
+                raise ValueError('responses_groups_share_sam_mask')
+            claimed.update(members)
         if not members:
             continue
         measured = [i for i in members if rows[i]['depth_evidence']['status'] == 'measured']
@@ -58,10 +60,10 @@ def ground_assigned_instances(capture, observation, assignments, entities, *, ex
             head = next((rows[i] for i in members if rows[i]['camera_id'] == '3'), None)
             geometry['head_bounds'] = (head_bounds(capture['views']['3'], head['silhouette_mask']) if head
                 else head_bounds_from_world(capture['views']['3'], row['depth_evidence']['visible_bounds_world_m']))
-        old = item['history']
-        # Keep the rest of an interchangeable source batch as this exposure's obstacle points.
-        transient = item['group'] in collection - first and old == 'NEW'
-        if not measured or old == 'NO_BIND' or transient or existing_only and old == 'NEW':
+        if anonymous:
+            # Keep current visual evidence for disambiguation; its depth stays in the anonymous world.
+            outcome, identifier = 'reject', None
+        elif not measured or old == 'NO_BIND' or existing_only and old == 'NEW':
             outcome, identifier = 'unknown', None
         elif old == 'NEW':
             outcome, identifier = 'new', None
@@ -73,7 +75,7 @@ def ground_assigned_instances(capture, observation, assignments, entities, *, ex
         groups.append(CurrentGroup(frame_id, observation.observation_id, members, geometry))
         matches.append(HistoryMatch(frame_id, outcome, identifier, {
             'source': 'responses_scene_assignment', 'request_hash': assignments['request_hash'],
-            'proposals': item['proposals'], 'transient_obstacle': transient, 'records': []}))
+            'proposals': item['proposals'], 'records': []}))
         metadata[frame_id] = {'kind': row['kind'], 'color': row['color'], 'description': row['prompt'],
             'segmentation_query': row['retrieval_hypotheses'][0],
             'attribute_evidence': {'category_source': 'responses_box_with_sam3_mask',

@@ -10,6 +10,7 @@ import numpy as np
 import yaml
 
 from .algorithms import AlgorithmError, Algorithms
+from .cad_support_clearance import certified_pool, check_cad_pose, require_cad_pose, source_plane_scope
 from .demo_grasp import prepare_graspgen_candidates, screen_grasp_poses
 from .demo_placement import fixed_release_goal
 from .demo_sampling import grasp_candidate_count
@@ -17,6 +18,7 @@ from .geometry import TCP_FRAMES, front_tcp_offset, rigid_matrix
 from .kinematics import link_poses
 from .placement import measured_object_geometry, observed_object
 from .planning_settings import PlanningSettings
+from .robot_errors import joint_feedback_matches
 from .robot_skills.placement_selection import (
     check_goal_workspace,
 )
@@ -98,10 +100,18 @@ class DemoAlgorithms(Algorithms):
         if not validation["accepted"]:
             raise AlgorithmError("planned grasp endpoint violates the original nominal goal bounds",
                                  code="planning_grasp_endpoint_rejected", details=validation)
+        scope = self.table_sweep_scope(scene, snapshot, settings)
+        if 'cad_fingertip_check' in candidate:
+            bound = source_plane_scope(scene, snapshot, target_id, scope)
+            closure = {'planned_cad_fingertip_clearance': require_cad_pose(candidate, achieved, bound),
+                       'cad_fingertip_check': deepcopy(candidate['cad_fingertip_check']), 'cad_support_scope': bound}
+        else:
+            closure = {'planned_closure_table_sweep': self.require_gripper_table_clearance(scope, arm, achieved.tolist())}
         return {key: deepcopy(candidate[key]) for key in (
             "nominal_T_world_tcp", "source_ik_fk", "fk_goal_validation", "ik",
             "source_batch", "source_index") if key in candidate} | {
-                "grasp_endpoint_fk": deepcopy(endpoint), "final_grasp_validation": validation}
+                "grasp_endpoint_fk": deepcopy(endpoint), "final_grasp_validation": validation,
+                **closure}
 
     @staticmethod
     def _completed_object_geometry(snapshot, target):
@@ -185,13 +195,47 @@ class DemoAlgorithms(Algorithms):
         return {**result, 'target_id': target_id, 'candidates': candidates, 'candidate_count': len(candidates),
                 'candidate_preparation': evidence, 'candidate_replay': replay}
 
-    def filter_grasp_poses(self, generated, arm, planning_settings):
+    def filter_grasp_poses(self, generated, arm, planning_settings, *, table_scope):
         if generated.get('tcp_frame') != 'gripper_front' or generated.get('arm') is not None:
             raise ValueError('grasp_pose_filter_requires_common_front_tcp')
         candidates, evidence = screen_grasp_poses(generated['candidates'], arm, planning_settings)
         if not candidates:
             raise AlgorithmError('No grasp satisfies the selected arm TCP limits',
                                  code='no_grasp_within_tcp_axis_limits', details=evidence)
+        retained = []
+        if certified_pool(generated):
+            bound = table_scope['cad_support']
+            covered = [True] * len(candidates)
+            checks = []
+            for candidate in candidates:
+                check = check_cad_pose(candidate['cad_fingertip_check'], candidate['T_world_tcp'],
+                                       candidate['T_world_tcp'], bound)
+                checks.append({'index': candidate['index'], **check})
+                if check['accepted']:
+                    retained.append({**candidate, 'cad_support_scope': bound})
+                else:
+                    evidence['rejected_candidates'].append({'index': candidate['index'],
+                        'reason': 'cad_fingertip_support_clearance', **check})
+            evidence['cad_fingertip_clearances'] = {'support': bound, 'candidates': checks}
+        else:
+            sweep = self.gripper_table_clearances(table_scope, arm, [c['T_world_tcp'] for c in candidates])
+            covered = sweep.get('support_covered', [True] * len(candidates))
+            for candidate, gap, measured in zip(candidates, sweep['minimum_clearances_m'], covered):
+                if not measured:
+                    evidence['rejected_candidates'].append({'index': candidate['index'],
+                        'reason': 'gripper_sweep_support_unobserved'})
+                elif gap <= sweep['required_clearance_m']:
+                    evidence['rejected_candidates'].append({'index': candidate['index'],
+                        'reason': 'gripper_sweep_table_collision', 'minimum_clearance_m': gap})
+                else:
+                    retained.append(candidate)
+            evidence['closure_table_sweep'] = {**sweep, 'candidate_indices': [c['index'] for c in candidates]}
+        evidence.update(accepted_count=len(retained), rejected_count=len(evidence['rejected_candidates']))
+        candidates = retained
+        if not candidates:
+            raise AlgorithmError('All grasp candidates cross the table clearance during closure',
+                                 code='no_grasp_with_table_clearance' if all(covered) else 'gripper_sweep_support_unobserved',
+                                 details=evidence)
         replay = {**generated['candidate_replay'], 'stage': 'before_ik', 'arm': arm,
                   'pose_filter': evidence, 'candidates_before_ik': candidates,
                   'goalset_candidate_indices': [candidate['index'] for candidate in candidates]}
@@ -271,7 +315,7 @@ class DemoAlgorithms(Algorithms):
                 raise ValueError("invalid paired trajectories")
         except (KeyError, TypeError, ValueError) as error:
             raise AlgorithmError("dual VLA plan returned invalid trajectories") from error
-        if any(np.max(np.abs(np.rad2deg(paths[a][-1]) - goals[a])) > 1. for a in ("A", "B")):
+        if any(not joint_feedback_matches(paths[a][-1], np.deg2rad(goals[a])) for a in ("A", "B")):
             raise AlgorithmError("VLA trajectory does not reach the requested joint posture")
         paths = {a: q.tolist() for a, q in paths.items()}
         check = self.validate_dual_observation(observation, scene, paths, planning_settings=settings)
@@ -449,6 +493,9 @@ class DemoAlgorithms(Algorithms):
         goal, payload, binding, settings = (resolved[key] for key in ('goal', 'payload', 'binding', 'settings'))
         if placement_request['release_mode'] != goal['release_reference']['release_mode']:
             raise ValueError('placement_release_mode_changed')
+        gripper = observation['arms'][arm]
+        opening = self.check_release_opening(scene, observation, settings, holding, goal, arm, goal['T_world_tcp'],
+                                             (gripper['gripper_position_rad'], gripper['gripper_limits_rad'][0]))
         # The pose stays frozen; trajectory planning starts from current joint feedback.
         payload.update(self._motion_request(observation, arm, scene, goal['T_world_tcp'], settings))
         if progress:
@@ -471,6 +518,7 @@ class DemoAlgorithms(Algorithms):
         raw = self._native_phases(response['phases'], arm)
         phases, checks = self._complete_place_candidate(
             observation, arm, scene, binding, raw, settings, cancelled=cancelled)
+        checks['planned_opening_table_sweep'] = opening
         selection = {"candidate_index": 0, "rule": "fixed_release_point_with_bound_rotation",
                      "retreat_checked": True, "release_mode": goal["release_reference"]["release_mode"], "orientation_policy": goal["release_reference"]["orientation_policy"], "candidate_count": 1}
         if progress:

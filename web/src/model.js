@@ -139,12 +139,29 @@ export function createCadObject(draft, asset) {
       Number(table.position[2]) + Number(table.size[2]) / 2 + size[2] / 2 + .02] };
 }
 
-export function controlsForState({ connected, busy, dirty, confirmed, status, instruction }) {
-  const editDisabled = !connected || busy || ACTIVE_STATUSES.has(status);
+export function motionCleanupHint(snapshot, failure) {
+  const motion = snapshot?.current_motion;
+  if (motion?.state !== 'cleanup_pending' || motion.disable_confirmed === true) return '';
+  const names = { A: '左臂', B: '右臂' };
+  const arms = (motion.arms ?? []).filter(arm => names[arm]);
+  const selected = arms.map(arm => names[arm]).join('和') || '机械臂';
+  let hint = `等待 tianji_base 确认${selected}已停止并撤使能。`;
+  const receipt = failure?.evidence?.details;
+  if (receipt?.execution_id && receipt.execution_id === snapshot.active_execution_id) {
+    const states = receipt.error_details?.upstream?.last_trajectory_states;
+    const receiving = arms.filter(arm => states?.[arm] === 1).map(arm => names[arm]);
+    if (receiving.length) hint += `上次停止回执显示${receiving.join('和')}仍在接收轨迹（traj=1）。`;
+  }
+  if (motion.error === 'robot_telemetry_stale') hint += '尚缺少能确认撤使能的新反馈。';
+  return hint;
+}
+
+export function controlsForState({ connected, busy, resetting = false, dirty, confirmed, status, instruction }) {
+  const editDisabled = !connected || busy || resetting || ACTIVE_STATUSES.has(status);
   return {
     editDisabled,
     startDisabled: editDisabled || dirty || !confirmed || !instruction.trim(),
-    resetDisabled: !connected,
+    resetDisabled: !connected || resetting,
     confirmDisabled: editDisabled || dirty,
   };
 }

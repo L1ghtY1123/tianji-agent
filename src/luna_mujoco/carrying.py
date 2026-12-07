@@ -453,17 +453,12 @@ def _fit_carrying_geometry(binding, maximum_spheres):
 
 
 def carrying_touch_links(arm):
-    """Reviewed owning hand assembly only; TCP also contains the camera bracket.
+    """Only the eight moving finger links may touch the carried target."""
+    from .grasp_contact import manipulation_contact_links
 
-    These pairs allow grasp/release contact with the carried envelope. They do
-    not remove any sphere, world check or ordinary robot self-collision pair.
-    Explicit names prevent future cameras/accessories from inheriting contact.
-    """
     if arm not in ("A", "B"):
         raise ValueError("carrying touch policy requires arm A or B")
-    prefix = "gripL_" if arm == "A" else "gripR_"
-    return (prefix + "Base", *(prefix + f"Link{part}_{side}"
-                              for part in range(1, 5) for side in ("L", "R")))
+    return tuple(sorted(manipulation_contact_links()))
 
 
 def create_carrying_robot_config(robot_config, binding):
@@ -498,9 +493,9 @@ def validate_phase_request(payload):
     mode = payload.get("gripper_geometry_mode", "actual")
     if mode not in ("actual", "fixed_open"):
         raise ValueError("unknown gripper_geometry_mode")
-    if mode == "fixed_open" and (payload.get("carrying_binding") is not None or phase not in ("open_grasp", "approach_grasp", "grasp", "grasp_closure", "grasp_lift", "close")):
-        raise ValueError("fixed_open requires a detached grasp phase")
-    if phase not in ("observation", "open_grasp", "approach_grasp", "grasp", "grasp_closure", "grasp_lift", "lift", "approach", "place", "transport", "close", "open", "retreat"):
+    if mode == "fixed_open" and (payload.get("carrying_binding") is not None or phase not in ("open_grasp", "approach_grasp", "grasp", "grasp_lift", "close", "retreat")):
+        raise ValueError("fixed_open requires a detached grasp or retreat phase")
+    if phase not in ("observation", "open_grasp", "approach_grasp", "grasp", "grasp_lift", "lift", "approach", "place", "transport", "close", "open", "retreat"):
         raise ValueError("unknown carrying validation phase")
     policy = payload.get("support_contact_policy")
     if policy is not None and (phase != "lift" or policy != "observed_plane_normal_departure"):
@@ -510,10 +505,10 @@ def validate_phase_request(payload):
         raise ValueError("observation requires detached geometry")
     if phase == "retreat" and carrying is not None:
         raise ValueError("retreat requires detached carrying geometry")
-    if phase in ("open_grasp", "approach_grasp", "grasp", "grasp_closure", "grasp_lift") and carrying is not None:
+    if phase in ("open_grasp", "approach_grasp", "grasp", "grasp_lift") and carrying is not None:
         raise ValueError("grasp phases require detached geometry")
-    if phase == 'grasp_lift' and mode != 'fixed_open':
-        raise ValueError('grasp lift requires the detached grasp-planning gripper model')
+    if phase in ('approach_grasp', 'grasp', 'grasp_lift') and mode != 'fixed_open':
+        raise ValueError('grasp arm trajectories require the open gripper model')
     if phase in ("lift", "approach", "place", "transport", "open") and carrying is None:
         raise ValueError(f"{phase} requires a measured carrying binding")
     if phase == "transport" and carrying.get("state") != "held":
@@ -530,8 +525,6 @@ def validate_phase_request(payload):
             raise ValueError("gripper driver values must be finite") from error
     if phase in ("grasp", "close"):
         target_contact_samples(np.eye(4)[None], payload.get("contact_goal_pose_world"))
-    if phase == 'grasp_closure' and (len(payload.get('positions_rad', [])) != 1 or mode != 'fixed_open'):
-        raise ValueError('closure preflight requires one stationary open-hand pose')
     if "current_joints_rad" in payload:
         current = np.asarray(payload["current_joints_rad"], dtype=float)
         positions = np.asarray(payload.get("positions_rad"), dtype=float)

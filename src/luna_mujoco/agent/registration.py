@@ -206,23 +206,3 @@ class ObjectRegistrar:
                 'unresolved_candidates': grounding.evidence.get('scene', {}).get('unresolved_groups', []),
                 'missing_tracks': grounding.evidence.get('scene', {}).get('missing_tracks', []),
                 'coverage': observation.coverage, 'searched_ids': searched_ids}
-
-    def apply_geometry_policies(self, selectors, identifiers, *, expected_revision):
-        policies = [s for s in selectors if s.geometry_policy in {'unknown_obb', 'unknown_tsdf'} and s.ref in identifiers]
-        if not policies:
-            return
-        with self.memory.transaction():
-            if self.memory.revision != expected_revision:
-                raise ValueError('grounding_database_revision_changed')
-            entities = self.entities()
-            events = []
-            for selector in policies:
-                ids = identifiers[selector.ref]
-                for identifier in ids if isinstance(ids, list) else [ids]:
-                    policy = {'mode': 'unknown_obb', 'instance_id': identifier,
-                              'source': 'user_instruction_interpreted_by_responses',
-                              'instruction_quote': selector.geometry_policy_instruction}
-                    if entities[identifier].get('geometry_policy') != policy:
-                        events.append((identifier, 'instruction-geometry:' + selector.ref, 'geometry_policy_bound',
-                            {'geometry_policy': policy}, {'selector_ref': selector.ref}))
-            self.memory.record_many(events)

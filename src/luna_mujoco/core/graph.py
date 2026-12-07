@@ -95,11 +95,9 @@ class TaskSpec(StrictModel):
         'source_has_remaining_input, so do not repeat source closure in these conditions. '
         'Apply processing/delivery milestones to the selected inputs and their product lineages. '
         'Final robot posture is specified separately by completion_pose.'))
-    completion_pose: Literal['observation', 'initial'] | None = Field(default=None, description=(
-        'Requested final robot posture. initial means both arms at their measured task-start joints; '
-        'observation means the configured observation pose. Honor explicit user or supplied '
-        'completion_requirements; otherwise null. '
-        'The runtime verifies actual joint feedback, never RGB judgment alone.'))
+    completion_pose: Literal['observation'] | None = Field(default=None, description=(
+        'Use observation for the configured observation posture when requested by the operator '
+        'or workcell. Otherwise use null. Verify the posture with actual joint feedback.'))
     constraints: tuple[str, ...]
 
     @model_validator(mode='before')

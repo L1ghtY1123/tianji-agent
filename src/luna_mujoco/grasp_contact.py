@@ -1,9 +1,4 @@
-"""Pair-specific clearance for the intended target during detached grasp phases.
-
-The executing Link3 fingers and Link4 linkage may contact the selected target during descent, closure and Lift.
-They keep the configured clearance from every other entity.
-This policy never applies to approach transit, palms, cameras or the peer arm.
-"""
+"""Target-specific exemptions for both hands during manipulation."""
 from contextlib import contextmanager
 
 import numpy as np
@@ -22,15 +17,19 @@ def grasp_contact_links(arm):
     return contacts | {prefix + '_Link4_L', prefix + '_Link4_R'}
 
 
+def manipulation_contact_links():
+    return grasp_contact_links('A') | grasp_contact_links('B')
+
+
 def combine_grasp_costs(full, environment, sphere_links, arm):
-    """Apply the selected-target exemption to the executing contact links."""
+    """Apply the selected-target exemption to both hands' moving finger links."""
     arrays = [np.asarray(value) for value in (full, environment)]
     if (arrays[0].ndim != 3 or any(value.shape != arrays[0].shape for value in arrays)
             or any(not np.isfinite(value).all() for value in arrays)
             or set(sphere_links) != set(range(arrays[0].shape[-1]))):
         raise ValueError('grasp contact costs or sphere mapping are invalid')
-    indices = [index for index, link in sphere_links.items() if link in grasp_contact_links(arm)]
-    if not indices:
+    indices = [index for index, link in sphere_links.items() if link in manipulation_contact_links()]
+    if {sphere_links[index] for index in indices} != manipulation_contact_links():
         raise ValueError('grasp contact geometry missing')
     result = arrays[0].copy()
     result[..., indices] = arrays[1][..., indices]

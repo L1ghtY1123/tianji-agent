@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-label="Tianji Agent 系统架构" width="1600" height="900" viewBox="0 0 1600 900">
+<title>Tianji Agent 系统架构</title><desc>工作台接收自然语言指令。Agent 调度技能，算法服务计算几何与轨迹，Base 负责设备通信。。app.create_app  /  PolicyController  /  NativeGraphExecutor  /  Registry  /  BaseClient</desc>
+<rect x="0" y="0" width="1600" height="900" rx="0" fill="#fcfcf9" stroke="none" stroke-width="2"/>
+<text x="70" y="91" font-size="50" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">Tianji Agent 系统架构</text>
+<text x="72" y="145" font-size="25" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">工作台接收自然语言指令。Agent 调度技能，算法服务计算几何与轨迹，Base 负责设备通信。</text>
+<text x="1530" y="81" font-size="22" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="500" text-anchor="end" fill="#506870">图 1 / 5</text>
+<line x1="70" y1="177" x2="1530" y2="177" stroke="#c4d2d2" stroke-width="2" stroke-linecap="round"/>
+<line x1="70" y1="835" x2="1530" y2="835" stroke="#c4d2d2" stroke-width="1.6" stroke-linecap="round"/>
+<text x="72" y="870" font-size="17" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="600" text-anchor="start" fill="#506870">代码定位</text>
+<text x="175" y="870" font-size="17" font-family="'Segoe UI','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-weight="400" text-anchor="start" fill="#506870">app.create_app  /  PolicyController  /  NativeGraphExecutor  /  Registry  /  BaseClient</text>
+<text x="1528" y="870" font-size="18" font-family="'Segoe UI','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-weight="600" text-anchor="end" fill="#506870">Tianji Agent</text>
+<rect x="70" y="205" width="767" height="598" rx="16" fill="#f1f5f3" stroke="#a2b8b5" stroke-width="2"/>
+<text x="95" y="245" font-size="25" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">tianji-agent 应用</text>
+<text x="1015" y="245" font-size="25" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">外部服务与设备</text>
+<rect x="96" y="266" width="715" height="76" rx="12" fill="#ffffff" stroke="#c4d2d2" stroke-width="2"/>
+<text x="119" y="313" font-size="27" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">Web 工作台</text>
+<text x="321" y="313" font-size="23" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">提交任务，查看运行状态和实验回放</text>
+<g class="connector">
+<line x1="452" y1="344" x2="452" y2="376" stroke="#527079" stroke-width="3" stroke-linecap="round"/>
+<polygon fill="#527079" points="452.00,376.00 447.76,368.00 456.24,368.00"/>
+<polygon fill="#527079" points="452.00,344.00 456.24,352.00 447.76,352.00"/>
+</g>
+<rect x="96" y="378" width="715" height="90" rx="12" fill="#eaf2fa" stroke="#a8bfd5" stroke-width="2"/>
+<text x="119" y="430" font-size="27" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#295b8a">任务编排与图执行</text>
+<text x="363" y="430" font-size="23" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">编译任务图，按节点调用技能</text>
+<g class="connector">
+<line x1="452" y1="470" x2="452" y2="497" stroke="#527079" stroke-width="3" stroke-linecap="round"/>
+<polygon fill="#527079" points="452.00,497.00 447.76,489.00 456.24,489.00"/>
+<polygon fill="#527079" points="452.00,470.00 456.24,478.00 447.76,478.00"/>
+</g>
+<rect x="96" y="499" width="715" height="166" rx="12" fill="#e6f3ee" stroke="#a0c3b9" stroke-width="2"/>
+<text x="119" y="538" font-size="28" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#096b62">机器人技能</text>
+<text x="785" y="536" font-size="20" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="600" text-anchor="end" fill="#096b62">24 个已注册技能</text>
+<text x="120" y="582" font-size="22" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">感知与规划</text>
+<text x="294" y="582" font-size="23" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">观测、建图、生成抓姿与轨迹</text>
+<text x="120" y="636" font-size="22" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">动作与反馈</text>
+<text x="294" y="636" font-size="23" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">执行抓放或拆包，核验动作结果</text>
+<g class="connector">
+<line x1="452" y1="667" x2="452" y2="700" stroke="#527079" stroke-width="3" stroke-linecap="round"/>
+<polygon fill="#527079" points="452.00,700.00 447.76,692.00 456.24,692.00"/>
+<polygon fill="#527079" points="452.00,667.00 456.24,675.00 447.76,675.00"/>
+</g>
+<rect x="96" y="702" width="715" height="82" rx="12" fill="#ffffff" stroke="#c4d2d2" stroke-width="2"/>
+<text x="119" y="735" font-size="24" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">记忆与实验归档</text>
+<text x="119" y="764" font-size="22" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">SQLite 实例与动作历史、版本化碰撞图、观测与回执</text>
+<rect x="1014" y="302" width="516" height="143" rx="12" fill="#eaf2fa" stroke="#abc3d7" stroke-width="2"/>
+<text x="1037" y="341" font-size="27" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#295b8a">模型服务</text>
+<text x="1037" y="382" font-size="22" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">Responses 编排任务、定位与关联实例</text>
+<text x="1037" y="416" font-size="22" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">夹爪接近闭合时，Decisions 用腕图核验持物</text>
+<rect x="1014" y="470" width="516" height="125" rx="12" fill="#e6f3ee" stroke="#a4c8bd" stroke-width="2"/>
+<text x="1037" y="505" font-size="26" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#096b62">机器人算法服务</text>
+<text x="1037" y="542" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">视觉分割 SAM3、位姿估计 FoundationPose</text>
+<text x="1037" y="574" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">抓姿 GraspGen、运动规划 cuRoboV2-Fast</text>
+<rect x="1014" y="610" width="516" height="174" rx="12" fill="#ffffff" stroke="#c4d2d2" stroke-width="2"/>
+<text x="1037" y="649" font-size="27" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="700" text-anchor="start" fill="#172f39">设备网关 tianji_base</text>
+<text x="1037" y="688" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">下发轨迹和夹爪命令</text>
+<text x="1037" y="719" font-size="21" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="400" text-anchor="start" fill="#334e57">回传相机 RGBD、实际关节和夹爪状态</text>
+<text x="1037" y="758" font-size="22" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="600" text-anchor="start" fill="#096b62">可接入双臂真机或 MuJoCo 仿真</text>
+<g class="connector">
+<line x1="813" y1="422" x2="1012" y2="422" stroke="#295b8a" stroke-width="3" stroke-linecap="round"/>
+<polygon fill="#295b8a" points="1012.00,422.00 1002.00,427.30 1002.00,416.70"/>
+<polygon fill="#295b8a" points="813.00,422.00 823.00,416.70 823.00,427.30"/>
+</g>
+<text x="911" y="409" font-size="20" font-family="'Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC',sans-serif" font-weight="600" text-anchor="middle" fill="#295b8a">模型 API</text>
+<g class="connector">
+<line x1="813" y1="567" x2="1012" y2="567" stroke="#096b62" stroke-width="3" stroke-linecap="round"/>
+<polygon fill="#096b62" points="1012.00,567.00 1002.00,572.30 1002.00,561.70"/>
+<polygon fill="#096b62" points="813.00,567.00 823.00,561.70 823.00,572.30"/>
+</g>
+<text x="911" y="554" font-size="20" font-family="'Segoe UI','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-weight="600" text-anchor="middle" fill="#096b62">HTTP / RPC</text>
+<g class="connector">
+<line x1="813" y1="631" x2="1012" y2="631" stroke="#527079" stroke-width="3" stroke-linecap="round"/>
+<polygon fill="#527079" points="1012.00,631.00 1002.00,636.30 1002.00,625.70"/>
+<polygon fill="#527079" points="813.00,631.00 823.00,625.70 823.00,636.30"/>
+</g>
+<text x="911" y="618" font-size="20" font-family="'Segoe UI','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-weight="600" text-anchor="middle" fill="#527079">WebSocket</text>
+</svg>

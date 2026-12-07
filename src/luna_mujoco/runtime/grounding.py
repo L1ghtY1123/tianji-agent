@@ -12,7 +12,7 @@ from ..object_memory import restored_object_record
 from ..robot_contracts import RobotFeedbackUnavailable
 from ..robot_skills.observation import capture_reuse_rejection, stationary_capture_reference
 from ..role_constraints import uses_history
-from ..agent.scene_grounding import resolved_roles
+from ..agent.scene_grounding import resolved_roles, task_role_groups
 from .compiled_task import bind_compiled_task
 from .diagnostics import DiagnosticError
 
@@ -63,9 +63,10 @@ def retained_transfer_roles(plan, refs, progress):
     spec = progress.task_spec
     if fixed_targets_delivered(spec, progress):
         return True
-    return (spec.scope == 'ids' and bool(progress.completed_input_ids(require_landing=False)) and bool(plan.task_selectors)
+    selectors = plan.grounding_selectors()
+    return (spec.scope == 'ids' and bool(progress.completed_input_ids(require_landing=False)) and bool(selectors)
             and all(selector.selection.binding_mode == 'once' and isinstance(refs.get(selector.ref), str)
-                    for selector in plan.task_selectors))
+                    for selector in selectors))
 
 
 def _geometry_binding(capture, result, registration, entities, sam3_queries):
@@ -79,7 +80,6 @@ def _geometry_binding(capture, result, registration, entities, sam3_queries):
         evidence.update(component='local_map', purpose='inherit_unchanged_geometry',
                         identity_derivation='no_current_identity_candidates')
     visual_masks = {camera: {} for camera in capture['views']}
-    frame_obstacles = []
     evidence['committed_group_ids'] = dict(registration['group_ids'])
     if registration.get('searched_ids') is not None:
         evidence['searched_ids'] = sorted(registration['searched_ids'])
@@ -90,11 +90,6 @@ def _geometry_binding(capture, result, registration, entities, sam3_queries):
     for group in result.groups:
         identifier = registration['group_ids'].get(group.group_id)
         if identifier is None:
-            if matches[group.group_id].evidence.get('transient_obstacle'):
-                members = [result.observation.candidates[i] for i in group.candidate_indices
-                           if result.observation.candidates[i]['depth_evidence']['status'] == 'measured']
-                if members:
-                    frame_obstacles.append([{**row, 'entity_id': 'frame-obstacle:' + group.group_id} for row in members])
             continue
         for index in group.candidate_indices:
             candidate = result.observation.candidates[index]
@@ -123,7 +118,7 @@ def _geometry_binding(capture, result, registration, entities, sam3_queries):
                for i in group.candidate_indices)
     head_table_masks = [c['silhouette_mask'] for c in unbound if c['kind'] == 'table' and c['camera_id'] == '3']
     return {'observation_id': capture['observation_id'], 'generation': capture['generation'],
-        'visual_masks': visual_masks, 'frame_obstacles': frame_obstacles, 'unbound_head_table_masks': head_table_masks, 'confirmed_candidates': confirmed, 'visual_result': visual,
+        'visual_masks': visual_masks, 'unbound_head_table_masks': head_table_masks, 'confirmed_candidates': confirmed, 'visual_result': visual,
         'sam3_queries': deepcopy(sam3_queries)}
 
 
@@ -185,6 +180,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         reference['stationary_capture'] = continuity
     retained = controller.object_memory.entities()
     delivered = controller.task_progress.completed_input_ids()
+    task_selectors = plan.grounding_selectors()
     proposals = [] if scene_only else [selector for selector in plan.task_selectors if not (
         isinstance(grounded_refs.get(selector.ref), str)
         and (retained.get(grounded_refs[selector.ref], {}).get('status') in {'consumed', 'removed', 'lost'}
@@ -216,7 +212,9 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         if later:
             reference.pop('stationary_capture', None)
         first_frame = capture['observation_id'] == origin['observation_id']
-        declarations = plan.declared_objects
+        task_quotes = {s.scene_quote for s in task_selectors}
+        task_declarations = [d for d in plan.declared_objects if d.scene_quote in task_quotes]
+        declarations = task_declarations
         if tracked is not None:
             quotes = {active[i]['segmentation_query']['scene_quote'] for i in tracked}
             declarations = [s for s in declarations if s.scene_quote in quotes]
@@ -243,7 +241,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         boxes = [row for row in (plan.scene_inventory if first_frame else current_inventory)
                  if row.scene_quote in allowed_quotes and row.bbox]
         if scene_only and capture['observation_id'] == (context.get('post_place_capture') or {}).get('observation_id') and not return_motion:
-            proposals = [s for s in plan.task_selectors if s.selection.role in {'target', 'destination', 'reference', 'support'}
+            proposals = [s for s in task_selectors if s.selection.role in {'target', 'destination', 'reference', 'support'}
                          and s.selection.binding_mode == 'once' and isinstance(grounded_refs.get(s.ref), str)]
         source_requested = plan.task.scope == 'all' and not scene_only
         landing = None
@@ -311,7 +309,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         if not first_frame:
             reference['temporal_box_frame'] = frame
             reference['temporal_box_quotes'] = sorted(asked)
-        target_quotes = {s.scene_quote for s in plan.task_selectors if s.selection.role == 'target'}
+        target_quotes = {s.scene_quote for s in task_selectors if s.selection.role == 'target'}
         if (next_input and source_requested and assignment['source_state'] == 'EMPTY_CONFIRMED'
                 and target_quotes and target_quotes <= asked
                 and not any(row.scene_quote in target_quotes for row in current_inventory)):
@@ -320,9 +318,13 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                 'generation': frame[0], 'request_hash': assignment['request_hash'], 'source': assignment['purpose']}
             controller.emit('source_survey', '来源区完整可见且没有余件', context['responses_source'])
             return context['responses_source']
+        # Visual comparison may use an unnamed peer of the requested instance.
+        # Only task roles can sponsor a new permanent ID.
+        task_refs = {s.ref for s in task_selectors}
+        proposals = [s for s in proposals if s.ref in task_refs]
+        remaining = max(0, plan.task.quantity - len(delivered)) if plan.task.scope == 'count' else None
+        assignment = {**assignment, 'selector_groups': task_role_groups(assignment, proposals, remaining)}
         reference['responses_assignments'] = assignment
-        reference['batch_refs'] = [s.ref for s in proposals if s.selection.role == 'target'
-            and s.selection.binding_mode == 'each_selection' and plan.task.selection_order != 'explicit']
         result = await controller.call_algorithm(perception.ground, capture, entities={i: active[i] for i in required}, reference=reference,
             inventory=plan.scene_inventory, current_inventory=current_inventory,
             declared_objects=declarations, initial_probe_quotes=initial_probe_quotes,
@@ -355,9 +357,12 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             if grounded_refs and any(uses_history(s.selection.predicate) for s in proposals):
                 role_entities = {i: row for i, row in (retained | registration['lost_entities'] | role_entities).items() if i not in settled}
             from ..named_positions import IN_BOX, bare_box_destination
-            if (plan.task.placement_position == IN_BOX and bare_box_destination(plan.task.placement_quote)
-                    and sum(e.get('kind') == 'bin' for e in role_entities.values()) > 1):
-                raise DiagnosticError('destination_box_not_specified', {'message': '请指明要放入哪个盒子。'})
+            if plan.task.placement_position == IN_BOX and bare_box_destination(plan.task.placement_quote):
+                metadata = result.evidence['scene']['physical_metadata']
+                visible_bins = sum(metadata[g.group_id]['kind'] == 'bin' and g.geometry_evidence['status'] == 'measured'
+                                   for g in result.groups)
+                if visible_bins > 1 or sum(e.get('kind') == 'bin' for e in role_entities.values()) > 1:
+                    raise DiagnosticError('destination_box_not_specified', {'message': '请指明要放入哪个盒子。'})
             names = result.evidence['scene']['group_names']
             role_ids = {name: registration['group_ids'][key] for name, key in names.items() if key in registration['group_ids']}
             roles = resolved_roles(assignment, proposals, role_ids, grounded_refs)
@@ -370,11 +375,6 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             _check_capture(controller, context, capture, run_id)
             if controller.object_database.revision != registered_revision:
                 raise DiagnosticError('grounding_database_revision_changed', {'observation_id': capture['observation_id']})
-            if not roles['unresolved_proposals']:
-                controller.object_registrar.apply_geometry_policies(proposals, roles['identifiers'],
-                                                                   expected_revision=registered_revision)
-                if controller.object_database.revision != registered_revision:
-                    registration['entities'] = controller.object_registrar.entities()
     finally:
         done.set()
     registration.update(roles)
@@ -394,7 +394,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
     context['grounded_observation'] = _geometry_binding(capture, result,
         registration, entities, perception.segmentation_evidence)
     context['grounded_observation']['visual_result']['evidence']['declared_scene_quotes'] = [
-        subject.scene_quote for subject in plan.declared_objects]
+        subject.scene_quote for subject in task_declarations]
     context['identity_reference'] = {**controller.object_database.reference({i: row for i, row in registration['entities'].items() if i not in settled}),
         'observation_id': capture['observation_id'], 'generation': capture['generation'], 'time': capture['time'],
         'object_memory_snapshot': controller.object_memory.snapshot(), 'owner_id': controller.run_id}
