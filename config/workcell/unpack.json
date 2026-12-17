@@ -1,0 +1,22 @@
+{
+  "prompt": "Unpack the parts from pink foam cushion roll with brown tape.",
+  "effect": {
+    "input": {"kind": "object", "color": "pink", "description": "pink wrapped workpiece"},
+    "output": {"kind": "object", "color": "black", "asset_id": "black_workpiece", "description": "black CAD workpiece from the pink wrapping"},
+    "identity": "one_distinct_black_CAD_product_inherits_current_pink_input_task",
+    "input_lifecycle": "consumed_on_post_stop_responses_visual_confirmation",
+    "confirmation": "Removing the pink wrapping yields one black CAD workpiece. After the Agent observes the first inference, run for 60 seconds and confirm that the policy has stopped sending actions. At the current pose, require Responses to verify visible removal of this wrapping and identify the newly exposed part in the same before/current RGB comparison from any visible camera. Its grasp pose requires separate current measurement."
+  },
+  "preparation_joints_deg": {
+    "A": [-86, 76, 88, -90, 2, 14, -24],
+    "B": [106, 61, -113, -78, 27, 36, 37]
+  },
+  "output_region": {
+    "source": "configured_vla_output_intent",
+    "frame": "world",
+    "center_world_xy_m": [0.44, -0.30],
+    "size_xy_m": [0.04, 0.04],
+    "required_workspace_arm": "B",
+    "physical_marker": false
+  }
+}

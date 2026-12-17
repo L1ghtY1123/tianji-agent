@@ -1,22 +1,30 @@
-import { mountWorkbench } from './workbench.js';
-import { renderFailureReport } from './failure-report.js';
+import { skillName } from './task/action-names.js';
+import { mountWorkbench } from './shell/workbench.js';
+import { renderFailureReport } from './shared/failure-report.js';
 import './styles.css';
-import { failureSourceLabel, request } from './api.js';
-import { runConclusion } from './run-conclusion.js';
-import { controlsForState, motionCleanupHint, formatJson, mergeEvents, performanceSummary, candidateCount } from './model.js';
-import { createBaseView } from './base-view.js';
-import { createTraceList } from './trace.js';
-import { createTaskClock } from './task-clock.js';
-import { createPlanningSettingsEditor } from './planning-settings.js';
-import { createCameraPanel } from './camera-panel.js';
-import { runEvidence, runStatusSummary } from './run-evidence.js';
-import { createObjectList } from './object-list.js';
+import { failureSourceLabel, request } from './shared/api.js';
+import { runConclusion } from './task/run-conclusion.js';
+import { controlsForState, motionCleanupHint, formatJson, mergeEvents, performanceSummary, candidateCount } from './task/model.js';
+import { createBaseView } from './shared/base-view.js';
+import { createTraceList } from './shared/trace.js';
+import { createTaskClock } from './task/task-clock.js';
+import { createPlanningSettingsEditor } from './task/planning-settings.js';
+import { createCameraPanel } from './task/camera-panel.js';
+import { runEvidence, runStatusSummary } from './shared/run-evidence.js';
+import { createObjectList } from './task/object-list.js';
 
 const byId = id => document.getElementById(id);
 const objectList = createObjectList(byId('task-object-list'));
 const renderTrace = createTraceList(byId('trace-list'), byId('event-count'));
 const taskClock = createTaskClock();
 const state = { connected: false, busy: false, resetting: false, dirty: false, dragging: false, planningLoading: false, snapshot: null, run: {}, events: [], draft: null, selectedId: null, manifestRevision: null, operation: 0, lastServerTime: 0, receivedAt: 0 };
+let explicitExperimentFolder = false;
+const experimentFolder = byId('experiment-folder');
+experimentFolder.addEventListener('change', () => { explicitExperimentFolder = Boolean(experimentFolder.value); });
+request('/api/experiments/folders').then(({ folders }) => {
+  for (const folder of folders) experimentFolder.add(new Option(folder.label, folder.key));
+  renderControls();
+}).catch(() => { experimentFolder.title = '文件夹列表暂不可用，将使用当前运行模式的默认目录'; });
 let activeView = 'scene';
 let taskPanelActive = false;
 let taskVisible = false;
@@ -72,7 +80,7 @@ function errorMessage(error) {
     place_verification_failed: '放置未通过视觉验证。展开运行事实查看目标分离与可见放置区域的观测证据。',
     holding_state_reset_required: '当前仍有持物或待确认释放记录，请先完成放置或 Reset 后编辑/确认场景。',
     algorithm_cleanup_failed_reset_to_retry: '算法状态清理失败。请 Reset 后重试，清理成功前不会开始新任务。',
-    release_clearance_conflict: '当前物体离盒底高度与携物表面球或碰撞间距冲突，任务已停止。请检查放置高度和实际可见点云。',
+    release_clearance_conflict: 'cuRobo 报告释放目标处的挂载碰撞球与当前碰撞场景冲突。具体障碍以这次规划回执为准。',
     destination_requires_measured_placement_reference: '相机未测得有效放置参照点，无法定位放置目标。',
     destination_requires_measured_floor_reference: '相机未测得有效盒底高度，无法计算相对释放高度。',
     release_requires_grasp_support_reference: '缺少抓取时的 TCP 与桌面支撑参照，无法计算物体离盒底高度。',
@@ -149,12 +157,14 @@ function renderControls() {
   byId('reset').textContent = state.resetting ? '正在重置…' : '↺ 重置任务';
   byId('stop-task').disabled = !state.connected || state.run.status !== 'running';
   byId('instruction').disabled = controls.editDisabled;
-  for (const id of ['experiment-name', 'record-video', 'experiment-save-mode']) byId(id).disabled = controls.editDisabled;
-  const saveDisabled = byId('experiment-save-mode').value === 'none';
+  byId('experiment-name').disabled = controls.editDisabled;
+  experimentFolder.disabled = controls.editDisabled;
+  if (!explicitExperimentFolder && experimentFolder.options.length > 1 && state.snapshot?.runtime_mode) {
+    experimentFolder.value = state.snapshot.runtime_mode === 'real' ? 'real_robot' : 'other';
+  }
   const canRecord = state.snapshot?.runtime_mode === 'simulation';
-  byId('record-video').disabled = controls.editDisabled || saveDisabled || !canRecord;
+  byId('record-video').disabled = controls.editDisabled || !canRecord;
   byId('record-video').closest('label').hidden = !canRecord;
-  byId('record-video-label').textContent = saveDisabled ? '不录视频' : '录制四视角视频';
   byId('refresh-health').disabled = state.busy;
   const planningLocked = controls.editDisabled || state.planningLoading || Boolean(state.run.algorithm_pending);
   const planningActive = state.run.status === 'running' || Boolean(state.run.algorithm_pending);
@@ -191,7 +201,7 @@ function renderExperiment() {
   const video = { pending: '视频待处理', recording: '视频录制中', encoding: '视频编码中', ready: '视频就绪', completed: '视频就绪',
     saved: '视频就绪', disabled: '未录制视频', off: '未录制视频', skipped: '未录制视频', partial: '视频不完整',
     interrupted: '视频录制中断', unavailable: '视频不可用', failed: '视频处理失败', error: '视频处理失败' }[experiment.video_status] ?? experiment.video_status ?? '视频状态待更新';
-  byId('experiment-status').textContent = `${experiment.name || '本次实验'} · ${retention} · ${video}${experiment.error ? ` · 保存/录制失败：${experiment.error}` : ''}`;
+  byId('experiment-status').textContent = `${experiment.display_name || experiment.name || '本次实验'}${experiment.relative_directory ? ' · ' + experiment.relative_directory : ''} · ${retention} · ${video}${experiment.error ? ` · 保存/录制失败：${experiment.error}` : ''}`;
   byId('experiment-result').classList.toggle('has-error', Boolean(experiment.error) || ['failed', 'error', 'partial', 'interrupted', 'unavailable'].includes(experiment.video_status));
   byId('experiment-replay').hidden = !experiment.id;
   byId('experiment-replay').href = experiment.id ? `/#replay?run=${encodeURIComponent(experiment.id)}` : '/#replay';
@@ -242,7 +252,7 @@ function renderRunDetails() {
   byId('run-details').hidden = !running && !step && !failure && !pending && !holdingSummary.textContent;
   byId('run-details').classList.toggle('has-error', Boolean(failure));
   const decisionNames = { bind_task: '绑定任务', bind_attributes: '绑定物体属性', choose_skill: '执行技能程序', select_arguments: '校验技能参数' };
-  const stepName = decisionNames[step?.skill] ?? step?.skill;
+  const stepName = decisionNames[step?.skill] ?? skillName(step?.skill, step ?? {});
   byId('run-step').textContent = stepName ? `${running ? '当前步骤' : '失败步骤'}：${stepName}${step?.stage ? ` / ${step.stage}` : ''}` : running ? '任务处理中' : '任务状态';
   byId('run-candidate').hidden = !Number.isFinite(step?.batch_index);
   const ikStep = step?.stage === 'ik_batch' || step?.skill === 'evaluate_arms';
@@ -408,7 +418,10 @@ async function refreshHealth() {
     const payload = await request('/api/health');
     const health = payload.services ?? payload;
     const entries = Object.entries(health).filter(([name]) => !['time', 'timestamp', 'status', 'ok'].includes(name));
-    byId('services').replaceChildren(...entries.map(([name, info]) => {
+    const services = byId('services');
+    const existing = new Map([...services.children].map(row => [row.dataset.name, row]));
+    for (const [name, info] of entries) {
+      const previous = existing.get(name);
       const row = element('div', 'service-row');
       const value = typeof info === 'object' && info !== null ? info : { status: info };
       const status = value.ready ?? value.status ?? value.ok ?? value.healthy ?? value.available ?? value.configured;
@@ -421,10 +434,40 @@ async function refreshHealth() {
         ? `Responses ${value.responses_model} (${value.responses_reasoning_effort}) · Decisions ${value.decisions_model}`
         : name;
       summary.append(element('span', '', title), badge);
-      details.append(summary, element('pre', '', formatJson(info)));
+      if (previous) {
+        previous.querySelector('summary').replaceWith(summary);
+        previous.querySelector('pre').textContent = formatJson(info);
+        existing.delete(name);
+        continue;
+      }
+      row.dataset.name = name;
+      details.append(summary);
+      if (value.websocket_url) {
+        const form = element('form', 'service-address');
+        const field = document.createElement('input');
+        field.type = 'url';
+        field.required = true;
+        field.value = value.websocket_url;
+        field.setAttribute('aria-label', name + ' WebSocket 地址');
+        const save = element('button', 'text-button', '保存');
+        form.append(field, save);
+        form.onsubmit = async event => {
+          event.preventDefault();
+          save.disabled = true;
+          try {
+            const result = await request('/api/algorithms/' + name, { url: field.value.trim() });
+            field.value = result.url;
+            await refreshHealth();
+          } catch (error) { showError(error); }
+          finally { save.disabled = false; }
+        };
+        details.append(form);
+      }
+      details.append(element('pre', '', formatJson(info)));
       row.append(details);
-      return row;
-    }));
+      services.append(row);
+    }
+    for (const stale of existing.values()) stale.remove();
   } catch (error) { byId('services').replaceChildren(element('span', 'service-error', `服务检测失败：${error.message}`)); }
 }
 
@@ -507,7 +550,6 @@ instructionField.addEventListener('input', () => {
   try { localStorage.setItem(instructionDraftKey, instructionField.value); } catch { /* Keep the in-page draft. */ }
   renderControls();
 });
-byId('experiment-save-mode').addEventListener('change', renderControls);
 byId('refresh-health').addEventListener('click', () => void refreshHealth());
 byId('toggle-advanced-planning').addEventListener('click', () => {
   if (byId('toggle-advanced-planning').disabled) return;
@@ -543,7 +585,7 @@ byId('start').addEventListener('click', () => {
   taskClock.onStart();
   renderTaskClock();
   void perform('/api/start', { instruction: taskInstruction(), generation: state.snapshot.generation, settings_revision: planningEditor.revision,
-    experiment: { name: byId('experiment-name').value.trim(), record_video: state.snapshot.runtime_mode === 'simulation' && byId('experiment-save-mode').value !== 'none' && byId('record-video').checked, save_mode: byId('experiment-save-mode').value } }, {
+    experiment: { name: byId('experiment-name').value.trim(), folder: experimentFolder.value || null, record_video: state.snapshot.runtime_mode === 'simulation' && byId('record-video').checked } }, {
     onError: () => { taskClock.cancelPending(); renderTaskClock(); },
   });
 });

@@ -1,0 +1,611 @@
+"""Execute frozen-frame grounding and publish accepted bindings at the runtime boundary."""
+import hashlib
+import json
+import time
+from copy import deepcopy
+
+from ..task_graph.grounding import identity_provenance
+from ..memory.head_relations import current_spatial_order
+from ..perception.instances.identity import group_bound_surfaces
+from ..memory.objects import restored_object_record
+from ..robot.contracts import RobotFeedbackUnavailable
+from ..robot_skills.observation import capture_reuse_rejection, stationary_capture_reference
+from ..orchestration.role_constraints import check_initial_selection
+from ..orchestration.scene_grounding import resolved_roles, task_role_groups
+from .compiled_task import bind_compiled_task
+from .diagnostics import DiagnosticError
+
+
+def initial_hold_evidence(task, answer, registered_groups, bindings):
+    """A read-only branch needs an explicit user clause and distinct measured IDs matching the count on the initial exposure."""
+    check = answer.get('initial_hold')
+    if not check:
+        raise DiagnosticError('initial_no_motion_condition_unconfirmed', {'observation_id': answer['observation_id']})
+    clause = check['clause'].strip()
+    groups = check['groups']
+    ids = [registered_groups.get(group) for group in groups]
+    expected = [bindings.get(ref) for ref in task.target_refs]
+    if (not clause or clause not in task.instruction or not check['source_covered'] or answer['hold']
+            or not answer.get('request_hash') or not ids or not all(isinstance(i, str) for i in ids + expected)
+            or len(set(ids)) != len(ids) or len(expected) != len(ids) or len(ids) != check['count'] or set(ids) != set(expected)):
+        raise DiagnosticError('initial_no_motion_condition_unconfirmed', {
+            'observation_id': answer['observation_id'], 'condition': check})
+    return {'clause': clause, 'counted_ids': ids, 'count': check['count'], 'source_covered': True,
+            'generation': answer['generation'], 'observation_id': answer['observation_id'],
+            'request_hash': answer['request_hash']}
+
+
+def collection_census(task, assignment, target_refs, *, completed, previous_refs):
+    """Admit a localized next item or a covered empty source, retaining outstanding IDs."""
+    selected = {name for ref in target_refs for name in assignment['selector_groups'].get(ref, ())}
+    count = assignment['source_match_count']
+    missing_ids = set()
+    if task.scope == 'all':
+        known = set()
+        for ref in target_refs:
+            bound = previous_refs.get(ref, ())
+            known.update([bound] if isinstance(bound, str) else bound)
+        matched = {row['history'] for row in assignment['groups'] if row['group'] in selected}
+        missing_ids = known - completed - matched
+        required = count
+        state = assignment['source_state']
+        if state == 'HAS_MATCH' and task.selection_order == 'visual':
+            # An unordered transfer needs one localized item. Only a later
+            # covered empty survey can finish the collection.
+            covered = bool(selected) and (count is None or len(selected) <= count)
+        else:
+            covered = (count is not None and len(selected) == count
+                       and state == ('HAS_MATCH' if count else 'EMPTY_CONFIRMED'))
+    else:
+        required = max(0, task.quantity - len(completed))
+        covered = len(selected) >= required and (count is None or count >= len(selected))
+    evidence = {'observation_id': assignment['observation_id'], 'request_hash': assignment['request_hash'],
+                'scope': task.scope, 'required_count': required, 'source_match_count': count,
+                'selected_groups': sorted(selected), 'source_state': assignment['source_state'],
+                'purpose': assignment['purpose'],
+                'missing_previous_ids': sorted(missing_ids)}
+    if not covered or missing_ids:
+        raise DiagnosticError('collection_inventory_incomplete', evidence)
+    return evidence
+
+
+def fixed_targets_delivered(spec, progress):
+    """Keep the selected task roles once every member of a finite selection is delivered."""
+    if spec is None or spec.scope not in {'ids', 'count'}:
+        return False
+    delivered = progress.completed_input_ids()
+    if not delivered or delivered != set(progress.input_ids):
+        return False
+    if spec.quantity is not None and len(delivered) != spec.quantity:
+        return False
+    return delivered == set(spec.target_refs) if spec.scope == 'ids' else spec.quantity is not None
+
+
+def retained_transfer_roles(plan, refs, progress):
+    """Once-bound IDs survive individual deliveries. Selection and current support are checked at use."""
+    if not refs or progress is None or progress.task_spec is None:
+        return False
+    spec = progress.task_spec
+    if fixed_targets_delivered(spec, progress):
+        return True
+    selectors = plan.grounding_selectors()
+    return (spec.scope == 'ids' and bool(progress.completed_input_ids()) and bool(selectors)
+            and all(selector.selection.binding_mode == 'once' and isinstance(refs.get(selector.ref), str)
+                    for selector in selectors))
+
+
+def _geometry_binding(capture, result, registration, entities, sam3_queries):
+    assignment = result.evidence['assignments']
+    evidence = {'source': 'rgbd_instance_association', 'component': 'responses', 'purpose': assignment.get('purpose', 'scene_identity_and_roles'),
+        'request_hash': assignment['request_hash'], 'questions': [], 'answers': [], 'diagnostic_checks': [],
+        'observation_id': capture['observation_id'], 'generation': capture['generation'],
+        'registration_basis': 'responses_scene_assignment', 'identity_derivation': 'responses_boxes_and_history',
+        'grounding': result.evidence, 'missing_evidence': list(result.missing_evidence)}
+    if assignment['request_hash'] is None:
+        evidence.update(component='local_map', purpose='inherit_unchanged_geometry',
+                        identity_derivation='no_current_identity_candidates')
+    visual_masks = {camera: {} for camera in capture['views']}
+    evidence['committed_group_ids'] = dict(registration['group_ids'])
+    if registration.get('searched_ids') is not None:
+        evidence['searched_ids'] = sorted(registration['searched_ids'])
+    evidence['association_digest'] = hashlib.sha256(json.dumps(
+        [capture['observation_id'], capture['generation'], registration['group_ids']], sort_keys=True).encode()).hexdigest()
+    matches = {match.group_id: match for match in result.history_matches}
+    detections, confirmed = [], []
+    for group in result.groups:
+        identifier = registration['group_ids'].get(group.group_id)
+        if identifier is None:
+            continue
+        for index in group.candidate_indices:
+            candidate = result.observation.candidates[index]
+            visual_masks[candidate['camera_id']][identifier] = candidate['silhouette_mask']
+            if candidate['depth_evidence']['status'] != 'measured':
+                continue
+            entry = dict(candidate)
+            entry.update(kind=entities[identifier]['kind'], entity_id=identifier)
+            confirmed.append(entry)
+            if entry['kind'] in {'table', 'marker'}:
+                continue
+            entry['identity_evidence'] = [{**identity_provenance(matches[group.group_id]), 'entity_id': identifier,
+                'candidate': candidate['candidate_id'], 'camera': candidate['camera_id'],
+                'observation_id': capture['observation_id'], 'generation': capture['generation'],
+                'registration_basis': 'responses_scene_assignment', 'group_id': group.group_id}]
+            detections.append(entry)
+    visual = group_bound_surfaces(detections, entities, evidence)
+    pending = set(registration['unresolved_candidates'])
+    visual['unassociated_candidates'] = [
+        {'group_id': group.group_id, 'kind': result.evidence['scene']['physical_metadata'][group.group_id]['kind'],
+         'camera_ids': group.geometry_evidence['visual_camera_ids']}
+        for group in result.groups if group.group_id in pending]
+    visual.update(membership=registration['membership'], registered_entities={})
+    # Unbound silhouettes can measure a surface at a fixed location without assigning an entity ID.
+    unbound = (result.observation.candidates[i] for group in result.groups if group.group_id in pending
+               for i in group.candidate_indices)
+    head_table_masks = [c['silhouette_mask'] for c in unbound if c['kind'] == 'table' and c['camera_id'] == '3']
+    return {'observation_id': capture['observation_id'], 'generation': capture['generation'],
+        'visual_masks': visual_masks, 'unbound_head_table_masks': head_table_masks, 'confirmed_candidates': confirmed, 'visual_result': visual,
+        'sam3_queries': deepcopy(sam3_queries)}
+
+
+def _check_capture(controller, context, capture, run_id):
+    controller.check_generation()
+    if controller.run_id != run_id or controller.state['status'] != 'running':
+        raise DiagnosticError('grounding_cancelled', {'run_id': run_id})
+    feedback = controller.simulation.robot_snapshot(include_tcp=False)
+    idle = capture.get('active_commands') == [] and feedback.get('active_commands') == []
+    if idle and (not feedback['available'] or any(
+            'gripper_position_rad' not in feedback['arms'].get(arm, {}) for arm in ('A', 'B'))):
+        # Refresh missing telemetry without losing an active command already seen at either check.
+        try:
+            feedback = controller.simulation.robot_snapshot(expected_generation=controller.state['generation'])
+        except RobotFeedbackUnavailable as error:
+            raise DiagnosticError('grounding_capture_invalidated', {
+                **error.details, 'observation_id': capture['observation_id'], 'reason': 'robot_feedback_unavailable',
+            }) from error
+    reason = capture_reuse_rejection(capture, feedback,
+        epoch_matches=context.get('capture_epochs', {}).get(capture['observation_id']) == controller.observation_epoch,
+        now=time.monotonic(), max_age_s=None)
+    if reason:
+        raise DiagnosticError('grounding_capture_invalidated', {
+            'failure_source': 'tianji_base' if reason in {'robot_feedback_unavailable', 'robot_feedback_error',
+                                                          'command_state_unavailable'} else 'task',
+            'reason': reason, 'observation_id': capture['observation_id'],
+            'capture_active_commands': capture.get('active_commands'),
+            'feedback_active_commands': feedback.get('active_commands'), 'feedback_error': feedback.get('physics_error'),
+        })
+
+
+async def prepare_grounding(controller, context, capture, *, initial=False, scene_only=False, initial_probe_quotes=(), next_input=False, unpack_check=None, placement=None):
+    """No capture or robot movement occurs here. The calling graph owns those effects."""
+    from ..orchestration.schema import object_task_specs
+
+    plan = context['initial_plan']
+    # Initial grounding applies only before the ledger claims its first input.
+    initial = initial and not controller.task_progress.input_ids
+    run_id = controller.run_id
+    _check_capture(controller, context, capture, run_id)
+    revision = controller.object_database.revision
+    grounded_refs = context.get('grounded_refs', {})
+    key = (capture['observation_id'], capture['generation'], revision,
+           json.dumps(grounded_refs, sort_keys=True))
+    cached = context.get('_grounding_attempt', {})
+    if not scene_only and not placement and cached.get('key') == key:
+        if cached['status'] != 'success':
+            raise DiagnosticError(cached['reason'], cached['details'])
+        return cached['summary']
+    perception = controller.algorithms.perception
+    memory = controller.object_registrar.entities()
+    from ..scene.occupancy import completed_deliveries
+    settled = completed_deliveries(memory)
+    active = {key: row for key, row in memory.items() if key not in settled}
+    if unpack_check is not None:
+        # The staged input remains in the database until its visual verdict. Its before image identifies it.
+        active.pop(unpack_check['input_entity_id'], None)
+    history = {**active, **{key: memory[key] for key in settled}}
+    reference = controller.object_database.reference(history)
+    delivery_ids = set(settled)
+    if placement:
+        # Reserve the released ID for this frame's review, never for new source candidates.
+        reviewing = placement['subject']['target_id']
+        if reviewing not in reference['identity_references']:
+            raise DiagnosticError('placement_reference_missing', {'target_id': reviewing})
+        active.pop(reviewing)
+        delivery_ids.add(reviewing)
+        reference['placement_review'] = placement
+    reference['delivery_ids'] = sorted(delivery_ids)
+    continuity = stationary_capture_reference(context.get('registered_capture'), capture)
+    if continuity:
+        reference['stationary_capture'] = continuity
+    retained = controller.object_memory.entities()
+    delivered = controller.task_progress.completed_input_ids()
+    if placement:
+        delivered = delivered | {controller.task_progress.records[reviewing].get('root_input_id') or reviewing}
+    task_selectors = plan.grounding_selectors()
+    proposals = [] if scene_only else [selector for selector in plan.task_selectors if not (
+        isinstance(grounded_refs.get(selector.ref), str)
+        and (retained.get(grounded_refs[selector.ref], {}).get('status') in {'consumed', 'removed', 'lost'}
+             or selector.selection.role == 'target' and grounded_refs[selector.ref] in delivered))]
+    audit, done = controller.visual_audit_sink()
+    origin = context['initial_capture']
+    try:
+        station_reviews = {}
+        table = (context.get('observation') or {}).get('table') or {}
+        if (next_input or context.get('delivery_view')) and capture['observation_id'] != origin['observation_id']:
+            from ..memory.deliveries import delivery_station_reviews
+
+            station_reviews = delivery_station_reviews(capture, settled, memory, table)
+            reference['delivery_station_reviews'] = station_reviews
+        single = context.get('single_transfer') is True
+        later = single and capture['observation_id'] != origin['observation_id'] and not context.get('recovery_observation')
+        recovery_id = context.get('recovery_observation', {}).get('target_id')
+        if recovery_id:
+            if recovery_id not in active:
+                raise DiagnosticError('recovery_target_not_active', {'target_id': recovery_id})
+            reference['recovery_target_id'] = recovery_id
+        if later and capture['observation_id'] != (context.get('post_place_capture') or {}).get('observation_id'):
+            raise DiagnosticError('single_transfer_frame_unavailable', {'purpose': 'temporal_association'})
+        existing_only = later
+        reference['existing_ids_only'] = existing_only
+        if later:
+            reference.pop('stationary_capture', None)
+        first_frame = capture['observation_id'] == origin['observation_id']
+        task_quotes = {s.scene_quote for s in task_selectors}
+        declarations = [d for d in plan.declared_objects if d.scene_quote in task_quotes]
+        pending = unpack_check if unpack_check is not None else context.get('pending_unpack_product') or {}
+        product_id = pending.get('id')
+        matching_product = (not first_frame and product_id in active
+                            and pending['generation'] == capture['generation']
+                            and (not next_input or pending.get('associated_frame') == capture['observation_id']))
+        product_view = matching_product or unpack_check is not None
+        if product_view:
+            from ..orchestration.schema import DeclaredObject
+            from ..workcell.unpack import vla_processing_effect
+
+            output = vla_processing_effect()['output']
+            product_subject = DeclaredObject(scene_quote=output['description'], kind=output['kind'],
+                color=output['color'], segmentation_prompt='black mechanical part', asset_id=output['asset_id'])
+            declarations = [s for s in declarations if s.scene_quote != product_subject.scene_quote] + [product_subject]
+            product_quotes = {s.scene_quote for s in declarations if s.asset_id == output['asset_id']}
+            reference['current_unpack_product'] = {'product_id': product_id, 'input_entity_id': pending['input_entity_id'],
+                'processing_effect': 'removing the pink wrapping yields one black CAD part',
+                'verify_result': unpack_check is not None, 'asset_id': output['asset_id'],
+                'process_id': pending['process_id']}
+            if unpack_check is not None:
+                before = unpack_check['before_unpack']
+                if (before['generation'] != capture['generation'] or before['session_id'] != capture['session_id']
+                        or before['time'] >= capture['time'] or before['observation_id'] == capture['observation_id']):
+                    raise DiagnosticError('unpack_reference_frame_mismatch', {'product_id': product_id})
+                reference['before_unpack'] = before
+        required = set(active)
+        reference['temporal_track_ids'] = sorted(required)
+        reference['geometry_only'] = not declarations and bool(settled)
+        reference['completed_box_regions'] = [r for r in settled.values() if r.get('source') != 'bound_surface_release']
+        last_boxes = context.get('current_camera_boxes', {})
+        frame = (capture['generation'], capture['observation_id'])
+        cached = last_boxes if last_boxes.get('frame') == frame else {}
+        current_inventory = cached.get('rows', [])
+        asked = set(cached.get('asked', ()))
+        allowed_quotes = {s.scene_quote for s in declarations}
+        spatial = plan.task.selection_order in {'left_to_right', 'right_to_left'} and not scene_only
+        census = (not scene_only and (first_frame or next_input or context.get('recovery_observation', {}).get('census'))
+                  and (plan.task.scope == 'all' or plan.task.scope == 'count' and (plan.task.quantity > 1 or spatial)))
+        initial_inventory = plan.scene_inventory
+        locate = unpack_check is not None or (not first_frame and bool(allowed_quotes - asked))
+        boxes = [row for row in (initial_inventory if first_frame else current_inventory)
+                 if row.scene_quote in allowed_quotes and row.bbox]
+        if scene_only and not next_input and capture['observation_id'] == (context.get('post_place_capture') or {}).get('observation_id'):
+            proposals = [s for s in task_selectors if s.selection.role in {'target', 'destination', 'reference', 'support'}
+                         and s.selection.binding_mode == 'once' and isinstance(grounded_refs.get(s.ref), str)]
+        source_requested = plan.task.scope == 'all' and not scene_only
+        frame_state = (frame, tuple(sorted(allowed_quotes)), tuple(s.ref for s in proposals), source_requested, census,
+                       pending.get('process_id') if product_view else None, recovery_id)
+        prior_result = context.get('_responses_assignment', {})
+        prior = prior_result.get('answer', {})
+        confirmed = (context.get('delivery_receipt') or {}).get('placement_observation') or {}
+        shared_review = (next_input and not placement and prior.get('placement_review')
+            and confirmed.get('observation_id') == prior.get('observation_id') == frame[1]
+            and confirmed.get('generation') == prior.get('generation') == frame[0]
+            and confirmed.get('request_hash') == prior.get('request_hash')
+            and {s.ref for s in proposals} <= prior['selector_groups'].keys())
+        # Only an explicitly observation-only graph may discharge a conditional without transfer receipts.
+        count_hold = (first_frame and not scene_only and plan.task.scope == 'ids'
+            and not any((plan.task.destination_ref, plan.task.placement_position, plan.task.processing,
+                         plan.task.work_area_ref, plan.task.allowed_intermediate_refs))
+            and all(scope.task is None for scope in plan.graph.subgraphs)
+            and all(n.type in {'end', 'subgraph'} or n.type == 'skill' and n.skill in {'ground_task', 'verify_task_completion'}
+                    for scope in [plan.graph, *plan.graph.subgraphs] for n in scope.nodes))
+        if first_frame:
+            seed = controller.compiler.initial_assignment
+            if not seed or (seed['generation'], seed['observation_id']) != frame:
+                raise DiagnosticError('initial_assignment_frame_changed', {'observation_id': frame[1]})
+            assignment = {**seed, 'selector_groups': {s.ref: seed['selector_groups'][s.ref] for s in proposals},
+                          'source_state': seed['source_state'] if source_requested else 'NOT_REQUESTED'}
+        elif (not locate and (shared_review or prior_result.get('key') == frame_state or (
+                matching_product and pending.get('associated_frame') == frame[1]
+                and prior_result.get('answer', {}).get('purpose') == 'verify_unpacking'
+                and prior_result.get('answer', {}).get('request_hash') == pending.get('request_hash')
+                and prior_result['key'][0] == frame and prior_result['key'][3:] == frame_state[3:]
+                and {s.ref for s in proposals} <= prior_result['answer']['selector_groups'].keys()))
+                and station_reviews.keys() <= prior_result['answer'].get('station_review', {}).keys()):
+            assignment = prior_result['answer']
+        else:
+            controller.compiler.audit = audit
+            if context.get('recovery_observation'):
+                reason = '失败恢复重新采样：' + context['recovery_observation']['reason']
+            elif unpack_check is not None:
+                reason = '停机后用当前位置三图核验本件拆包结果并定位产物'
+            elif matching_product:
+                reason = '用当前图像和历史参考定位已登记的本件产物'
+            elif next_input and source_requested:
+                reason = '交付后用当前视角清点来源余件并绑定下一件'
+            elif next_input:
+                reason = '交付后用当前视角重新定位下一件指定物体'
+            else:
+                reason = '任务图请求当前观测，定位物体并更新身份与角色'
+            from ..orchestration.visual_contracts import visual_needs
+
+            consumers = ['verify_unpack' if unpack_check is not None else 'observe_scene']
+            if source_requested:
+                consumers.append('check_remaining_inputs')
+            if next_input and unpack_check is None:
+                consumers.append('select_target')
+            needs = placement['needs'] if placement else visual_needs(controller.registry, *consumers)
+            trigger = {'trigger': reason, 'skill': (controller.state.get('current_step') or {}).get('skill'),
+                       'target_refs': [s.ref for s in proposals if s.selection.role == 'target'],
+                       'needs': [n for n in needs if locate or n != 'boxes'],
+                       'previous_target_id': controller.state.get('target_id')}
+            if context.get('recovery_observation'):
+                trigger['recovery_observation'] = True
+            if recovery_id and not proposals:
+                trigger['recovery_target_id'] = recovery_id
+                trigger['needs'] = [n for n in trigger['needs'] if n != 'roles']
+            if next_input and source_requested:
+                trigger['source_census'] = True
+            if placement:
+                trigger.update(target_id=reviewing, destination_id=placement['subject']['destination_id'],
+                               trigger='核验放置并关联交付件，同帧处理所需余件和任务条件')
+            assignment = await controller.call_algorithm(controller.compiler.assign_instances, capture,
+                [] if locate else boxes, history, reference, proposals,
+                instruction=controller.state['instruction'], task=plan.task, bound_refs=grounded_refs,
+                inspect_source=source_requested, post_release=bool(settled or later or context.get('pending_transfer')),
+                subjects=declarations if locate else (), empty_source_finishes=next_input and source_requested,
+                trigger=trigger, collection_census=census)
+            _check_capture(controller, context, capture, run_id)
+            if locate:
+                from ..orchestration.schema import SceneProposal
+
+                # Keep the detailed boxes in this frame's inventory and visual call archive.
+                camera_boxes = assignment['camera_boxes']
+                assignment = {key: value for key, value in assignment.items() if key != 'camera_boxes'}
+                current_inventory = [SceneProposal.model_validate(row) for row in camera_boxes]
+                asked = allowed_quotes
+                context['current_camera_boxes'] = {'frame': frame, 'rows': current_inventory, 'asked': sorted(asked)}
+                controller.emit('current_camera_boxes', '同一 Responses 返回当前帧实例框、身份与角色', {
+                    'observation_id': frame[1], 'generation': frame[0], 'request_hash': assignment['request_hash'],
+                    'subjects': sorted(asked), 'boxes': camera_boxes})
+            context['_responses_assignment'] = {'key': frame_state, 'answer': assignment}
+        reselected = set(assignment.get('reselected_ids', ())) & delivery_ids if first_frame else set()
+        if reselected:
+            delivery_ids -= reselected
+            for identifier in reselected:
+                active[identifier] = memory[identifier]
+                settled.pop(identifier)
+            required.update(reselected)
+            reference['temporal_track_ids'] = sorted(required)
+        if delivery_ids and not shared_review:
+            matches = controller.object_registrar.record_delivery_observation(capture, table, assignment, station_reviews,
+                inventory=initial_inventory if first_frame else current_inventory, delivery_ids=delivery_ids,
+                expected_revision=revision)
+            revision = controller.object_database.revision
+            controller.emit('delivery_identity', '交付物体身份关联', {'observation_id': frame[1],
+                'generation': frame[0], 'request_hash': assignment['request_hash'], 'boxes_by_id': matches,
+                'unbound_ids': sorted(delivery_ids - matches.keys())})
+            if matches:
+                from ..perception.instances.observation_labels import registered_reference_labels
+                updated = controller.object_registrar.entities()
+                controller.record_annotation(capture, registered_reference_labels(capture,
+                    controller.object_database.reference({i: updated[i] for i in matches})))
+        if placement:
+            # The graph's next input step owns census validation, segmentation and registration.
+            if controller.object_database.revision != revision:
+                raise DiagnosticError('grounding_database_revision_changed', {'observation_id': frame[1]})
+            return assignment['placement_review']
+        if unpack_check is not None:
+            # Capture and association are reusable by the next skill. Metric geometry is only needed for pickup.
+            comparison = assignment['unpack_comparison']
+            name = comparison.get('accepted_group')
+            selected = next((g for g in assignment['groups'] if g['group'] == name), None)
+            boxes = {row.camera_id: list(row.bbox) for row in current_inventory
+                     if selected and row.proposal_id in selected['proposals'] and row.bbox
+                     and row.scene_quote in product_quotes}
+            reported = comparison['verdict']
+            verdict = 'UNKNOWN' if reported == 'UNPACKED' and not (name and boxes) else reported
+            return {'verdict': verdict, 'responses_verdict': reported, 'reason': comparison['reason'], 'product_group': name,
+                    'boxes': boxes, 'observation_id': frame[1], 'generation': frame[0],
+                    'request_hash': assignment['request_hash'], 'before_observation_id': before['observation_id']}
+        if not first_frame:
+            reference['temporal_box_frame'] = frame
+            reference['temporal_box_quotes'] = sorted(asked)
+        # Only task roles can sponsor an ID. Other same-class objects remain visual comparisons.
+        task_refs = {s.ref for s in task_selectors}
+        proposals = [s for s in proposals if s.ref in task_refs]
+        remaining = max(0, plan.task.quantity - len(delivered)) if plan.task.scope == 'count' else None
+        requested_groups = [name for selector in proposals if selector.selection.role == 'target'
+                            for name in assignment['selector_groups'][selector.ref]] if spatial else []
+        if spatial and census and assignment['source_match_count'] != len(set(requested_groups)):
+            raise DiagnosticError('collection_inventory_incomplete', {'observation_id': frame[1],
+                'source_match_count': assignment['source_match_count'], 'selected_groups': requested_groups,
+                'request_hash': assignment['request_hash'], 'missing_previous_ids': []})
+        assignment = {**assignment, 'selector_groups': task_role_groups(assignment, proposals, remaining)}
+        if census:
+            target_refs = [s.ref for s in proposals if s.selection.role == 'target']
+            try:
+                evidence = collection_census(plan.task, assignment, target_refs, completed=delivered,
+                    previous_refs={} if first_frame else grounded_refs)
+            except DiagnosticError as error:
+                controller.object_registrar.record_missing_inputs(capture, error.details, assignment['source_state'])
+                raise
+            controller.emit('collection_census', '本地核对来源数量与物体分组', evidence)
+        target_quotes = {s.scene_quote for s in task_selectors if s.selection.role == 'target'}
+        if (next_input and source_requested and assignment['source_state'] == 'EMPTY_CONFIRMED'
+                and target_quotes and target_quotes <= asked
+                and assignment['source_match_count'] == 0):
+            context['responses_target_order'] = []
+            context['responses_source'] = {'status': 'EMPTY_CONFIRMED', 'observation_id': frame[1],
+                'generation': frame[0], 'request_hash': assignment['request_hash'], 'source': assignment['purpose']}
+            controller.emit('source_survey', '来源区完整可见且没有余件', context['responses_source'])
+            return context['responses_source']
+        if matching_product:
+            selected = [g for g in assignment['groups'] if g['history'] == product_id]
+            product_boxes = {row.proposal_id for row in current_inventory if row.scene_quote in product_quotes}
+            if len(selected) != 1 or not selected[0]['proposals'] or not set(selected[0]['proposals']) <= product_boxes:
+                raise DiagnosticError('unpack_product_not_localized', {'target_id': product_id,
+                    'process_id': pending['process_id'], 'observation_id': frame[1], 'request_hash': assignment['request_hash']})
+        # Delivery boxes update visual history only. Never publish them as manipulable geometry.
+        reference['responses_assignments'] = {**assignment, 'groups': [
+            group for group in assignment['groups'] if group['history'] not in delivery_ids]}
+        result = await controller.call_algorithm(perception.ground, capture, entities={i: active[i] for i in required}, reference=reference,
+            inventory=initial_inventory, current_inventory=current_inventory,
+            declared_objects=declarations, initial_probe_quotes=initial_probe_quotes,
+            proposal_observation_id=origin['observation_id'])
+        _check_capture(controller, context, capture, run_id)
+        order_evidence = None
+        if spatial and requested_groups:
+            order_evidence = current_spatial_order(plan.task.selection_order, requested_groups, result, capture)
+            if not order_evidence['confirmed']:
+                raise DiagnosticError('target_spatial_order_unconfirmed', {**order_evidence,
+                    'observation_id': frame[1], 'request_hash': assignment['request_hash']})
+        existing_matches = {m.entity_id: m for m in result.history_matches if m.outcome == 'existing'}
+        measured_groups = {g.group_id for g in result.groups if g.geometry_evidence['status'] == 'measured'}
+        product_match = existing_matches[product_id] if matching_product else None
+        if recovery_id:
+            context['recovery_identity'] = {'target_id': recovery_id, 'observation_id': frame[1],
+                'generation': frame[0], 'request_hash': assignment.get('request_hash'),
+                'confirmed': recovery_id in existing_matches and bool(assignment.get('request_hash'))}
+        searched_ids = set(active) if settled else None
+        if controller.experiment is not None and capture['observation_id'] == origin['observation_id']:
+            from ..perception.instances.observation_labels import boxed_mask_preview
+            controller.record_annotation(*boxed_mask_preview(capture, result.observation, initial_inventory))
+        registration = controller.object_registrar.commit_grounding(capture, result, expected_revision=revision,
+            existing_ids_only=existing_only, searched_ids=searched_ids, reselected=reselected,
+            inventory=initial_inventory if first_frame else ())
+        if registration.get('searched_ids') is not None:
+            registration['searched_ids'] = set(registration['searched_ids']) | set(registration['group_ids'].values())
+        context['registered_capture'] = capture
+        registered_revision = controller.object_database.revision
+        roles = {'identifiers': {}, 'membership': {}, 'unresolved_proposals': []}
+        if not scene_only:
+            role_entities = {i: row for i, row in registration['entities'].items() if i not in settled}
+            from ..workcell.named_positions import IN_BOX, bare_box_destination
+            if plan.task.placement_position == IN_BOX and bare_box_destination(plan.task.placement_quote):
+                metadata = result.evidence['scene']['physical_metadata']
+                visible_bins = sum(metadata[g.group_id]['kind'] == 'bin' and g.geometry_evidence['status'] == 'measured'
+                                   for g in result.groups)
+                if visible_bins > 1 or sum(e.get('kind') == 'bin' for e in role_entities.values()) > 1:
+                    raise DiagnosticError('destination_box_not_specified', {'message': '请指明要放入哪个盒子。'})
+            names = result.evidence['scene']['group_names']
+            role_ids = {name: registration['group_ids'][key] for name, key in names.items() if key in registration['group_ids']}
+            roles = resolved_roles(assignment, proposals, role_ids, grounded_refs)
+            checks = check_initial_selection(controller.object_database, proposals, roles,
+                grounded_refs | roles['identifiers'], origin['observation_id'], frame[1])
+            if checks:
+                controller.emit('selection_evidence', '核对初始位置和物体身份', {'checks': checks})
+            if count_hold:
+                context['initial_hold_evidence'] = initial_hold_evidence(plan.task, assignment, role_ids, roles['identifiers'])
+            ranked = [g for s in proposals if s.selection.role == 'target' for g in assignment['selector_groups'][s.ref]]
+            if spatial and any(g not in role_ids for g in ranked):
+                raise DiagnosticError('ranked_target_not_measured', {'ranked_groups': ranked, 'observation_id': frame[1]})
+            context['responses_target_order'] = [role_ids[g] for g in ranked if g in role_ids]
+            context['responses_source'] = {'status': assignment['source_state'], 'observation_id': capture['observation_id'],
+                'source_match_count': assignment.get('source_match_count'),
+                'generation': capture['generation'], 'request_hash': assignment['request_hash']}
+            if order_evidence:
+                context['responses_source']['spatial_order'] = order_evidence
+            _check_capture(controller, context, capture, run_id)
+            if controller.object_database.revision != registered_revision:
+                raise DiagnosticError('grounding_database_revision_changed', {'observation_id': capture['observation_id']})
+    finally:
+        done.set()
+    registration.update(roles)
+    refs = {**grounded_refs, **roles['identifiers']}
+    registration['identifiers'] = refs
+    task_status = 'not_checked' if scene_only else 'unknown' if roles['unresolved_proposals'] else 'success'
+    controller.emit('task_grounding_evidence', 'Responses 实例与任务角色绑定', {
+        'status': task_status, 'observation_id': capture['observation_id'], 'generation': capture['generation'],
+        'registered_ids': registration['group_ids'], 'role_bindings': roles['identifiers'],
+        'missing_evidence': roles['unresolved_proposals'],
+        'evidence': result.evidence})
+    controller.object_memory.restore(tuple(restored_object_record(row) for row in
+        (*registration['entities'].values(), *registration['lost_entities'].values())))
+    controller.object_memory.observation_id = capture['observation_id']
+    entities = controller.object_memory.entities()
+    context['grounded_refs'] = refs
+    context['grounded_observation'] = _geometry_binding(capture, result,
+        registration, entities, perception.segmentation_evidence)
+    # Mapping must use the same declarations as perception, including the current process output.
+    context['grounded_observation']['visual_result']['evidence']['declared_scene_quotes'] = [
+        subject.scene_quote for subject in declarations]
+    context['identity_reference'] = {**controller.object_database.reference({i: row for i, row in registration['entities'].items() if i not in settled}),
+        'observation_id': capture['observation_id'], 'generation': capture['generation'], 'time': capture['time'],
+        'object_memory_snapshot': controller.object_memory.snapshot(), 'owner_id': controller.run_id}
+    from ..perception.instances.observation_labels import registered_reference_labels
+    controller.record_annotation(capture, registered_reference_labels(capture, context['identity_reference']))
+    scene_summary = {'observation_id': capture['observation_id'], 'group_ids': registration['group_ids'],
+        'unresolved_candidates': registration['unresolved_candidates'], 'missing_tracks': registration['missing_tracks'],
+        'coverage': registration['coverage'], 'task_status': task_status,
+        'unconfirmed_deliveries': registration['unconfirmed_deliveries'],
+        'lost_entity_ids': sorted(registration['lost_entities'])}
+    controller.emit('scene_association_committed', '已保存场景实例与观测', scene_summary)
+    controller.state['scene_association'] = scene_summary
+    if surface_error := result.evidence.get('surface_error'):
+        from ..perception.errors import PerceptionError
+        raise PerceptionError(surface_error['message'], details=surface_error['details'])
+    if product_match and product_match.group_id not in measured_groups:
+        raise DiagnosticError('perception_depth_insufficient', {'target_id': product_id, 'observation_id': capture['observation_id'],
+            'identity_confirmed': True, 'request_hash': assignment['request_hash'], 'camera_ids': list(product_match.evidence['boxes'])})
+    if scene_only:
+        return scene_summary
+    if roles['unresolved_proposals']:
+        details = {'missing_evidence': roles['unresolved_proposals'], 'observation_id': capture['observation_id'],
+                   'confirmed_scene_ids': list(registration['group_ids'].values())}
+        reason = next((item['reason'] for item in roles['unresolved_proposals']
+                       if item['reason'].startswith('historical_selection_')), 'task_grounding_unknown')
+        context['_grounding_attempt'] = {'key': (capture['observation_id'], capture['generation'],
+            controller.object_database.revision, json.dumps(refs, sort_keys=True)), 'status': 'unknown',
+            'reason': reason, 'details': details}
+        controller.state['facts']['task_grounded'] = False
+        raise DiagnosticError(reason, details)
+    binding = bind_compiled_task(plan, registration, entities)
+    controller.task_spec = plan.task.model_validate(binding['task_spec'])
+    controller.task_bindings = binding['task_bindings']
+    controller.object_tasks = object_task_specs(binding['policy_graph'])
+    controller.task_progress.register_entities(entities, roles['membership'])
+    active = set(controller.task_progress.input_ids) | controller.task_progress.completed_input_ids()
+    for identifier, membership in roles['membership'].items():
+        record = controller.task_progress.records.get(identifier)
+        if record and identifier not in active and controller.task_progress.membership.get(identifier) != membership:
+            controller.task_progress.membership[identifier] = record['visual_membership'] = membership
+            controller.task_progress.ledger_revision += 1
+    if initial:
+        controller.task_progress.configure_task(controller.task_spec, [], object_tasks=controller.object_tasks)
+    else:
+        controller.task_progress.task_spec = controller.task_spec
+        controller.task_progress.object_tasks = controller.object_tasks
+    executor = controller.graph_executor
+    if executor is not None:
+        executor.update_entity_refs(refs)
+        if controller.active_object_task is not None and executor.active_task_template is not None:
+            controller.active_object_task = controller.task_spec.model_validate(executor.bind_task(executor.active_task_template))
+            controller.state['active_object_task'] = controller.active_object_task.model_dump(mode='json')
+        executor.bindings.update({'$source': controller.task_bindings.get('source_id'),
+            '$destination': controller.task_bindings.get('destination_id'), '$work_area': controller.task_bindings.get('work_area_id')})
+    controller.state.update(task_spec=controller.task_spec.model_dump(mode='json'),
+                            task_bindings=deepcopy(controller.task_bindings))
+    controller.state['facts']['task_grounded'] = True
+    summary = {'success': True, 'status': 'success', 'observation_id': capture['observation_id'],
+        'entity_ref_bindings': deepcopy(refs), 'registration_basis': 'responses_scene_assignment'}
+    context['_grounding_attempt'] = {'key': (capture['observation_id'], capture['generation'],
+        controller.object_database.revision, json.dumps(refs, sort_keys=True)), 'status': 'success', 'summary': summary}
+    controller.emit('task_grounding_committed', '已提交 RGBD 身份与任务引用', summary)
+    controller.state['grounding'] = summary
+    return summary

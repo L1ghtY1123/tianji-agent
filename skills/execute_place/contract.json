@@ -1,0 +1,62 @@
+{
+  "id": "execute_place",
+  "preconditions": ["holding_target", "destination_bound", "place_path"],
+  "expected_effects": ["gripper_open", "retreat_completed", "target_at_destination"],
+  "verify_by": {"target_at_destination": ["verify_placement", "prepare_unpack"]},
+  "call_when": "持物和本次放置计划仍匹配且尚未释放时派发一次。开爪后保留已执行事实，转 verify_release，不能为补证重放放置。",
+  "description": "核对当前验握与挂载记录，按全开模型校验接近、放置、上撤，全程带挂载。途中不监测开度。到放置点核对七轴偏差逐轴不超过 1°、指端姿态和开爪前后两个端点。仿真和真机都按 Base 设定速度平滑张开到 10050。连续 5 个独立读数在 10000 到 10050 内才允许上撤，上撤后解除挂载。",
+  "requires": {
+    "needs_place": true,
+    "grasp_held": true,
+    "place_plan_ready": true,
+    "released": false,
+    "task_grounded": true
+  },
+  "provides": [
+    "place_execution_completed"
+  ],
+  "inputs": [
+    "bound_place_plan",
+    "verified_holding",
+    "current_robot_feedback",
+    "collision_scene",
+    "placement_zone"
+  ],
+  "capability": "执行带载放置并记录到位全开回执。普通任务随后视觉验收，仅粉件到 A 点演示按回执登记。",
+  "outputs": [
+    "arm",
+    "motion_id",
+    "stages",
+    "release_commanded",
+    "completed_feedback"
+  ],
+  "errors": [
+    "place_tcp_axis_limit",
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "measured_opening_at_release_goal_unconfirmed",
+    "active_arm_moved_since_trajectory_start",
+    "trajectory_start_changed_after_collision_check"
+  ],
+  "invalidates_observation": true,
+  "planning_effects": {
+    "released": true,
+    "place_verification_completed": false,
+    "grasp_held": false,
+    "attached": false,
+    "scene_available": false,
+    "scene_ready": false,
+    "observation_map_ready": false,
+    "observation_motion_scene_ready": false,
+    "grasp_view_ready": false,
+    "observed": false,
+    "observation_pose_ready": false
+  },
+  "failure_effects": {
+    "place_plan_ready": false
+  },
+  "captures_observation": false
+}

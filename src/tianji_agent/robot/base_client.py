@@ -1,0 +1,1121 @@
+"""Passive tianji_base observations and owned, idempotent execution jobs.
+
+No controller SDK, camera device, physics engine, or mode preparation lives here.
+Network failure never turns an uncertain write into a second motion request.
+"""
+from ..paths import PROJECT_ROOT
+import base64
+import copy
+import hashlib
+import io
+import json
+import math
+import threading
+import time
+import uuid
+from urllib.parse import urlencode
+import xml.etree.ElementTree as ET
+from collections import deque
+from functools import lru_cache
+from numbers import Real
+from urllib.parse import urljoin, urlparse
+
+import httpx
+from .gripper import CLOSED_TARGET, ENDPOINT_TOLERANCE_COUNTS, OPEN_TARGET, measured_counts
+from .base_transport import base_client, base_origin
+from .joint_limits import first_violation
+import numpy as np
+from PIL import Image
+
+BRIDGE_PATH = "/api/extensions/jodell.robot-bridge/v1"
+RGBD_MAX_AGE_MS = 500
+from .errors import JOINT_FEEDBACK_TOLERANCE_DEG, BaseFeedbackError, BaseStateError, BaseTimeout, base_response_errors
+from .contracts import CAMERA_ROLES, RGBDCaptureIncomplete, RobotFeedbackUnavailable, detached_capture, immutable, verified_timestamp_group
+
+
+class RobotExecutionError(BaseStateError):
+    def __init__(self, result):
+        super().__init__('robot_execution_failed:' + str(result.get('error')))
+        self.gripper_samples = copy.deepcopy(result.get('gripper_feedback', []))
+        self.details = copy.deepcopy({key: result.get(key) for key in (
+            'execution_id', 'submitted_points', 'point_count', 'message',
+            'error_details', 'last_frame_timing', 'segments_timing', 'segment_index',
+            'dispatched', 'dispatch_uncertain', 'cleanup')})
+
+        info = result.get('error_details') or {}
+        if (result.get('error') == 'gripper_departure_unconfirmed' and info.get('dispatched') is False
+                and result.get('submitted_points') == 0):
+            self.details.update(component='robot_execution', stage='gripper_departure')
+        if result.get('error') == 'arrival_timeout' and info.get('wait_kind') == 'gripper':
+            checks = []
+            samples = (result.get('grippers') or {}).get('arms') or {}
+            for arm, track in (info.get('gripper_feedback') or {}).items():
+                sample = samples.get(arm) or {}
+                target = sample.get('current_target') or {}
+                receipt = (result.get('gripper_command_receipts') or {}).get(arm) or {}
+                session = result.get('expected_session_id')
+                stamp = track.get('stamp')
+                sent = receipt.get('dispatched_mono_us')
+                if (not session or not sample.get('fresh') or not isinstance(sent, int)
+                        or sample.get('session_id') != session or target.get('session_id') != session
+                        or receipt.get('session_id') != session or target.get('target_mono_us') != sent
+                        or not isinstance(stamp, int) or stamp <= sent or sample.get('measured_at_mono_us') != stamp):
+                    continue
+                actual = {key: sample.get(key) for key in ('state_code', 'state_name', 'raw_position_counts', 'closed_fraction')}
+                actual.update(arm=arm, target_closed_fraction=target.get('closed_fraction'), segment_index=result.get('segment_index'))
+                checks.append({'name': 'gripper_completion_feedback', 'status': 'failed', 'actual': actual})
+            if checks:
+                self.details.update(component='robot_execution', stage='gripper_completion', diagnostic_checks=checks)
+
+
+class RobotExecutionRejected(BaseStateError):
+    def __init__(self, result):
+        super().__init__("robot_execution_rejected:" + str(result.get("error")))
+        self.details = copy.deepcopy({key: result[key] for key in (
+            "message", "accepted", "dispatched", "expected_session_id", "gripper_feedback") if key in result})
+
+
+class RobotExecutionTimeout(BaseTimeout):
+    def __init__(self, result, *, phase, elapsed, budget):
+        super().__init__('robot_execution_timeout')
+        self.gripper_samples = copy.deepcopy(result.get('gripper_feedback', []))
+        self.details = copy.deepcopy(result)
+        self.details.update(timeout_phase=phase, timeout_elapsed_s=elapsed, timeout_budget_s=budget)
+
+
+@lru_cache(maxsize=1)
+def gripper_limits():
+    path = PROJECT_ROOT / "assets/marvin_urdf/marvin_with_grippers.urdf"
+    root = ET.parse(path).getroot()
+    result = {}
+    for arm, name in (("A", "gripL_finger_joint"), ("B", "gripR_finger_joint")):
+        limit = root.find(f"joint[@name='{name}']/limit")
+        result[arm] = [float(limit.attrib[key]) for key in ("lower", "upper")]
+    return result
+
+
+def validated_pose(value):
+    pose = np.asarray(value, dtype=float)
+    if (pose.shape != (4, 4) or not np.isfinite(pose).all()
+            or not np.allclose(pose[3], [0., 0., 0., 1.])
+            or not np.allclose(pose[:3, :3].T @ pose[:3, :3], np.eye(3), atol=1e-5)
+            or not np.isclose(np.linalg.det(pose[:3, :3]), 1., atol=1e-5)):
+        raise ValueError('invalid_tool_or_camera_pose')
+    return pose
+
+
+@base_response_errors()
+def normalize_arms(raw):
+    """Normalize measured joints without invoking a kinematics provider."""
+    arms = {}
+    for arm in ("A", "B"):
+        value = raw.get(arm, {})
+        joints = np.asarray(value.get("joints_deg", []), dtype=float)
+        if joints.shape != (7,) or not np.isfinite(joints).all():
+            raise ValueError("robot_joint_feedback_unavailable:" + arm)
+        arms[arm] = {"joints_rad": np.deg2rad(joints).tolist(),
+                     "gripper_limits_rad": list(gripper_limits()[arm])}
+    return arms
+
+
+
+
+def decode_image(value, *, depth=False):
+    raw = base64.b64decode(value, validate=True)
+    with Image.open(io.BytesIO(raw)) as image:
+        if image.width > 4096 or image.height > 4096:
+            raise ValueError("camera_image_too_large")
+        pixels = np.asarray(image if depth else image.convert("RGB")).copy()
+    if depth and (pixels.ndim != 2 or pixels.dtype.kind not in "ui" or pixels.max() > 65535):
+        raise ValueError("depth_must_be_uint16_png")
+    return pixels
+
+
+def rectify_rgbd(rgb, depth, matrix, calibration):
+    """Inverse-sample registered RGB and axial depth with the measured lens model.
+
+    Brown-Conrady/rational convention follows OpenCV calib3d's public camera
+    model. Depth uses nearest measured samples; unsupported models are rejected.
+    """
+    if calibration.get("rectified") is True or calibration.get("lens_model") == "none":
+        return rgb, depth
+    model = calibration.get("lens_model")
+    coefficients = calibration.get("distortion_coefficients")
+    keys = ("k1", "k2", "k3", "k4", "k5", "k6", "p1", "p2")
+    if model not in ("brown_conrady", "brown_conrady_k6") or not isinstance(coefficients, dict):
+        raise ValueError("camera_rectification_unverified")
+    try:
+        values = tuple(float(coefficients[key]) for key in keys)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("camera_rectification_parameters_invalid") from error
+    if not np.isfinite(values).all():
+        raise ValueError("camera_rectification_parameters_invalid")
+    rows, columns = rectification_map(depth.shape, tuple(matrix.ravel()), model, values)
+    from scipy.ndimage import map_coordinates
+    corrected_rgb = np.stack([map_coordinates(rgb[..., channel], [rows, columns], order=1,
+        mode="constant", cval=0, prefilter=False) for channel in range(3)], axis=-1)
+    corrected_depth = map_coordinates(depth, [rows, columns], order=0, mode="constant", cval=0,
+                                      prefilter=False)
+    return corrected_rgb, corrected_depth
+
+
+@lru_cache(maxsize=8)
+def rectification_map(shape, intrinsics, model, coefficients):
+    matrix = np.asarray(intrinsics).reshape(3, 3)
+    rows, columns = np.indices(shape, dtype=float)
+    x, y = (columns - matrix[0, 2]) / matrix[0, 0], (rows - matrix[1, 2]) / matrix[1, 1]
+    k1, k2, k3, k4, k5, k6, p1, p2 = coefficients
+    radius = x * x + y * y
+    radial = 1 + k1 * radius + k2 * radius ** 2 + k3 * radius ** 3
+    if model == "brown_conrady_k6":
+        denominator = 1 + k4 * radius + k5 * radius ** 2 + k6 * radius ** 3
+        if np.any(np.abs(denominator) < 1e-9):
+            raise ValueError("camera_rectification_singular")
+        radial /= denominator
+    distorted_x = x * radial + 2 * p1 * x * y + p2 * (radius + 2 * x * x)
+    distorted_y = y * radial + p1 * (radius + 2 * y * y) + 2 * p2 * x * y
+    return (distorted_y * matrix[1, 1] + matrix[1, 2], distorted_x * matrix[0, 0] + matrix[0, 2])
+
+
+def decode_capture(payload, *, generation, camera_ids=None, runtime_mode=None):
+    """Decode the requested calibrated RGBD views and verify their shared exposure identity."""
+    if payload.get("ok") is not True or payload.get("complete") is not True:
+        raise RGBDCaptureIncomplete(payload.get("errors", []), readiness=payload.get("readiness"),
+                                    synchronization=payload.get("synchronization"))
+    arms = normalize_arms(payload["arms"])
+    add_capture_grippers(arms, payload.get("grippers", {}).get("arms", {}), payload["session_id"])
+    identifier = payload["capture_id"]
+    selected = list(CAMERA_ROLES) if camera_ids is None else camera_ids
+    if (not isinstance(selected, list) or not selected or len(selected) != len(set(selected))
+            or any(camera_id not in CAMERA_ROLES for camera_id in selected)):
+        raise ValueError("invalid_camera_selection")
+    sync = payload.get('synchronization', {})
+    if set(payload.get('cameras', {})) != {CAMERA_ROLES[c] for c in selected}:
+        raise ValueError('rgbd_camera_set_mismatch')
+    if len(selected) > 1 and runtime_mode == 'real':
+        if not verified_timestamp_group(sync, payload.get('readiness') or {}):
+            raise RGBDCaptureIncomplete([{'error': 'camera_timestamp_match_unverified'}],
+                                        synchronization=sync, readiness=payload.get('readiness'))
+        stamps = [view.get(key) for view in payload['cameras'].values() for key in ('rgb_capture_us', 'depth_capture_us')]
+        if (any(type(stamp) is not int or stamp <= 0 for stamp in stamps)
+                or max(stamps) - min(stamps) > 20000
+                or any(view.get('timestamp_source') != 'sdk_capture' for view in payload['cameras'].values())):
+            raise RGBDCaptureIncomplete([{'error': 'camera_capture_clock_unverified'}], synchronization=sync)
+    elif len(selected) > 1:
+        frame_id = sync.get('frame_set_id')
+        if (sync.get('matched') is not True or sync.get('same_frame') is not True
+                or not isinstance(frame_id, str) or not frame_id
+                or any(v.get('frame_set_id') != frame_id for v in payload['cameras'].values())):
+            raise ValueError('three_camera_same_frame_unverified')
+    views = {}
+    for camera_id in selected:
+        role = CAMERA_ROLES[camera_id]
+        view = payload["cameras"][role]
+        if (view.get("ok") is not True or view.get("depth_unit") != "mm"
+                or view.get("depth_alignment") != "color"):
+            raise ValueError("registered_rgbd_required:" + role)
+        rgb = decode_image(view["rgb_jpeg_b64"])
+        depth = decode_image(view["depth_png_b64"], depth=True).astype(np.float32) / 1000.
+        matrix = np.asarray(view["rgb_intrinsics"], dtype=float)
+        measured = normalize_arms(view["arms_at_capture"])
+        add_capture_grippers(measured, view.get("grippers_at_capture", {}), payload["session_id"],
+                             simulated_exposure=runtime_mode == "simulation")
+        transform = np.asarray(view["T_base_camera_m"], dtype=float)
+        width, height = view["resolution"]
+        if (rgb.shape != (height, width, 3) or depth.shape != (height, width)
+                or matrix.shape != (3, 3) or not np.isfinite(matrix).all()
+                or min(matrix[0, 0], matrix[1, 1]) <= 0
+                or transform.shape != (4, 4) or not np.isfinite(transform).all()
+                or not np.allclose(transform[3], [0, 0, 0, 1])
+                or not np.allclose(transform[:3, :3].T @ transform[:3, :3], np.eye(3), atol=1e-5)
+                or not np.isclose(np.linalg.det(transform[:3, :3]), 1., atol=1e-5)):
+            raise ValueError("invalid_rgbd_calibration:" + role)
+        rgb, depth = rectify_rgbd(rgb, depth, matrix, view)
+        if not math.isfinite(view["telemetry_offset_ms"]) or abs(view["telemetry_offset_ms"]) > 250:
+            raise ValueError("camera_telemetry_not_aligned:" + role)
+        calibration = {key: view.get(key) for key in
+                       ("rgb_intrinsics", "depth_intrinsics", "serial_number", "session_generation",
+                        "lens_model", "distortion_coefficients", "rectified", "resolution")}
+        # Wrist world pose changes with measured joints; base's geometry revision
+        # binds the static published extrinsics and robot model instead.
+        calibration.update(camera_role=role, geometry_revision=payload.get("geometry_revision"))
+        views[camera_id] = {
+            "camera_id": camera_id, "frame_id": identifier, "sequence": view["sequence"], "robot_generation": generation,
+            "capture_time": view["capture_us"] / 1_000_000,
+            "calibration_id": hashlib.sha256(json.dumps(calibration, sort_keys=True).encode()).hexdigest(),
+            'geometry_revision': payload['geometry_revision'],
+            "rgb": immutable(rgb), "depth_m": immutable(depth), "valid_depth": immutable(depth > 0),
+            "intrinsics": {"fx": matrix[0, 0], "fy": matrix[1, 1], "cx": matrix[0, 2],
+                           "cy": matrix[1, 2], "width": width, "height": height},
+            "T_world_camera": transform.tolist(), "arms": measured,
+            "capture_context": {"observation_id": identifier, "session_id": payload["session_id"],
+                "capture_time": view["capture_us"] / 1_000_000,
+                "gripper_joint_positions_rad": {arm: measured[arm]["gripper_position_rad"] for arm in measured}},
+            "robot_joints_deg": {arm: list(view["arms_at_capture"][arm]["joints_deg"]) for arm in measured},
+            "registered_to": "rgb", "source_metadata": {key: view.get(key) for key in
+                ("sequence", "session_generation", "capture_us", "rgb_capture_us", "depth_capture_us",
+                 "timestamp_source", "serial_number", "telemetry_mono_us", "telemetry_offset_ms",
+                 "source", "simulation_instance_id", "scene_revision", "calibration_revision", "frame_set_id")}}
+    return {"observation_id": identifier, "generation": generation, "source": "rgbd",
+            "provider": "tianji_base", "session_id": payload["session_id"],
+            "geometry_revision": payload.get("geometry_revision"),
+            "bridge_instance_id": payload.get("bridge_instance_id"),
+            "readiness": payload["readiness"], "synchronization": payload["synchronization"],
+            "time": max(view['capture_time'] for view in views.values()), "arms": arms, "views": views}
+
+
+@base_response_errors()
+def add_capture_grippers(arms, measurements, session_id, *, simulated_exposure=False):
+    for arm, feedback in arms.items():
+        value = measurements.get(arm, {})
+        counts = measured_counts(value)
+        fraction = value.get("closed_fraction")
+        if (counts is None or value.get("fresh") is not True or value.get("session_id") != session_id
+                or fraction is None or not math.isfinite(fraction) or not 0 <= fraction <= 1):
+            raise ValueError("capture_gripper_feedback_unavailable:" + arm)
+        lower, upper = gripper_limits()[arm]
+        position = value.get('joint_position_rad', lower + fraction * (upper - lower))
+        numeric = isinstance(position, Real) and not isinstance(position, (bool, np.bool_)) and math.isfinite(position)
+        # MuJoCo soft joint limits permit a small overshoot at a mechanical stop.
+        # Snap only when the independent gripper fraction confirms that same endpoint.
+        if simulated_exposure and numeric:
+            if fraction == 1.0 and upper < position <= upper + 1e-4:
+                position = upper
+            elif fraction == 0.0 and lower - 1e-4 <= position < lower:
+                position = lower
+        if not numeric or not lower - 1e-5 <= position <= upper + 1e-5:
+            # Reject this exposure. The existing bounded capture loop may obtain a fresh measurement.
+            reported = float(position) if numeric else None
+            raise RGBDCaptureIncomplete([{'error': 'capture_gripper_position_invalid', 'arm': arm,
+                'joint_position_rad': reported, 'lower_rad': lower, 'upper_rad': upper}])
+        feedback.update(gripper_position_counts=counts, gripper_raw_position_counts=value.get('raw_position_counts'),
+                        gripper_closed_fraction=fraction, gripper_position_rad=position)
+        if type(value.get("measured_at_mono_us")) is int:
+            feedback["gripper_measured_time_s"] = value["measured_at_mono_us"] / 1_000_000
+        target = value.get('current_target') or {}
+        target_fraction = target.get('closed_fraction')
+        target_time = target.get('target_mono_us')
+        measured_time = value.get('measured_at_mono_us')
+        if (target.get('session_id') == session_id
+                and type(target_fraction) in (int, float) and math.isfinite(target_fraction)
+                and 0 <= target_fraction <= 1 and type(target_time) is int
+                and type(measured_time) is int and 0 < target_time <= measured_time):
+            feedback.update(gripper_command_position_rad=lower + target_fraction * (upper - lower),
+                            gripper_closed_command=target_fraction == 1.)
+
+
+class BaseClient:
+    def __init__(self, url, *, public_url=None, poll_interval=.05, stale_after=.75):
+        self.endpoint = base_origin(url)
+        self.public_url = base_origin(public_url or url)
+        self.client = base_client(self.endpoint, BRIDGE_PATH + "/")
+        self.client_id = "tianji-luna-" + uuid.uuid4().hex
+        self.poll_interval, self.stale_after = poll_interval, stale_after
+        self._lock = threading.RLock()
+        self._command_lock = threading.Lock()
+        self._motion_lock = threading.RLock()
+        self._preparation_lock = threading.RLock()
+        self._preparation = None
+        self._motion = None
+        self._motion_error = None
+        self._motion_end = None
+        self._heartbeat_stop = threading.Event()
+        self._heartbeat_thread = None
+        self._quit = threading.Event()
+        self._cancelled = threading.Event()
+        self._submitted = threading.Event()
+        self._thread = None
+        self._raw = {}
+        self._received = 0.
+        self._generation = 1
+        self._identity = None
+        self._error = "base_not_polled"
+        self._capture = None
+        self._pending = None
+        self._history = {arm: deque(maxlen=100) for arm in ("A", "B")}
+
+    @base_response_errors()
+    def _request(self, method, path, **kwargs):
+        response = self.client.request(method, path, **kwargs)
+        response.raise_for_status()
+        value = response.json()
+        if not isinstance(value, dict):
+            raise ValueError("invalid_robot_bridge_response")  # noqa: TRY004 - invalid network data.
+        return value
+
+    def viewer_manifest(self):
+        path = '/api/extensions/jodell.urdf-viewer/v1'
+        descriptor = self._request('GET', self.endpoint + path + '/embed')
+        state = self.robot_snapshot()
+        identity = {key: state.get(key) or '' for key in ('bridge_instance_id', 'robot_ip', 'runtime_mode')}
+        bound = self.public_url + BRIDGE_PATH + '/bound-view?' + urlencode(identity)
+        return {'renderer': descriptor['renderer'], 'model': descriptor['model'],
+                'revision': state.get('geometry_revision'),
+                'source': 'tianji_base', 'base_url': self.public_url,
+                'base_endpoint': self.endpoint, 'console_url': bound + '&view=console', 'viewer_url': bound + '&view=twin'}
+
+    def viewer_scene(self):
+        scene = self._request('GET', self.endpoint + '/api/extensions/jodell.urdf-viewer/v1/measured-scene')
+        if scene.get('ok') is not True or scene.get('source') != 'measured_robot_feedback':
+            raise ValueError('base_twin_feedback_unavailable')
+        if scene.get('environment') or scene.get('objects'):
+            raise ValueError('base_twin_must_exclude_authored_environment')
+        return scene
+
+    def viewer_asset(self, path):
+        url = urljoin(self.endpoint + '/', path)
+        origin, target = urlparse(self.endpoint), urlparse(url)
+        if (origin.scheme, origin.netloc) != (target.scheme, target.netloc):
+            raise ValueError('viewer_asset_must_be_published_by_base')
+        response = self.client.get(url)
+        response.raise_for_status()
+        return response.content, response.headers.get('content-type', 'application/octet-stream')
+
+    def viewer_configuration(self, joints_deg, grippers):
+        """Evaluate display geometry only; never update the live robot or Base scene."""
+        result = self._request('POST', self.endpoint + '/api/extensions/jodell.model.marvin/v1/scene/evaluate',
+                               json={'joints': joints_deg, 'grippers': grippers})
+        if result.get('ok') is False or not result.get('nodes'):
+            raise ValueError('base_robot_display_configuration_unavailable')
+        return {'ok': True, 'nodes': result['nodes'], 'link_transforms': result.get('link_transforms', {}),
+                'joints': joints_deg, 'grippers': grippers, 'source': 'evaluated_robot_configuration',
+                'ghost': None, 'preview': None, 'hidden': [], 'frames': [], 'cameras': [],
+                'tools': [], 'markers': {}, 'pointclouds': [], 'environment': {}}
+
+    def refresh(self):
+        value = self._request("GET", "state")
+        if value.get("schema_version") != 1 or value.get("ok") is not True:
+            raise BaseFeedbackError("incompatible_robot_bridge")
+        identity = (value.get("bridge_instance_id"), value.get("session_id"), value.get("stop_epoch"),
+                    value.get("geometry_revision"), value.get("world_revision"))
+        with self._lock:
+            if self._identity is not None and identity != self._identity:
+                self._generation += 1
+                self._capture = None
+                for history in self._history.values():
+                    history.clear()
+            self._identity = identity
+            self._raw, self._received, self._error = copy.deepcopy(value), time.monotonic(), None
+        return value
+
+    def start(self):
+        if self._thread is not None:
+            return
+        def poll():
+            while not self._quit.is_set():
+                try:
+                    self.refresh()
+                except (httpx.HTTPError, ValueError, KeyError) as error:
+                    with self._lock:
+                        self._error = type(error).__name__ + ":" + str(error)[:200]
+                self._quit.wait(self.poll_interval)
+        self._thread = threading.Thread(target=poll, name="base-feedback", daemon=True)
+        self._thread.start()
+
+    def robot_snapshot(self, *, include_tcp=False):
+        if include_tcp:
+            raise ValueError("tcp_requires_runtime_adapter")
+        with self._lock:
+            raw = copy.deepcopy(self._raw)
+            age = time.monotonic() - self._received
+            error = self._error
+            arms = {}
+            if raw.get("connected") and age <= self.stale_after and not error:
+                try:
+                    arms = normalize_arms(raw.get("arms", {}))
+                except ValueError as failure:
+                    error = str(failure)
+            self._add_gripper_feedback(arms, raw)
+            ready = bool(arms and (raw.get("automatic_enable_ready") or raw.get("ready"))
+                         and not self._pending and not self._motion_error
+                         and (self._motion is None or self._motion.get("state") == "enabled"))
+            active_commands = [self._pending['request_id']] if self._pending else []
+            if raw.get('active_execution_id'):
+                active_commands.append(str(raw['active_execution_id']))
+            motion = raw.get('current_motion') or {}
+            owned = self._motion or {}
+            if motion or owned:
+                # An idle grasp-place owner spans measured holding and planning between commands.
+                resting_in_transfer = (
+                    owned.get('kind') == 'grasp' and motion.get('client_id') == self.client_id
+                    and owned.get('motion_id') and owned['motion_id'] == motion.get('motion_id')
+                    and owned.get('state') == motion.get('state') == 'enabled' and raw.get('ready')
+                    and not self._motion_error and not self._cancelled.is_set())
+                if not resting_in_transfer:
+                    active_commands.append('base_motion_active')
+            return {"generation": self._generation, "time": (raw.get("mono_us") or 0) / 1_000_000,
+                    "connected": bool(raw.get("connected")), "available": bool(arms), "ready": ready,
+                    "feedback_id": str(raw.get("mono_us")), "arms": arms,
+                    "session_id": raw.get("session_id"), "bridge_instance_id": raw.get("bridge_instance_id"),
+                    "geometry_revision": raw.get("geometry_revision"), "world_revision": raw.get("world_revision"),
+                    "stop_epoch": raw.get("stop_epoch"), "kinematics_sha256": raw.get('kinematics_sha256'),
+                    "runtime_mode": raw.get('runtime_mode') if not error and age <= self.stale_after else 'unknown',
+                    "robot_ip": raw.get('robot_ip'),
+                    "error": error or ("robot_feedback_stale" if age > self.stale_after else None),
+                    "readiness_errors": raw.get("readiness_errors", []),
+                    "can_prepare": raw.get("can_prepare") is True and age <= self.stale_after and not error,
+                    "preparation_blocker": next((item.get("error") for item in raw.get("preparation_errors", [])
+                                                 if isinstance(item, dict) and item.get("error")), None),
+                    "preparation_errors": [str(item.get("message") or item.get("error")) if isinstance(item, dict) else str(item)
+                                           for item in raw.get("preparation_errors", [])],
+                    "preparation": copy.deepcopy(raw.get("preparation")),
+                    "motion": copy.deepcopy(self._motion), "motion_error": self._motion_error,
+                    "current_motion": raw.get("current_motion"), "enable_state": raw.get("enable_state"),
+                    "arms_idle": bool(arms) and all(raw["arms"][arm].get("err_code") == 0
+                                                   and raw["arms"][arm].get("traj") == 0 for arm in ("A", "B")),
+                    "active_execution_id": raw.get("active_execution_id"),
+                    "automatic_enable_ready": raw.get("automatic_enable_ready"),
+                    "active_commands": sorted(set(active_commands))}
+
+    def _add_gripper_feedback(self, arms, raw):
+        # The public gripper schema is normalized here, never inferred from targets.
+        for arm, feedback in arms.items():
+            value = raw.get("grippers", {}).get("arms", {}).get(arm, {})
+            counts = measured_counts(value)
+            fraction, timestamp = value.get("closed_fraction"), value.get("measured_at_mono_us")
+            if (counts is None or value.get("fresh") is not True or fraction is None or timestamp is None
+                    or value.get("session_id") != raw.get("session_id")
+                    or not math.isfinite(fraction) or not 0 <= fraction <= 1):
+                continue
+            lower, upper = gripper_limits()[arm]
+            position = lower + fraction * (upper - lower)
+            t = timestamp / 1_000_000
+            history = self._history[arm]
+            if not history or t > history[-1][0]:
+                history.append([t, position])
+            feedback.update(gripper_position_counts=counts, gripper_raw_position_counts=value.get('raw_position_counts'),
+                            gripper_closed_fraction=fraction, gripper_position_rad=position, gripper_measured_time_s=t,
+                            gripper_position_samples=[list(row) for row in history if t - row[0] <= 1.1])
+            target = value.get('current_target') or {}
+            target_fraction = target.get('closed_fraction')
+            target_time = target.get('target_mono_us')
+            if (target.get('session_id') != raw.get('session_id')
+                    or type(target_fraction) not in (int, float) or not math.isfinite(target_fraction)
+                    or not 0 <= target_fraction <= 1 or type(target_time) is not int
+                    or not 0 < target_time <= timestamp
+                    or any(raw.get(key) is None for key in ('session_id', 'bridge_instance_id', 'geometry_revision'))):
+                continue
+            command_position = lower + target_fraction * (upper - lower)
+            # The provider's held-until-replaced target is independent of the
+            # measured position. Bind its command echo to this bridge identity.
+            feedback.update(gripper_command_position_rad=command_position,
+                            gripper_closed_command=target_fraction == 1.,
+                            gripper_closing_command=target_fraction == 1.,
+                            gripper_command_evidence={
+                                'source': 'robot_bridge_current_target', 'generation': self._generation,
+                                **{key: raw[key] for key in ('session_id', 'bridge_instance_id', 'geometry_revision')},
+                                'target_mono_us': target_time, 'measured_at_mono_us': timestamp,
+                                'closed_fraction': target_fraction, 'position_rad': command_position})
+
+    def snapshot(self, *, include_tcp=False):
+        return self.robot_snapshot(include_tcp=include_tcp)
+
+    def _capture_payload(self, camera_ids, runtime_mode):
+        selected = list(CAMERA_ROLES) if camera_ids is None else camera_ids
+        if (not isinstance(selected, list) or not selected or len(selected) != len(set(selected))
+                or any(camera_id not in CAMERA_ROLES for camera_id in selected)):
+            raise ValueError("invalid_camera_selection")
+        multiple = len(selected) > 1
+        payload = {"camera_ids": [CAMERA_ROLES[c] for c in selected], "max_age_ms": RGBD_MAX_AGE_MS,
+                   "require_stable": multiple and runtime_mode == 'real',
+                   "require_same_frame": multiple and runtime_mode != 'real', "max_skew_ms": 20}
+        return self._request("POST", "capture", json=payload)
+
+    def capture_rgbd(self, camera_ids=None):
+        self.refresh()
+        before = self.robot_snapshot(include_tcp=False)
+        requested_at = time.monotonic()
+        requested_perf_ns = time.perf_counter_ns()
+        payload = self._capture_payload(camera_ids, before['runtime_mode'])
+        self.refresh()
+        after = self.robot_snapshot(include_tcp=False)
+        if (before["generation"] != after["generation"] or before['runtime_mode'] != after['runtime_mode']
+                or payload.get("session_id") != before["session_id"]
+                or payload.get("bridge_instance_id") != before["bridge_instance_id"]
+                or payload.get("geometry_revision") != before["geometry_revision"]):
+            raise BaseFeedbackError("robot_session_changed_during_capture")
+        active_commands = set(before['active_commands']) | set(after['active_commands'])
+        if ((before.get('current_motion') or {}).get('motion_id')
+                != (after.get('current_motion') or {}).get('motion_id')):
+            active_commands.add('base_motion_active')
+        with base_response_errors():
+            result = decode_capture(payload, generation=before["generation"], camera_ids=camera_ids, runtime_mode=before['runtime_mode'])
+        # Use request start as a conservative local age, while preserving the
+        # provider's exposure time for ordering against physical feedback.
+        # Release verification also uses the local request-start clock; this
+        # supplements, and never replaces, the sensor exposure timestamp.
+        result.update(captured_monotonic_s=requested_at, captured_perf_counter_ns=requested_perf_ns,
+                      active_commands=sorted(active_commands))
+        with self._lock:
+            if self._generation != result["generation"]:
+                raise BaseFeedbackError("robot_session_changed_during_capture")
+            if set(result["views"]) == set(CAMERA_ROLES):
+                self._capture = detached_capture(result)
+        return result
+
+    def latest_rgbd(self):
+        with self._lock:
+            return detached_capture(self._capture)
+
+    def recording_job(self, identifier, operation, *, index=None):
+        return self._request('POST', f'recording-jobs/{identifier}/{operation}', json={} if index is None else {'index':index})
+
+    def recording_views(self, after_sequence=None, recording_id=None):
+        params = {} if after_sequence is None else {"after_sequence": after_sequence}
+        if recording_id is not None:
+            params["recording_id"] = recording_id
+        return self._request("GET", "recording-views", params=params)
+
+    def end_recording(self, recording_id):
+        return self._request("POST", f"recording-views/{recording_id}/end")
+
+    def preview_rgb(self):
+        packet = self._request('GET', 'preview')
+        views, identifiers, errors = {}, [], {}
+        state = self.robot_snapshot()
+        for camera, role in CAMERA_ROLES.items():
+            item = packet['cameras'][role]
+            if item.get('ok'):
+                meta = item.get('metadata', {})
+                views[camera] = {'rgb': decode_image(item['rgb_jpeg_b64']), 'source_metadata': meta}
+                identifiers.append((camera, meta.get('session_generation'), meta.get('sequence'), meta.get('capture_us')))
+            else:
+                errors[camera] = [item]
+        identifier = hashlib.sha256(json.dumps(identifiers).encode()).hexdigest()[:24]
+        return {'preview_frame_id': identifier, 'generation': state['generation'],
+                'captured_monotonic_s': time.monotonic(), 'time': state['time'],
+                'source': 'diagnostic_rgb_preview', 'is_task_observation': False, 'views': views, 'errors': errors}
+
+    def begin_motion(self, kind, generation, sample_dt_s=.02, mode="position", arms=None, *, request_id=None):
+        """Ask base to prepare one whole movement; retain uncertain begin identity."""
+        if not math.isfinite(sample_dt_s) or not .01 <= sample_dt_s <= 1:
+            raise ValueError("invalid_motion_sample_dt")
+        if kind not in {"observe", "grasp", "place", "recording"}:
+            raise ValueError("invalid_motion_kind")
+        if mode not in {"position", "impedance"}:
+            raise ValueError("invalid_motion_mode")
+        arms = ["A", "B"] if arms is None else arms
+        if (not isinstance(arms, list) or not arms or any(arm not in ("A", "B") for arm in arms)
+                or len(set(arms)) != len(arms)):
+            raise ValueError("invalid_motion_arms")
+        with self._motion_lock:
+            with self._lock:
+                if self._motion is not None or self._pending:
+                    raise BaseStateError("motion_cleanup_unresolved")
+            if self._quit.is_set():
+                raise RuntimeError("robot_client_closed")
+            self.refresh()
+            with self._lock:
+                state = self.check_generation(generation)
+                if not state["ready"]:
+                    raise BaseFeedbackError("robot_not_ready")
+                identity = {"client_id": self.client_id, "request_id": request_id or uuid.uuid4().hex,
+                            "bridge_instance_id": self._raw["bridge_instance_id"],
+                            "stop_epoch": self._raw["stop_epoch"],
+                            "expected_geometry_revision": self._raw["geometry_revision"],
+                            "expected_session_id": self._raw["session_id"]}
+                self._motion = {**identity, "kind": kind, "state": "begin_pending"}
+                self._motion_error = None
+                self._motion_end = None
+            try:
+                try:
+                    result = self._request("POST", "motions/begin",
+                                           json={**identity, "kind": kind, "sample_dt_s": sample_dt_s,
+                                                 "mode": mode, "arms": arms})
+                except httpx.HTTPStatusError as error:
+                    rejected = error.response.json()
+                    if (error.response.status_code in (400, 401, 403, 404, 409, 422)
+                            and rejected.get("ok") is False and not rejected.get("motion_id")):
+                        with self._lock:
+                            self._motion = None
+                        raise BaseStateError("motion_begin_rejected:" + str(rejected.get("error"))) from error
+                    result = self._lookup_motion(identity)
+                except (httpx.TransportError, ValueError):
+                    result = self._lookup_motion(identity)
+                with self._lock:
+                    if result.get("motion_id"):
+                        self._motion.update(motion_id=result["motion_id"], state=result.get("state"))
+                    if (result.get("disable_confirmed") is True
+                            and result.get("state") in {"disabled", "failed"}):
+                        self._motion = None
+                        self._motion_end = copy.deepcopy(result)
+                    if (result.get("ok") is not True or result.get("state") != "enabled"
+                            or not result.get("motion_id")):
+                        raise BaseStateError("motion_begin_failed:" + str(result.get("error")))
+                    self.check_generation(generation)
+                self._heartbeat_stop = threading.Event()
+                self._heartbeat_thread = threading.Thread(target=self._heartbeat_motion,
+                                                          args=(dict(self._motion), self._heartbeat_stop),
+                                                          name="base-motion-heartbeat", daemon=True)
+                self._heartbeat_thread.start()
+                return result
+            except Exception as error:
+                with self._lock:
+                    if self._motion is not None:
+                        self._motion_error = str(error)
+                raise
+
+    def _lookup_motion(self, identity):
+        return self._request("GET", "motions/by-request", params={
+            "client_id": self.client_id, "request_id": identity["request_id"]})
+
+    @staticmethod
+    def _motion_identity(motion):
+        return {key: motion[key] for key in
+                ("client_id", "bridge_instance_id", "expected_session_id", "stop_epoch")}
+
+    def _heartbeat_motion(self, motion, stop):
+        while not stop.wait(1.):
+            try:
+                result = self._request("POST", "motions/" + motion["motion_id"] + "/heartbeat",
+                                       json=self._motion_identity(motion))
+                if result.get("ok") is not True or result.get("state") != "enabled":
+                    raise BaseStateError("motion_lease_not_enabled")
+            except (httpx.HTTPError, ValueError, RuntimeError) as error:
+                with self._motion_lock:
+                    with self._lock:
+                        if self._motion is None or self._motion["request_id"] != motion["request_id"]:
+                            return
+                        self._motion_error = "motion_heartbeat_failed:" + str(error)
+                    try:
+                        self.stop("heartbeat_failed")
+                    except (httpx.HTTPError, ValueError, RuntimeError) as cleanup_error:
+                        # Base's independent watchdog remains active; retain cleanup identity.
+                        with self._lock:
+                            self._motion_error = str(cleanup_error)
+                return
+
+    def end_motion(self, reason="completed", *, expected_id=None, expected_request=None):
+        """Close the base scope, including a begin whose response was lost."""
+        with self._motion_lock:
+            with self._lock:
+                motion = copy.deepcopy(self._motion)
+                if expected_request and (motion or {}).get("request_id") != expected_request:
+                    return {"ok": True, "hardware_command_sent": False}
+                if expected_id and motion is not None and motion.get("motion_id") != expected_id:
+                    raise BaseStateError("motion_end_owner_changed")
+            self._heartbeat_stop.set()
+            if motion is None:
+                return copy.deepcopy(self._motion_end) or {
+                    "ok": True, "hardware_command_sent": False, "disable_confirmed": False}
+            with self._lock:
+                self._motion["state"] = "cleanup_pending"
+                if reason != "completed" and not self._cancelled.is_set():
+                    self._generation += 1
+                    self._capture = None
+            try:
+                if not motion.get("motion_id"):
+                    result = self._lookup_motion(motion)
+                    if not result.get("motion_id"):
+                        raise BaseStateError("motion_begin_unresolved")
+                    motion["motion_id"] = result["motion_id"]
+                    with self._lock:
+                        self._motion["motion_id"] = result["motion_id"]
+                try:
+                    result = self._request("POST", "motions/" + motion["motion_id"] + "/end",
+                                          json={**self._motion_identity(motion), "reason": reason})
+                except (httpx.HTTPError, ValueError):
+                    result = self._request("GET", "motions/" + motion["motion_id"])
+                if (result.get("disable_confirmed") is not True
+                        or result.get("state") not in {"disabled", "failed"}):
+                    raise BaseStateError("motion_disable_unconfirmed:" + str(result.get("error")))
+                with self._lock:
+                    self._motion = None
+                    self._pending = None
+                    self._motion_error = None
+                    self._motion_end = copy.deepcopy(result)
+                    self._cancelled.clear()
+                return result
+            except Exception as error:
+                with self._lock:
+                    self._motion_error = str(error)
+                raise
+
+    def check_generation(self, generation):
+        state = self.robot_snapshot(include_tcp=False)
+        if state["generation"] != generation or self._cancelled.is_set():
+            raise BaseFeedbackError("robot_generation_changed")
+        if not state["available"]:
+            # A busy perception/recording cycle may have delayed the background read.
+            # Refresh telemetry only. Never reissue enable, trajectory or gripper commands.
+            try:
+                self.refresh()
+            except (httpx.HTTPError, ValueError, KeyError) as error:
+                if self._cancelled.is_set() or self.robot_snapshot(include_tcp=False)["generation"] != generation:
+                    raise BaseFeedbackError("robot_generation_changed") from error
+                raise RobotFeedbackUnavailable(generation, state, error) from error
+            state = self.robot_snapshot(include_tcp=False)
+            if state["generation"] != generation or self._cancelled.is_set():
+                raise BaseFeedbackError("robot_generation_changed")
+            if not state["available"]:
+                raise RobotFeedbackUnavailable(generation, state)
+        if self._motion_error:
+            raise BaseStateError(self._motion_error)
+        return state
+
+    def execute_trajectory(self, arm, positions_rad, dt, generation):
+        if arm not in ("A", "B"):
+            raise ValueError("arm_must_be_A_or_B")
+        return self._execute_paths({arm: positions_rad}, dt, generation)
+
+    def wait_for_gripper_feedback(self, arms, generation, *, timeout=3., after_time=None):
+        """Wait for valid feedback. For post-action RGBD, cover Base's exposure cache window."""
+        deadline = time.monotonic() + timeout
+        first_fresh = None
+        while True:
+            packet = self.refresh()
+            state = self.check_generation(generation)
+            jaws = [state['arms'].get(arm, {}) for arm in arms]
+            if all('gripper_position_counts' in jaw for jaw in jaws):
+                if after_time is None:
+                    return state
+                stamps = [jaw.get('gripper_measured_time_s', -1) for jaw in jaws]
+                if min(stamps) > after_time:
+                    if first_fresh is None:
+                        first_fresh = max(stamps)
+                    # Even the oldest frame accepted by capture must follow both fresh samples.
+                    if state['time'] - first_fresh >= RGBD_MAX_AGE_MS / 1000.:
+                        return state
+            else:
+                first_fresh = None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raw = (packet or {}).get('grippers') or {}
+                samples = {}
+                for arm in arms:
+                    item = (raw.get('arms') or {}).get(arm) or {}
+                    samples[arm] = {k: item.get(k) for k in ('session_id', 'measured_at_mono_us', 'age_ms',
+                        'fresh', 'status', 'position_counts', 'last_error')}
+                error = BaseTimeout('gripper_feedback_unavailable')
+                error.details = {'stage': 'gripper_feedback', 'session_id': state.get('session_id'),
+                                 'budget_s': timeout, 'error_details': {'reader': raw.get('realtime'),
+                                 'after_time': after_time, 'grippers': samples}}
+                raise error
+            self._cancelled.wait(min(.05, remaining))
+
+    def execute_dual_trajectory(self, paths, dt, generation):
+        return self._execute_paths(paths, dt, generation)
+
+    def execute_trajectory_program(self, paths, dt, generation, *, times_s=None, tolerance_deg=JOINT_FEEDBACK_TOLERANCE_DEG,
+                                   arrival_timeout_s=30.):
+        return self._execute_paths(paths, dt, generation, times_s=times_s, tolerance_deg=tolerance_deg,
+                                   arrival_timeout_s=arrival_timeout_s)
+
+    @staticmethod
+    def _program_gripper_feedback(samples, generation):
+        measurements = []
+        for item in samples:
+            arms = normalize_arms(item['arms'])
+            add_capture_grippers(arms, item['grippers']['arms'], item['session_id'])
+            measurements.append({'source_end_index': item['source_end_index'], 'completion': item['completion'],
+                'feedback': {'generation': generation, 'session_id': item['session_id'], 'source': 'tianji_base',
+                             'time': item['telemetry_mono_us'] / 1_000_000, 'arms': arms}})
+        return measurements
+
+    @staticmethod
+    def _check_start(arm, planned_deg, state, stage):
+        from .errors import CheckedStartChanged, joint_feedback_matches
+        measured = np.rad2deg(state["arms"][arm]["joints_rad"])
+        violation = first_violation(arm, [state['arms'][arm]['joints_rad']])
+        if violation:
+            raise ValueError(f"measured_joint_limit_exceeded:{arm}:J{violation['joint']}:{violation['kind']}")
+        delta = measured - planned_deg
+        index = int(np.argmax(np.abs(delta)))
+        if not joint_feedback_matches(state["arms"][arm]["joints_rad"], np.deg2rad(planned_deg)):
+            raise CheckedStartChanged(CheckedStartChanged.code, {
+                'stage': stage, 'arm': arm, 'joint': index + 1, 'delta_deg': delta.tolist(),
+                'maximum_drift_deg': float(abs(delta[index])), 'limit_deg': JOINT_FEEDBACK_TOLERANCE_DEG,
+                'checked_start_deg': planned_deg.tolist(), 'measured_deg': measured.tolist(),
+                'feedback_time': state['time'], 'generation': state['generation'], 'dispatched': False})
+
+    def _execute_paths(self, paths, dt, generation, *,
+                       times_s=None, tolerance_deg=JOINT_FEEDBACK_TOLERANCE_DEG, arrival_timeout_s=30.):
+        if (not isinstance(paths, dict) or not paths or not set(paths) <= {"A", "B"}
+                or not math.isfinite(dt) or not .01 <= dt <= 1):
+            raise ValueError("invalid_trajectory_or_sample_dt")
+        state = self.check_generation(generation)
+        positions = {arm: np.asarray(path, dtype=float) for arm, path in paths.items()}
+        for arm, path in positions.items():
+            if path.ndim != 2 or path.shape[1] != 7 or not 1 <= len(path) <= 100001 or not np.isfinite(path).all():
+                raise ValueError("finite_N_by_7_trajectory_required")
+            self._check_start(arm, np.rad2deg(path[0]), state, "prepare_dispatch")
+        point_count = len(next(iter(positions.values())))
+        if any(len(path) != point_count for path in positions.values()):
+            raise ValueError("dual_paths_must_have_same_length")
+        command = {"points_deg": {arm: np.rad2deg(path).tolist() for arm, path in positions.items()},
+                   "sample_dt_s": dt, "arrival_tolerance_deg": tolerance_deg, "arrival_timeout_s": arrival_timeout_s,
+                   "execution_profile": "planned"}
+        if len(positions) == 2:
+            command["position_dispatch"] = "sequential"
+        timeout = point_count*dt+40.
+        if times_s is not None:
+            times = np.asarray(times_s, dtype=float)
+            if times.shape != (point_count,) or not np.isfinite(times).all() or times[0] != 0 or np.any(np.diff(times) <= 0):
+                raise ValueError('invalid_trajectory_sample_times')
+            command['sample_times_s'] = times.tolist()
+            timeout = float(times[-1]) + arrival_timeout_s + 10.
+        command_times = times if times_s is not None else np.arange(point_count) * dt
+        for arm, path in positions.items():
+            violation = first_violation(arm, path, times_s=command_times)
+            if violation:
+                raise ValueError(f"trajectory_joint_limit_exceeded:{arm}:J{violation['joint']}:"
+                                 f"{violation['kind']}:{violation['first_invalid_index']}")
+        return self._execute("trajectory", command, generation, timeout=timeout)
+
+    def set_gripper(self, arm, closed, generation, *, arrival_timeout_s=10.):
+        if arm not in ("A", "B") or not isinstance(closed, bool):
+            raise ValueError("invalid_gripper_command")
+        self.wait_for_gripper_feedback([arm], generation)
+        target = CLOSED_TARGET if closed else OPEN_TARGET
+        # Robot Bridge accepts closed fractions; its RAG provider maps these two endpoints to exact counts.
+        command = {'targets': {arm: 1.0 if closed else 0.0},
+                   'arrival_tolerance': ENDPOINT_TOLERANCE_COUNTS / OPEN_TARGET, 'arrival_timeout_s': arrival_timeout_s}
+        try:
+            receipt = self._execute('gripper-command', command, generation, timeout=arrival_timeout_s + 10.)
+        except (RobotExecutionError, RobotExecutionTimeout) as error:
+            try:
+                error.measured_gripper_events = self._program_gripper_feedback(error.gripper_samples, generation)
+            except (KeyError, ValueError, TypeError, RobotFeedbackUnavailable):
+                error.measured_gripper_events = []
+            raise
+        return {**receipt, 'target_position_counts': target}
+
+    def _execute(self, path, command, generation, *, timeout):
+        with self._command_lock:
+            self.refresh()
+            with self._lock:
+                state = self.check_generation(generation)
+                if (self._motion is None or self._motion.get("state") != "enabled"
+                        or not self._motion.get("motion_id")):
+                    raise RuntimeError("motion_scope_required")
+                if not state["ready"] or self._pending:
+                    raise BaseFeedbackError("robot_not_ready_or_execution_unresolved")
+                if path == "trajectory":
+                    for arm, points in command["points_deg"].items():
+                        self._check_start(arm, np.asarray(points[0]), state, "before_post")
+                identity = {"client_id": self.client_id, "request_id": uuid.uuid4().hex,
+                            "bridge_instance_id": self._raw["bridge_instance_id"],
+                            "stop_epoch": self._raw["stop_epoch"],
+                            "expected_geometry_revision": self._raw["geometry_revision"],
+                            "expected_session_id": self._raw["session_id"]}
+                identity["motion_id"] = self._motion["motion_id"]
+                self._pending = dict(identity)
+                self._submitted.clear()
+            try:
+                try:
+                    result = self._request("POST", path, json={**identity, **command})
+                except httpx.HTTPStatusError as error:
+                    try:
+                        rejected = error.response.json()
+                    except ValueError:
+                        rejected = {}
+                    definite_rejection = (error.response.status_code in (400, 401, 403, 404, 409, 422)
+                        or (rejected.get("accepted") is False and rejected.get("dispatched") is False))
+                    if (definite_rejection
+                            and rejected.get("ok") is False and rejected.get("error")
+                            and not rejected.get("execution_id")):
+                        with self._lock:
+                            self._pending = None
+                        raise RobotExecutionRejected(rejected) from error
+                    result = self._request("GET", "executions/by-request", params={
+                        "client_id": self.client_id, "request_id": identity["request_id"]})
+                except httpx.TransportError:
+                    # Query uncertainty. Never repeat the POST, even with an idempotency key.
+                    result = self._request("GET", "executions/by-request", params={
+                        "client_id": self.client_id, "request_id": identity["request_id"]})
+                if result.get("ok") is False and not result.get("execution_id"):
+                    with self._lock:
+                        self._pending = None
+                    raise RobotExecutionRejected(result)
+                if result.get("ok") is not True or not result.get("execution_id"):
+                    raise RobotExecutionRejected(result)
+                with self._lock:
+                    if self._pending is None:
+                        raise BaseStateError("motion_ended_during_submission")
+                    self._pending["execution_id"] = result["execution_id"]
+                self._submitted.set()
+                phase_started = time.monotonic()
+                preparing = path == "trajectory" and result["state"] in {"queued", "validating"}
+                budget = 120. if preparing else timeout
+                deadline = phase_started + budget
+                while True:
+                    self.check_generation(generation)
+                    with self._lock:
+                        if self._motion is None or self._motion.get("state") != "enabled":
+                            raise BaseStateError("motion_scope_ended")
+                    if result["state"] == "arrived":
+                        if not (result.get("physical_arrival_confirmed") or result.get("physical_completion_confirmed")):
+                            raise BaseStateError("execution_completion_unconfirmed")
+                        with self._lock:
+                            self._pending = None
+                            if path == 'gripper-command':
+                                samples = self._program_gripper_feedback(result.get('gripper_feedback', []), generation)
+                                result = {**result, 'gripper_feedback': samples}
+                        self.refresh()
+                        return {**result, "completed": True, "generation": generation}
+                    if result["state"] in {"failed", "stopped", "cleanup_pending"}:
+                        raise RobotExecutionError(result)
+                    now = time.monotonic()
+                    if now >= deadline:
+                        raise RobotExecutionTimeout(result, phase="validation" if preparing else "execution",
+                                                    elapsed=now-phase_started, budget=budget)
+                    if preparing and result["state"] not in {"queued", "validating"}:
+                        # Validation consumes its own bounded allowance, once only. Running
+                        # progress and arrival polling must never extend the execution budget.
+                        preparing = False
+                        phase_started = now
+                        budget = timeout
+                        deadline = now + budget
+                    self._cancelled.wait(.05)
+                    # Bracket the measured sample by the same Base execution segment.
+                    # Only gripper-boundary holds provide intermediate waypoint evidence.
+                    self.refresh()
+                    result = self._request("GET", "executions/" + result["execution_id"])
+            finally:
+                self._submitted.set()
+                # On failure retain identity until stop is acknowledged; block another run.
+
+    def prepare_observation(self, *, cancelled, progress_records):
+        """Prepare through base only; cancellation never starts a motion or clears faults."""
+        with self._preparation_lock:
+            if cancelled.is_set():
+                raise RuntimeError("preparation_cancelled")
+            if self._preparation is not None:
+                self._cancel_preparation()
+                if self._preparation is not None:
+                    raise RuntimeError("preparation_pending")
+            state = self.refresh()
+            payload = {"client_id": self.client_id, "request_id": uuid.uuid4().hex,
+                       "bridge_instance_id": state["bridge_instance_id"],
+                       "robot_ip": state.get("robot_ip"), "require_same_frame": state.get('runtime_mode') != 'real'}
+            self._preparation = payload
+            try:
+                record = self._request("POST", "preparations/start", json=payload)
+            except httpx.HTTPStatusError as error:
+                if 400 <= error.response.status_code < 500 and error.response.status_code != 408:
+                    self._preparation = None
+                    failure = error.response.json()
+                    raise BaseStateError(str(failure.get("error") or failure.get("message") or "preparation_rejected")) from error
+                record = self._request("GET", "preparations/by-request", params={
+                    key: payload[key] for key in ("client_id", "request_id")})
+            except httpx.HTTPError:
+                record = self._request("GET", "preparations/by-request", params={
+                    key: payload[key] for key in ("client_id", "request_id")})
+            if not record.get("preparation_id"):
+                raise BaseStateError("preparation_submission_unresolved")
+            self._preparation = {**payload, "preparation_id": record["preparation_id"]}
+        deadline = time.monotonic() + 135
+        last_step = None
+        while True:
+            if cancelled.is_set():
+                self._cancel_preparation()
+                raise RuntimeError("preparation_cancelled")
+            if record.get("step") != last_step:
+                progress_records.put(copy.deepcopy(record))
+                last_step = record.get("step")
+            if record.get("state") != "preparing" and not record.get("worker_pending"):
+                with self._preparation_lock:
+                    self._preparation = None
+                if record.get("state") != "ready" or record.get("ok") is not True:
+                    reason = str(record.get("error") or "preparation_failed")
+                    errors = (record.get('details') or {}).get('observation_errors') or []
+                    causes = list(dict.fromkeys(e['error'] for e in errors if isinstance(e, dict) and e.get('error')))
+                    raise BaseStateError(':'.join([reason, *causes]))
+                if state.get('runtime_mode') == 'real' and not verified_timestamp_group(
+                        record.get('synchronization') or {}, record.get('readiness') or {}):
+                    raise BaseStateError('camera_timestamp_match_unverified')
+                self.refresh()
+                snapshot = self.robot_snapshot(include_tcp=False)
+                if any(snapshot.get(k) != record.get(k) for k in ("session_id", "geometry_revision")):
+                    raise BaseStateError("preparation_session_changed")
+                return record
+            if time.monotonic() >= deadline:
+                raise BaseStateError("preparation_timeout")
+            cancelled.wait(.2)
+            record = self._request("GET", "preparations/" + record["preparation_id"])
+
+    def _cancel_preparation(self):
+        with self._preparation_lock:
+            pending = self._preparation
+            if pending is None:
+                return
+            if not pending.get("preparation_id"):
+                found = self._request("GET", "preparations/by-request", params={
+                    key: pending[key] for key in ("client_id", "request_id")})
+                if not found.get("preparation_id"):
+                    raise BaseStateError("preparation_submission_unresolved")
+                pending["preparation_id"] = found["preparation_id"]
+            result = self._request("POST", "preparations/" + pending["preparation_id"] + "/cancel",
+                                   json={"client_id": self.client_id})
+            if result.get("ok") is not True:
+                raise BaseStateError("preparation_cancel_unconfirmed")
+            # Base retains admission until its provider call drains.
+            if not result.get("worker_pending"):
+                self._preparation = None
+
+    def stop(self, reason="cancelled"):
+        self._cancel_preparation()
+        with self._lock:
+            self._generation += 1
+            self._capture = None
+            self._cancelled.set()
+            pending = copy.deepcopy(self._pending)
+        # Serializes with an in-flight begin, even between execution jobs.
+        with self._motion_lock:
+            if self._motion is not None:
+                result = self.end_motion(reason)
+                self._cancelled.clear()
+                if result.get("state") == "failed" and result.get("disable_confirmed") is True:
+                    # A failed motion can still have a successful, verified stop.
+                    return {"ok": True, "motion_id": result["motion_id"],
+                            "disable_confirmed": True, "ended_motion": result}
+                return result
+        if pending is None:
+            self._cancelled.clear()
+            return {"ok": True, "hardware_command_sent": False, "physical_stop_confirmed": False}
+        if not self._submitted.wait(12.):
+            raise BaseStateError("command_submission_unresolved_stop_pending")
+        with self._lock:
+            pending = copy.deepcopy(self._pending)
+        if pending is None:
+            self._cancelled.clear()
+            return {"ok": True, "hardware_command_sent": False, "physical_stop_confirmed": False}
+        if not pending.get("execution_id"):
+            found = self._request("GET", "executions/by-request", params={
+                "client_id": self.client_id, "request_id": pending["request_id"]})
+            if not found.get("execution_id"):
+                raise BaseStateError("command_submission_unresolved_stop_pending")
+            pending["execution_id"] = found["execution_id"]
+        payload = {key: value for key, value in pending.items()
+                   if key not in {"request_id", "expected_geometry_revision"}}
+        result = self._request("POST", "stop", json={**payload, "reason": reason})
+        if result.get("ok") is not True:
+            raise BaseStateError("robot_stop_unconfirmed:" + str(result.get("error")))
+        with self._lock:
+            self._pending = None
+            self._cancelled.clear()
+        return result
+
+    def dwell(self, duration_s, generation):
+        if not math.isfinite(duration_s) or not 0 <= duration_s <= 30:
+            raise ValueError("invalid_dwell_duration")
+        start = time.monotonic()
+        while True:
+            self.check_generation(generation)
+            remaining = duration_s - (time.monotonic() - start)
+            if remaining <= 0:
+                return {"completed": True, "duration_s": time.monotonic() - start}
+            self._cancelled.wait(min(.02, remaining))
+
+    def close(self):
+        self._quit.set()
+        try:
+            self.stop("application_closed")
+        finally:
+            self._heartbeat_stop.set()
+            if self._heartbeat_thread is not None:
+                self._heartbeat_thread.join(timeout=12.)
+            self._quit.set()
+            if self._thread is not None:
+                self._thread.join(timeout=12.)
+            self.client.close()

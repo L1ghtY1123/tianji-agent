@@ -1,0 +1,53 @@
+{
+  "id": "execute_grasp",
+  "preconditions": ["target_measured", "source_matched", "no_held_target", "arm_bound", "grasp_path"],
+  "expected_effects": ["lift_completed", "holding_target"],
+  "verify_by": {"holding_target": ["verify_grasp"]},
+  "call_when": "已有与本次起点及绑定一致的抓取计划且尚未执行时派发一次。抬升后交给 verify_grasp，不能因缺少验握回执重放动作。",
+  "description": "按预抓、进抓、闭爪、抬升执行。实测关节到位、姿态及碰撞通过后，Base 按设定速度平滑闭合到 0。在同一指令下取得连续 5 个独立开度读数，后 4 个均在首个读数 ±50 以内才准抬升。低于 300 也先抬升。抬升途中不监测开度。",
+  "requires": {
+    "grasp_plan_ready": true,
+    "arm_selected": true,
+    "lifted": false,
+    "grasp_completed": false,
+    "task_grounded": true
+  },
+  "provides": [
+    "lifted"
+  ],
+  "inputs": [
+    "bound_grasp_plan",
+    "current_robot_feedback",
+    "collision_scene",
+    "planning_settings"
+  ],
+  "capability": "闭爪稳定后抬升，完成后由 verify_grasp 验握和挂载。",
+  "outputs": [
+    "arm",
+    "motion_id",
+    "stages"
+  ],
+  "errors": [
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "gripper_stability_timeout",
+    "gripper_position_outside_authored_limits",
+    "gripper_sweep_table_collision",
+    "gripper_sweep_support_unobserved",
+    "gripper_sweep_unverified"
+  ],
+  "invalidates_observation": true,
+  "planning_effects": {
+    "observed": false,
+    "grasp_view_ready": false,
+    "observation_pose_ready": false
+  },
+  "failure_effects": {
+    "grasp_plan_ready": false,
+    "observed": false
+  },
+  "captures_observation": false
+}

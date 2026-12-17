@@ -1,0 +1,45 @@
+{
+  "id": "vla_unpack",
+  "preconditions": ["no_held_target", "pink_on_table", "unpack_ready"],
+  "expected_effects": ["process_stopped", "unpacked_product"],
+  "verify_by": {"unpacked_product": ["verify_unpack"]},
+  "call_when": "任务要求拆包，同一 ID 的粉件已确认在桌上，双臂实测处于拆包专用起始位且已下使能。每件执行一次。策略结束后交给 verify_unpack 验收。",
+  "processing_effect": true,
+  "description": "Require the same pink package on the table, the dedicated start joints and both arms disabled. Submit only the task prompt to the selected Base VLA Client when idle. The Agent times 60 seconds from the first observed inference. Require accepted action frames and a confirmed end of this policy run. Position hold may remain enabled. Pass the execution record to verify_unpack.",
+  "capability": "Call the independent VLA service on the selected Base. Only verify_unpack can confirm the product.",
+  "inputs": [
+    "bound_preparation_input",
+    "confirmed_input_on_table",
+    "current_preparation_joint_feedback",
+    "current_generation"
+  ],
+  "requires": {
+    "pink_on_table": true,
+    "vla_pose_ready": true,
+    "unpack_pending": false,
+    "grasp_held": false
+  },
+  "provides": [
+    "unpack_pending"
+  ],
+  "outputs": [
+    "receipt"
+  ],
+  "errors": [
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure"
+  ],
+  "invalidates_observation": true,
+  "planning_effects": {
+    "pink_on_table": false,
+    "vla_pose_ready": false,
+    "scene_available": false,
+    "observed": false,
+    "observation_pose_ready": false,
+    "observation_motion_scene_ready": false
+  },
+  "captures_observation": false
+}

@@ -1,0 +1,77 @@
+{
+  "id": "prepare_unpack",
+  "preconditions": ["no_held_target", "unpack_input_bound"],
+  "expected_effects": ["target_at_destination", "pink_on_table", "unpack_ready"],
+  "visual_needs": ["placement", "unpack_input"],
+  "call_when": "任务要求拆包且本件尚未准备。原地加工复用当前同帧的目标、桌面支撑证据和全局图。搬运后合并核验中间放置与桌面支撑。两条路径都从实测关节直接规划到 VLA 专用起始位。",
+  "processing_for": "vla_unpack",
+  "description": "Confirm this pink package on the table. Use current bound on-table evidence for direct processing or ask Responses on post-retreat RGB after a requested transfer. Unknown permits one observation recovery before motion. A contradiction bound to this release invokes placement recovery. Retain the three views, plan collision-free motion from measured joints to the dedicated VLA start joints and verify both arms there and disabled.",
+  "inputs": [
+    "input_mode",
+    "current_identification_or_verified_release",
+    "current_table_evidence_or_post_retreat_rgb",
+    "current_robot_feedback",
+    "latest_collision_scene",
+    "planning_settings"
+  ],
+  "requires": {
+    "grasp_held": false,
+    "unpack_pending": false,
+    "unpack_verified": false
+  },
+  "provides": [
+    "pink_on_table",
+    "vla_pose_ready"
+  ],
+  "capability": "observed unpacks an identified input in place. released follows a requested transfer. Verify placement and on-table presence in one request before preparation. No fixed input XY.",
+  "outputs": [
+    "input_evidence",
+    "goal_joints_deg",
+    "plan",
+    "execution"
+  ],
+  "errors": [
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "unpack_input_unobservable",
+    "unpack_input_not_on_table",
+    "unpack_requires_current_table_evidence",
+    "service_or_execution_failure"
+  ],
+  "invalidates_observation": true,
+  "planning_effects": {
+    "observation_pose_ready": false,
+    "grasp_view_ready": false,
+    "observation_map_ready": false,
+    "observed": false,
+    "views_ready": false,
+    "scene_ready": false
+  },
+  "captures_observation": true,
+  "argument_rules": [
+    {
+      "when_arguments": {
+        "input_mode": "observed"
+      },
+      "requires": {
+        "observed": true,
+        "target_selected": true,
+        "source_support_current": true,
+        "observation_map_ready": true,
+        "release_verified": false
+      },
+      "effects": {}
+    },
+    {
+      "when_arguments": {
+        "input_mode": "released"
+      },
+      "requires": {
+        "release_verified": true
+      },
+      "effects": {}
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+{
+  "id": "identify_target",
+  "preconditions": ["scene_observed", "no_pending_release"],
+  "expected_effects": ["target_measured", "source_matched"],
+  "call_when": "本次取件或原地加工前，在有效抓取视图上确认指定 ID、$selected 或 $product 及当前来源。同一绑定和支撑证据仍有效时沿用 $current。",
+  "description": "Bind the selected ID to a registered group in the current observation. Resolve in/on solely from the current Responses assignment and compare it with the requested source. Unknown required evidence uses bounded observation recovery. A conflict prevents pickup. Check explicit XY regions locally. Height measurements belong to planning and cannot override in/on. An in-place unpack input requires current direct table support for this ID. Other unconstrained pickups need no extra support identity. Preserve the first pickup receipt on later transfers. Recovery confirms the original item and its current visual support. Then identify_destination uses the original arguments to rebuild the destination from this observation.按本次实验的事件顺序和指定观测核对 ID，取件仍要求本帧支撑和几何。",
+  "requires": {
+    "source_support_current": false,
+    "observed": true,
+    "grasp_view_ready": true,
+    "grasp_held": false,
+    "task_grounded": true
+  },
+  "requires_after": {
+    "place_execution_completed": {
+      "release_verified": true,
+      "place_verification_completed": true,
+      "observation_map_ready": true
+    }
+  },
+  "provides": [
+    "target_selected",
+    "source_support_current"
+  ],
+  "inputs": [
+    "pickup_event",
+    "target_id",
+    "current_observation",
+    "task_bindings"
+  ],
+  "capability": "Bind $current to the selected ID on current measured evidence. Check its current Responses support. A processed child uses $product and its own current support, independent of the original source. Check dated selection and pickup event identity before acting.",
+  "outputs": [
+    "target_id"
+  ],
+  "errors": [
+    "pickup_event_conflict",
+    "pickup_event_unknown",
+    "historical_selection_conflict",
+    "historical_selection_unknown",
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "grasp_view_changed",
+    "current_target_geometry_required",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "observed_support_unknown",
+    "unpack_input_not_on_table",
+    "task_source_conflict",
+    "observed_support_current_geometry_required",
+    "observed_instance_missing_or_ambiguous"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {
+    "destination_selected": false,
+    "destination_ready": false,
+    "arm_selected": null,
+    "arms_evaluated": false,
+    "scene_ready": false,
+    "views_ready": null,
+    "grasp_candidates_generated": false,
+    "grasps_ready": false,
+    "grasp_plan_ready": false,
+    "place_plan_ready": false,
+    "place_execution_completed": false,
+    "place_verification_completed": false,
+    "grasp_completed": false,
+    "grasp_verified": false,
+    "lifted": false,
+    "released": false,
+    "transport_plan_ready": false,
+    "transport_execution_completed": false,
+    "drop_completed": false,
+    "table_release_verified": false,
+    "vla_pose_ready": false,
+    "unpack_pending": false,
+    "unpack_verified": null,
+    "more_inputs": false,
+    "destination_is_container": false,
+    "placement_zone_ready": false,
+    "same_arm_transfer_ready": false,
+    "place_verification_completed": false,
+    "release_verified": false
+  },
+  "repeatable": true,
+  "result_bindings": {
+    "$current": "target_id"
+  },
+  "captures_observation": false
+}

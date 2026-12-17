@@ -1,6 +1,15 @@
 {
-  "operation": "http-only-project-decoupling",
+  "operation": "websocket-algorithm-clients",
   "images": [
+    {
+      "name": "tianji-agent:0.8.2-guangyu",
+      "image_id": "sha256:305dde2be6cb5e47dd728a1b7238e6500b376e785f84482aa2e8179206cc7fad",
+      "created": "2026-12-14T20:07:33.679746616+08:00",
+      "purpose": "Tianji Agent console and WebSocket algorithm clients",
+      "repo_digests": [
+        "tianji-agent@sha256:305dde2be6cb5e47dd728a1b7238e6500b376e785f84482aa2e8179206cc7fad"
+      ]
+    },
     {
       "name": "tianji-agent:0.8.1-guangyu",
       "image_id": "sha256:e66c250f7f6947394c863caaabd273a7065c3c61eed7e6fd79f881703a3d40c8",

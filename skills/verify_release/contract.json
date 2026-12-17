@@ -1,0 +1,64 @@
+{
+  "id": "verify_release",
+  "preconditions": ["gripper_open", "retreat_completed"],
+  "expected_effects": ["opening_bound"],
+  "call_when": "放置并撤退后核对同一动作的实测开爪。普通放置交给 verify_placement，拆包交接由 prepare_unpack 合并验收。仅粉色物体至 A 点演示以到位全开回执结单。",
+  "description": "核验目标、目的地、执行臂、放置关节和全开反馈。演示任务复核同一回执已登记，其余任务保留待验收状态。",
+  "requires": {
+    "needs_place": true,
+    "released": true,
+    "place_execution_completed": true,
+    "release_verified": false
+  },
+  "provides": [
+    "release_verified"
+  ],
+  "inputs": [
+    "bound_release_execution",
+    "opening_waypoint_feedback",
+    "target_id",
+    "destination_id",
+    "bound_placement_requirement"
+  ],
+  "capability": "Validate the measured opening receipt. Only the standalone pink-object A demo can complete delivery from this receipt alone.",
+  "outputs": [
+    "feedback_id",
+    "verification_basis",
+    "execution_key"
+  ],
+  "errors": [
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "release_verification_binding_changed",
+    "delivery_receipt_binding_changed",
+    "container_occupancy_publication_mismatch",
+    "release_verification_mode_mismatch"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {},
+  "repeatable": true,
+  "argument_rules": [
+    {
+      "when_arguments": {
+        "release_mode": "surface_setdown"
+      },
+      "requires": {
+        "container_release_mode": false
+      },
+      "effects": {}
+    },
+    {
+      "when_arguments": {
+        "release_mode": "container_release"
+      },
+      "requires": {
+        "container_release_mode": true
+      },
+      "effects": {}
+    }
+  ],
+  "captures_observation": false
+}

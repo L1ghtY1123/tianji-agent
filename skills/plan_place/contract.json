@@ -1,0 +1,68 @@
+{
+  "id": "plan_place",
+  "preconditions": ["holding_target", "destination_bound", "release_region"],
+  "expected_effects": ["placement_candidates", "place_path"],
+  "call_when": "本件验握和挂载成功且缺少当前带载计划。此时才等待尚未返回的放置候选。",
+  "description": "验握并挂载后取得本次请求的全部候选，用选中抓姿和抓前物体坐标系推算释放指端。同批入盒候选共用深度索引。逐个核对物体与夹爪净距、容器深度、任务区域、姿态及工作空间。挂载球和夹爪球使用规划配置的碰撞间距（默认 0 mm），不额外增加平面净距。普通候选保留原始高度和朝向。演示固定 A 点 XY、实测桌高加 110 mm，按抓姿将指端 +Z 以最短旋转对齐基座 XZ 平面内的投影。交给 cuRobo 用全开夹爪模型从实测关节规划带载路径，再按返回索引核验接近、放置、开爪和沿下降原路带载上撤。",
+  "requires": {
+    "needs_place": true,
+    "grasp_held": true,
+    "grasp_verified": true,
+    "attached": true,
+    "target_selected": true,
+    "destination_selected": true,
+    "scene_ready": true,
+    "place_plan_ready": false,
+    "released": false,
+    "placement_zone_ready": true
+  },
+  "provides": [
+    "place_plan_ready"
+  ],
+  "inputs": [
+    "target_id",
+    "destination_id",
+    "arm",
+    "verified_holding",
+    "placement_request",
+    "placement_zone",
+    "collision_scene",
+    "planning_settings"
+  ],
+  "capability": "验握并挂载后取得本次请求的全部候选，用选中抓姿和抓前物体坐标系推算释放指端。同批入盒候选共用深度索引。逐个核对物体与夹爪净距、容器深度、任务区域、姿态及工作空间。挂载球和夹爪球使用规划配置的碰撞间距（默认 0 mm），不额外增加平面净距。普通候选保留原始高度和朝向。演示固定 A 点 XY、实测桌高加 110 mm，按抓姿将指端 +Z 以最短旋转对齐基座 XZ 平面内的投影。交给 cuRobo 用全开夹爪模型从实测关节规划带载路径，再按返回索引核验接近、放置、开爪和沿下降原路带载上撤。",
+  "outputs": [
+    "goal",
+    "selection_evidence",
+    "phases",
+    "input_binding",
+    "scene_token",
+    "command_checks"
+  ],
+  "errors": [
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "place_goal_workspace_rejected",
+    "placement_region_semantics_unknown",
+    "placement_no_object_pose",
+    "place_no_valid_candidate",
+    "placement_no_candidate",
+    "CUROBOV2FAST_PLACE_FAILED",
+    "CUROBOV2FAST_TRAJOPT_FAILED",
+    "CUROBOV2FAST_PLANNING_FAILED",
+    "CUROBOV2FAST_NO_VALID_TRAJECTORY",
+    "place_tcp_axis_limit",
+    "placement_semantic_selection_required",
+    "gripper_sweep_table_collision",
+    "gripper_sweep_support_unobserved",
+    "gripper_sweep_unverified",
+    "placement_attachment_required",
+    "place_requires_attachment",
+    "planning_stale_scene"
+  ],
+  "invalidates_observation": false,
+  "repeatable": true,
+  "captures_observation": false
+}

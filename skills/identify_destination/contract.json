@@ -1,0 +1,102 @@
+{
+  "id": "identify_destination",
+  "preconditions": ["target_measured"],
+  "expected_effects": ["destination_bound"],
+  "call_when": "本次搬运有明确授权的目的地且目标已确认时，绑定该段目的地和释放方式。加工地与产物目的地分段绑定，原地拆包无需此步。",
+  "description": "绑定本次搬运的物体、目的地和释放方式。容器用 container_release，支撑面或配置区域用 surface_setdown。普通任务绑定区域，由后续 Responses 提议物体位姿。只有左盒粉色物体到桌面 A 点演示子图绑定固定指端规则。原盒沿用 ID，原位使用指定观测的实测几何。缺少历史位置时停止。",
+  "inputs": [
+    "placement_conditions",
+    "destination_id",
+    "target_id",
+    "current_observation",
+    "destination_kind",
+    "placement_preference",
+    "placement_mode",
+    "release_mode"
+  ],
+  "requires": {
+    "destination_selected": false,
+    "target_selected": true,
+    "observed": true,
+    "task_grounded": true
+  },
+  "provides": [
+    "destination_selected",
+    "destination_ready"
+  ],
+  "capability": "绑定本次搬运的物体、目的地和释放方式。容器用 container_release，支撑面或配置区域用 surface_setdown。普通任务绑定区域，由后续 Responses 提议物体位姿。只有左盒粉色物体到桌面 A 点演示子图绑定固定指端规则。原盒沿用 ID，原位使用指定观测的实测几何。缺少历史位置时停止。",
+  "outputs": [
+    "destination_id",
+    "placement_preference",
+    "selection_scope",
+    "release_mode"
+  ],
+  "errors": [
+    "historical_geometry_unconfirmed",
+    "intermediate_destination_rejected",
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "destination_kind_mismatch",
+    "pink_demo_requires_station_a",
+    "container_release_requires_container",
+    "observed_instance_missing_or_ambiguous",
+    "container_requires_container_release"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {
+    "grasp_candidates_generated": false,
+    "grasps_ready": false,
+    "grasp_plan_ready": false,
+    "place_plan_ready": false,
+    "transport_plan_ready": false,
+    "transport_execution_completed": false,
+    "arm_selected": false,
+    "arms_evaluated": false,
+    "destination_is_container": null,
+    "placement_zone_ready": false,
+    "same_arm_transfer_ready": false
+  },
+  "argument_rules": [
+    {
+      "when_arguments": {
+        "destination_kind": "support_region"
+      },
+      "requires": {},
+      "effects": {
+        "destination_is_container": false
+      }
+    },
+    {
+      "when_arguments": {
+        "destination_kind": "container"
+      },
+      "requires": {},
+      "effects": {
+        "destination_is_container": true
+      }
+    },
+    {
+      "when_arguments": {
+        "release_mode": "surface_setdown"
+      },
+      "requires": {},
+      "effects": {
+        "container_release_mode": false
+      }
+    },
+    {
+      "when_arguments": {
+        "release_mode": "container_release"
+      },
+      "requires": {},
+      "effects": {
+        "container_release_mode": true
+      }
+    }
+  ],
+  "repeatable": true,
+  "captures_observation": false
+}

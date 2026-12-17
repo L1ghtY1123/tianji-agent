@@ -1,0 +1,47 @@
+{
+  "invalidates_observation": false,
+  "repeatable": true,
+  "captures_observation": true,
+  "outcomes": [
+    "success",
+    "failure",
+    "unknown"
+  ],
+  "id": "ground_task",
+  "preconditions": ["compiled_task", "rgb_triplet"],
+  "expected_effects": ["roles_bound"],
+  "visual_needs": ["graph", "boxes", "identity", "roles", "support"],
+  "call_when": "每个任务首次用编排帧绑定角色和永久 ID。清点和分组沿用首帧回答，后续物体无需重新编译或重新开局。",
+  "description": "首帧复用 compile_task 的三相机框、物理实例分组、当前支撑或容器分组、任务角色、来源清点及适用的历史匹配或原地计数条件。ground_task 在本地核对数量与角色分组，按 Responses 的框组和历史归属登记永久 ID。SAM3 与有效深度用于测量抓取几何。清点、定位或身份依据不足时报告原因。无指定顺序的逐件任务凭当前已定位目标继续，在放置验收时用当前同步三图核对余件。来源完整可见且明确为空才能结束。按永久 ID 与指定观测核对初始关系，无法确认时不绑定。",
+  "capability": "首帧复用 compile_task 的三相机框、物理实例分组、当前支撑或容器分组、任务角色、来源清点及适用的历史匹配或原地计数条件。ground_task 在本地核对数量与角色分组，按 Responses 的框组和历史归属登记永久 ID。SAM3 与有效深度用于测量抓取几何。清点、定位或身份依据不足时报告原因。无指定顺序的逐件任务凭当前已定位目标继续，在放置验收时用当前同步三图核对余件。来源完整可见且明确为空才能结束。按永久 ID 与指定观测核对初始关系，无法确认时不绑定。",
+  "inputs": [
+    "initial_relations",
+    "scene_inventory",
+    "compiled_selection_rules",
+    "frozen_rgbd",
+    "dated_identity_history"
+  ],
+  "requires": {
+    "capture_ready": true,
+    "task_grounded": false,
+    "grasp_held": false
+  },
+  "provides": [
+    "task_grounded"
+  ],
+  "outputs": [
+    "observation_id",
+    "entity_ref_bindings",
+    "registration_basis"
+  ],
+  "errors": [
+    "historical_selection_conflict",
+    "historical_selection_unknown",
+    "target_spatial_order_unconfirmed",
+    "task_grounding_unknown",
+    "collection_inventory_incomplete",
+    "grounding_capture_invalidated",
+    "grounding_database_revision_changed"
+  ],
+  "failure_preserves": []
+}

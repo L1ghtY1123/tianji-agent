@@ -1,10 +1,9 @@
 * text=auto
 *.sh text eol=lf
-scripts/build_cad_assets.py text eol=lf
+scripts/cad/build_cad_assets.py text eol=lf
 # Workspace fingerprints include the exact bytes of robot assets/configuration.
 assets/** -text
-resources/** -text
-vendor/** -text
+config/** -text
 *.stl binary
 *.STL binary
 *.step binary

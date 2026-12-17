@@ -1,0 +1,362 @@
+"""Structural and conservative dataflow checks for executable graphs; no synthesis."""
+from collections import deque
+
+from jsonschema import Draft202012Validator
+
+from ..task_graph.registry import argument_contract, missing_alternatives, replaced_bindings, required_facts
+
+
+class GraphValidationError(ValueError):
+    """Report independent errors while preserving the first error code for callers."""
+
+    def __init__(self, issues, counterexamples=()):
+        self.issues = list(dict.fromkeys(issues))
+        self.counterexamples = list(counterexamples)
+        super().__init__(self.issues[0])
+
+
+def fact_producers(catalog):
+    """Index the same successful effects for graph authoring and error reports."""
+    sources = {}
+    for skill, contract in catalog.items():
+        effects = dict.fromkeys(contract.get('provides', []), True)
+        effects.update(contract.get('planning_effects', {}))
+        rules = contract.get('argument_rules', ())
+        for fact, value in effects.items():
+            if value is not None:
+                sources.setdefault((fact, value), []).append({'skill': skill, 'arguments': {}})
+        for rule in rules:
+            for fact, value in rule['effects'].items():
+                if value is not None and value != effects.get(fact):
+                    sources.setdefault((fact, value), []).append({'skill': skill, 'arguments': rule['when_arguments']})
+    return sources
+
+
+def fact_dependencies(facts, path, nodes, catalog):
+    """Explain a rejected path from the same contracts used by the validator."""
+    result = {}
+    sources = fact_producers(catalog)
+    for fact, expected in facts.items():
+        producers = sources.get((fact, expected), [])
+        last_change = None
+        for step in reversed(path):
+            identifier, _, outcome = step.rpartition('/')[2].rpartition(':')
+            node = nodes.get(identifier, {})
+            if node.get('type') != 'skill':
+                continue
+            contract = argument_contract(catalog[node['skill']], node['arguments'])
+            effects = contract.get('planning_effects', {})
+            if (outcome != 'success' and fact in contract.get('failure_preserves', [])
+                    and fact not in contract.get('failure_effects', {})):
+                continue
+            changes = {key: None for key in effects}
+            if contract.get('invalidates_observation'):
+                changes.update(capture_ready=False, initial_capture=False)
+                if node['skill'] != 'move_to_observe' or outcome != 'success':
+                    changes['task_verified'] = False
+            changes.update(dict.fromkeys(contract.get('provides', []), outcome == 'success'))
+            if outcome == 'success':
+                changes.update({key: value for key, value in effects.items() if value is not None})
+            elif outcome in {'failure', 'unknown'}:
+                changes.update(contract.get('failure_effects', {}))
+            if fact in changes:
+                last_change = {'node': identifier, 'skill': node['skill'], 'outcome': outcome,
+                               'value': changes[fact]}
+                break
+        result[fact] = {'last_change': last_change, 'established_by': producers}
+    return result
+
+
+COMPUTATION_FACTS = {
+    'choose_arm': 'arms_evaluated', 'generate_grasps': 'grasp_candidates_generated',
+    'filter_grasp_poses': 'grasps_ready', 'perceive_placement_zone': 'placement_zone_ready',
+    'plan_grasp': 'grasp_plan_ready', 'plan_place': 'place_plan_ready',
+}
+
+
+def _observation_work(node):
+    """A graph request that can already have been satisfied on this incoming path."""
+    if node['type'] == 'router':
+        if node.get('rule') == 'observation_pose':
+            return None
+        # Choice routers also depend on the remaining budget of each branch.
+        return None if node.get('choices') else ('visual_condition', node['condition'])
+    skill, args = node.get('skill'), node.get('arguments', {})
+    if skill == 'observe_scene':
+        return skill, args.get('analysis_scope', 'scene')
+    if skill == 'global_map':
+        return skill, args.get('exclusion_state', 'selected')
+    if skill == 'local_map':
+        return skill, ''
+    if skill == 'choose_arm':
+        return skill, args.get('arm', 'auto')
+    if skill in COMPUTATION_FACTS or skill in {'ground_task', 'check_remaining_inputs', 'verify_placement'}:
+        return skill, ''
+    return None
+
+
+def _completed_observation_work(completed, node, contract, status, work):
+    skill = node['skill']
+    if status not in {'success', 'empty'} or contract.get('invalidates_observation'):
+        return frozenset()
+    if skill in {'ground_task', 'check_remaining_inputs'}:
+        return frozenset({work})
+    if skill == 'observe_scene':
+        evidence = {pair for pair in completed if pair[0] in {'ground_task', 'check_remaining_inputs'}}
+        evidence.add(work)
+        if work[1] == 'next_input':
+            evidence.add(('observe_scene', 'scene'))
+        return frozenset(evidence)
+    if contract.get('captures_observation'):
+        return frozenset()
+    # A skill can change the bindings supplied to a visual question.
+    effects = contract.get('planning_effects', {})
+    invalidated = {name for name, fact in COMPUTATION_FACTS.items() if fact in effects and effects[fact] is not True}
+    current = frozenset(pair for pair in completed if pair[0] != 'visual_condition' and pair[0] not in invalidated)
+    if skill in {'global_map', 'local_map'}:
+        return frozenset(pair for pair in current if pair[0] not in {'global_map', 'local_map'}
+                         and pair[0] not in COMPUTATION_FACTS) | {work}
+    if skill in {'select_target', 'identify_target', 'identify_destination'}:
+        return frozenset(pair for pair in current if pair[0] not in COMPUTATION_FACTS) - {('global_map', 'selected'), ('check_remaining_inputs', '')}
+    if work:
+        return frozenset(pair for pair in current if pair[0] != skill) | {work}
+    return current
+
+
+def _invocation_conflict(node, facts, completed, single_transfer):
+    """Check alternative receipt sources and frame provenance across expanded scopes."""
+    if facts.get('task_verified'):
+        # A verified task may only prepare and perform its final, empty-handed return.
+        if node['type'] == 'router' and node.get('rule') != 'observation_pose':
+            return 'visual_judgment_after_task_verification'
+        if node['type'] == 'skill':
+            allowed = {'observe_scene': {'analysis_scope': 'return_motion'},
+                       'local_map': {}, 'move_to_observe': {}}
+            args = allowed.get(node['skill'])
+            if args is None or any(node['arguments'].get(k) != v for k, v in args.items()):
+                return 'only_return_after_task_verification'
+    if node['type'] == 'router':
+        if node.get('rule') == 'observation_pose':
+            if not (facts.get('unpack_verified') or facts.get('release_verified')
+                    or facts.get('task_verified') and facts.get('observation_pose_ready')):
+                return 'pose_check_requires_action_receipt'
+            return None
+        if facts.get('initial_capture'):
+            return 'initial_frame_responses_already_used'
+        if facts.get('capture_ready') is False:
+            return 'fresh_observation_required_before_visual_judgment'
+        return None
+    skill = node.get('skill')
+    if skill == 'move_to_observe':
+        if single_transfer and not facts.get('release_verified'):
+            return 'single_transfer_requires_initial_pickup_view'
+        if facts.get('release_verified') and ('observe_scene', 'return_motion') not in completed:
+            return 'delivery_return_requires_release_depth'
+    if skill == 'verify_placement' and facts.get('place_verification_completed'):
+        return 'delivery_already_verified'
+    return None
+
+
+def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=None,
+                          require_completion=False, required_final_facts=None, single_transfer=False):
+    data = graph.model_dump()
+    scopes = {scope['id']: scope for scope in [data, *data['subgraphs']]}
+    all_nodes = {node['id']: node for scope in scopes.values() for node in scope['nodes']}
+    issues = []
+    counterexamples = {}
+    derived = {'$product'} | {key for contract in catalog.values() for key in contract.get('result_bindings', {})}
+    def refs(value):
+        if isinstance(value, str):
+            return {value} if value.startswith('$') else set()
+        if isinstance(value, dict):
+            return set().union(*(refs(item) for item in value.values()))
+        if isinstance(value, list):
+            return set().union(*(refs(item) for item in value))
+        return set()
+    for scope in scopes.values():
+        if require_completion and not any(node['type'] == 'end' for node in scope['nodes']):
+            leaves = [node['id'] for node in scope['nodes']
+                      if not any(edge['source'] == node['id'] for edge in scope['edges'])]
+            issues.append('graph_scope_missing_return:' + scope['id'] + ':leaves=' + ','.join(leaves))
+        for node in scope['nodes']:
+            if node['type'] == 'skill':
+                if node['skill'] not in catalog:
+                    issues.append('unknown_skill:' + node['id'] + ':' + node['skill'])
+                    continue
+                allowed = set(catalog[node['skill']].get('outcomes', ['success', 'failure', 'unknown']))
+                for edge in scope['edges']:
+                    if edge['source'] == node['id'] and edge['on'] not in allowed:
+                        issues.append('skill_outcome_not_declared:' + node['id'] + ':' + edge['on'])
+                arguments = node['arguments']
+                for error in Draft202012Validator(catalog[node['skill']]['arguments']).iter_errors(arguments):
+                    issues.append('invalid_skill_arguments:' + node['id'] + ':' + error.json_path + ':' + error.message)
+                unknown = refs(node['arguments']) - derived - {'$target', '$source', '$destination', '$work_area'}
+                if unknown:
+                    issues.append('invalid_argument_binding:' + node['id'] + ':' + ','.join(sorted(unknown)))
+            # A local pose predicate refines only the measured pose fact. Visual routers choose edges.
+    if issues:
+        raise GraphValidationError(issues)
+
+    def visit(scope, facts, bindings, completed=frozenset(), path=()):
+        nodes = {node['id']: node for node in scope['nodes']}
+        routes = {(edge['source'], edge['on']): edge['target'] for edge in scope['edges']}
+        pending = deque([(scope['entry'], facts, bindings, completed, path)])
+        seen, ends = set(), []
+        while pending:
+            identifier, state, available, completed, path = pending.popleft()
+            signature = (identifier, tuple(sorted(state.items())), tuple(sorted(available)), completed)
+            if signature in seen:
+                continue
+            seen.add(signature)
+            if len(seen) > 8192:
+                raise ValueError('graph_validation_budget_exceeded')
+            node = nodes[identifier]
+            kind = node['type']
+            if initial_facts is not None:
+                conflict = _invocation_conflict(node, state, completed, single_transfer)
+                if conflict:
+                    issue = conflict + ':' + scope['id'] + '/' + identifier
+                    issues.append(issue)
+                    counterexamples.setdefault(issue, {'error': issue, 'scope': scope['id'], 'node': identifier,
+                        'symbolic_path': list(path), 'actual': state})
+                    continue
+            work = _observation_work(node)
+            if work is not None and work in completed:
+                calculation = work[0] in COMPUTATION_FACTS or work[0] == 'verify_placement'
+                code = 'duplicate_skill_calculation:' if calculation else 'duplicate_observation_work:'
+                issue = code + scope['id'] + '/' + identifier + ':' + ':'.join(filter(None, work))
+                issues.append(issue)
+                counterexamples.setdefault(issue, {'error': issue, 'scope': scope['id'], 'node': identifier,
+                    'symbolic_path': list(path), 'already_available': list(work)})
+            outcomes = []
+            if kind == 'end':
+                ends.append((node['status'], state, available, completed, path + (scope['id'] + '/' + identifier,)))
+                continue
+            pose_check = kind == 'router' and node.get('rule') == 'observation_pose'
+            if (state.get('unpack_pending') and kind in {'skill', 'router'}
+                    and node.get('skill') != 'verify_unpack'):
+                issues.append('unpack_receipt_requires_verify_unpack:' + scope['id'] + '/' + identifier)
+                continue
+            if kind == 'skill':
+                missing = refs(node['arguments']) & (derived | {'$target'}) - available
+                if missing:
+                    issue = 'unbound_policy_reference:' + identifier + ':' + ','.join(sorted(missing))
+                    issues.append(issue)
+                    counterexamples.setdefault(issue, {'error': issue, 'scope': scope['id'], 'node': identifier,
+                        'symbolic_path': list(path), 'required_bindings': sorted(missing),
+                        'available_bindings': sorted(available),
+                        'binding_dependencies': {binding: {'established_by': [
+                            {'skill': name, 'result_field': contract['result_bindings'][binding]}
+                            for name, contract in catalog.items() if binding in contract.get('result_bindings', {})],
+                            'reset_by': [name for name, contract in catalog.items()
+                                         if binding in replaced_bindings(contract.get('result_bindings', {}), derived)]}
+                            for binding in sorted(missing)}})
+                contract = argument_contract(catalog[node['skill']], node['arguments'])
+                if initial_facts is not None and (missing_any := missing_alternatives(contract, state)):
+                    issue = 'planning_requires_any:' + identifier + ':' + ','.join(missing_any)
+                    issues.append(issue)
+                    counterexamples.setdefault(issue, {'error': issue, 'scope': scope['id'], 'node': identifier,
+                        'symbolic_path': list(path), 'requires_any': missing_any})
+                    continue
+                required = required_facts(contract, state)
+                conflicts = [key for key, expected in required.items()
+                             if state.get(key, False) != expected]
+                if initial_facts is not None and conflicts:
+                    issue = 'planning_precondition_not_satisfied:' + identifier + ':' + ','.join(sorted(conflicts))
+                    issues.append(issue)
+                    counterexamples.setdefault(issue, {'error': issue, 'scope': scope['id'], 'node': identifier,
+                        'symbolic_path': list(path), 'required': {key: required[key] for key in conflicts},
+                        'actual': {key: state.get(key, False) for key in conflicts},
+                        'fact_dependencies': fact_dependencies(
+                            {key: required[key] for key in conflicts}, path, all_nodes, catalog)})
+                if missing or initial_facts is not None and conflicts:
+                    # This path cannot establish effects. Other reachable paths can still be checked.
+                    continue
+                effects = contract.get('planning_effects', {})
+                produced = set(contract.get('result_bindings', {}))
+                retained = available - replaced_bindings(produced, derived)
+                statuses = list(contract.get('outcomes', ['success', 'failure', 'unknown']))
+                for rule in contract.get('outcome_rules', []):
+                    if all(key in state and state[key] == value for key, value in rule['when'].items()):
+                        statuses = [status for status in statuses if status in rule['statuses']]
+                for status in statuses:
+                    changed = {key: value for key, value in state.items() if key not in effects}
+                    if contract.get('invalidates_observation'):
+                        changed.update(capture_ready=False, initial_capture=False)
+                        if node['skill'] != 'move_to_observe' or status != 'success':
+                            changed['task_verified'] = False
+                    changed.update(dict.fromkeys(contract.get('provides', []), status == 'success'))
+                    if status == 'success':
+                        changed.update({key: value for key, value in effects.items() if value is not None})
+                        # A successful command leaves an obligation across subgraph boundaries.
+                        for fact in contract.get('expected_effects', ()):
+                            key = 'pending_effect:' + fact
+                            verifiers = contract.get('verify_by', {}).get(fact)
+                            if verifiers:
+                                if key in state:
+                                    issues.append('unverified_effect_repeated:' + fact)
+                                changed[key] = tuple(verifiers)
+                            elif node['skill'] in state.get(key, ()):
+                                changed.pop(key, None)
+                    else:
+                        changed.update({key: state[key] for key in contract.get('failure_preserves', []) if key in state})
+                        if status in {'failure', 'unknown'}:
+                            for key, value in contract.get('failure_effects', {}).items():
+                                if value is None:
+                                    changed.pop(key, None)
+                                else:
+                                    changed[key] = value
+                    established = _completed_observation_work(completed, node, contract, status, work)
+                    outcomes.append((status, changed, retained | (produced if status == 'success' else set()), established, path))
+            elif pose_check:
+                if state.get('task_verified') and not (state.get('release_verified') or state.get('unpack_verified')):
+                    # Initially empty, already observed. There is no action map to return on.
+                    statuses = ('yes', 'unknown')
+                else:
+                    statuses = ('yes', 'no', 'unknown')
+                outcomes = [(s, {**state, 'observation_pose_ready': s == 'yes'}, available, completed, path)
+                            for s in statuses]
+            elif kind == 'router':
+                established = completed | {work} if work else completed
+                outcomes = [(status, state, available, established, path) for status in (node.get('choices') or ('yes', 'no', 'unknown'))]
+            elif kind == 'subgraph':
+                child = scopes[node['subgraph_id']]
+                if (initial_facts is not None and child.get('template_id') == 'demo'
+                        and not state.get('observation_pose_ready')):
+                    issues.append('demo_requires_observation_pose:' + identifier)
+                    continue
+                child_state, child_bindings = dict(state), set(available)
+                if child['task'] is not None:
+                    child_bindings = (child_bindings - derived) | {'$target'}
+                    for key in ('target_identified', 'destination_bound', 'arm_selected', 'grasp_planned', 'place_planned', 'task_verified'):
+                        child_state.pop(key, None)
+                owned = child['task'] is not None
+                for status, changed, outputs, child_work, child_path in visit(child, child_state, child_bindings,
+                        frozenset() if owned else completed, path + (scope['id'] + '/' + identifier + ':call',)):
+                    outcomes.append((status, changed, available if owned else outputs, frozenset() if owned else child_work, child_path))
+            for status, changed, outputs, established, previous_path in outcomes:
+                target = routes.get((identifier, status))
+                if target is not None:
+                    pending.append((target, changed, outputs, established, previous_path + (scope['id'] + '/' + identifier + ':' + status,)))
+                elif require_completion:
+                    issues.append('graph_outcome_edge_missing:' + identifier + ':' + status)
+        return ends
+    final = visit(data, dict(initial_facts or {}), set(initial_bindings))
+    successful = [state for status, state, _, _, _ in final if status == 'success']
+    if require_completion and not successful:
+        issues.append('graph_no_possible_completion')
+    for state in successful:
+        if require_completion:
+            issues.extend('effect_missing_verification:' + key.split(':', 1)[1]
+                          for key in state if key.startswith('pending_effect:'))
+        for fact, expected in (required_final_facts or {}).items():
+            if state.get(fact) is not expected:
+                issues.append('completion_fact_not_established:' + fact)
+    if single_transfer:
+        for scope in (data, *data['subgraphs']):
+            for node in scope['nodes']:
+                if (node.get('skill') == 'observe_scene'
+                        and node['arguments'].get('capture_mode', 'reuse_current') != 'reuse_current'):
+                    issues.append('single_transfer_forbids_recapture:' + node['id'])
+    if issues:
+        raise GraphValidationError(issues, counterexamples.values())

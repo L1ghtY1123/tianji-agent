@@ -1,0 +1,75 @@
+{
+  "id": "verify_unpack",
+  "preconditions": ["process_stopped"],
+  "expected_effects": ["unpacked_product"],
+  "visual_needs": ["unpack_result", "boxes", "identity"],
+  "call_when": "本件策略已停止下发动作，拆包结果待确认。从当前位置采新三图，和加工前三图对比。仅视觉证据不足时由通用观测恢复补验一次，禁止重跑策略。",
+  "processing_for": "vla_unpack",
+  "description": "Match the stopped policy run to this input and confirm the same idle device session. Capture three fresh RGB views at the current pose after the stop. Compare with the input's pre-policy views. Visible wrapper removal and a distinct newly exposed CAD part authorize a new ID and bind $product. A failed or unknown result cannot consume the input.",
+  "inputs": [
+    "confirmed_table_input_and_any_requested_release",
+    "bound_timed_process_receipt",
+    "current_target_id",
+    "before_unpack_rgb",
+    "current_robot_feedback"
+  ],
+  "requires": {
+    "unpack_pending": true
+  },
+  "provides": [
+    "capture_ready",
+    "unpack_verified"
+  ],
+  "capability": "Compare pre-policy and post-stop frames and bind a visually verified product to this input and process.",
+  "outputs": [
+    "input_entity_id",
+    "process_id",
+    "product_id",
+    "output_entity_id",
+    "visual_evidence"
+  ],
+  "result_bindings": {
+    "$product": "product_id"
+  },
+  "errors": [
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "unpack_requires_bound_timed_receipt",
+    "unpack_stop_feedback_unconfirmed",
+    "unpack_visual_not_completed",
+    "unpack_visual_unconfirmed",
+    "unpack_verification_frame_stale"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {
+    "unpack_pending": false,
+    "vla_pose_ready": false,
+    "place_execution_completed": false,
+    "observed": false,
+    "target_selected": false,
+    "destination_selected": false,
+    "destination_ready": false,
+    "scene_ready": false,
+    "views_ready": false,
+    "grasp_candidates_generated": false,
+    "grasps_ready": false,
+    "grasp_plan_ready": false,
+    "place_plan_ready": false,
+    "grasp_completed": false,
+    "grasp_held": false,
+    "lifted": false,
+    "grasp_verified": false,
+    "released": false,
+    "transport_plan_ready": false,
+    "transport_execution_completed": false,
+    "drop_completed": false,
+    "scene_available": false,
+    "needs_place": true,
+    "place_verification_completed": false,
+    "release_verified": false
+  },
+  "captures_observation": true
+}

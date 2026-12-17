@@ -1,0 +1,51 @@
+{
+  "id": "perceive_placement_zone",
+  "preconditions": ["target_measured", "destination_bound", "collision_scene", "rgb_triplet", "no_held_target"],
+  "expected_effects": ["release_region"],
+  "visual_needs": ["object_poses"],
+  "call_when": "目标、目的地、三图和选件图齐备，尚无本帧的放置请求或演示落点。",
+  "description": "测量支撑面和边界。普通任务异步请求 Responses，省略无标注且目标与目的地均在画外的腕图，参考同帧 CAD 或 OBB、挂载球外突经验、全开手指尺寸、障碍和任务给出至多 4 个不同且可用的 6D 候选，空间或证据不足时可少给。恢复时只参考同件同目的地有明确拒因的候选。抓取不等待，验握挂载后的 plan_place 才取结果。左盒粉件到 A 点演示只绑定固定 XY 和实测桌高加 110 mm，放置朝向由 plan_place 根据抓姿计算。区分历史目标位置与当前支撑面，异步候选绑定本件和相关参照物。",
+  "capability": "测量支撑面和边界。普通任务异步请求 Responses，省略无标注且目标与目的地均在画外的腕图，参考同帧 CAD 或 OBB、挂载球外突经验、全开手指尺寸、障碍和任务给出至多 4 个不同且可用的 6D 候选，空间或证据不足时可少给。恢复时只参考同件同目的地有明确拒因的候选。抓取不等待，验握挂载后的 plan_place 才取结果。左盒粉件到 A 点演示只绑定固定 XY 和实测桌高加 110 mm，放置朝向由 plan_place 根据抓姿计算。区分历史目标位置与当前支撑面，异步候选绑定本件和相关参照物。",
+  "inputs": [
+    "reference_measurements",
+    "original_instruction",
+    "active_object_task",
+    "current_rgb",
+    "current_observation",
+    "permanent_objects_ids",
+    "destination_id",
+    "collision_scene",
+    "object_geometry",
+    "gripper_geometry"
+  ],
+  "requires": {
+    "target_selected": true,
+    "destination_selected": true,
+    "observed": true,
+    "scene_ready": true,
+    "grasp_held": false
+  },
+  "provides": [
+    "placement_zone_ready"
+  ],
+  "outputs": [
+    "placement_zone",
+    "intent",
+    "semantic_scope",
+    "evidence"
+  ],
+  "planning_effects": {
+    "place_plan_ready": false
+  },
+  "errors": [
+    "placement_support_geometry_missing",
+    "placement_support_geometry_stale",
+    "placement_horizontal_surface_unobserved",
+    "fresh_observation_required_before_judgment",
+    "container_opening_not_upward",
+    "placement_destination_mismatch"
+  ],
+  "invalidates_observation": false,
+  "repeatable": true,
+  "captures_observation": false
+}

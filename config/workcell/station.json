@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "units": "meters",
+  "destination": {
+    "region_id": "demo_destination",
+    "size_m": 0.32,
+    "physical_marker": false,
+    "center_world_xy_m": [
+      0.5015999999999999,
+      0.11646000000000001
+    ]
+  },
+  "observation_poses_resource": "config/workcell/observation-joints.json"
+}

@@ -1,0 +1,68 @@
+{
+  "id": "global_map",
+  "preconditions": ["no_held_target", "rgb_triplet", "instance_measurement"],
+  "expected_effects": ["collision_scene", "global_map_published"],
+  "call_when": "首次需要工作空间碰撞图，或下一步选件、抓取、原地加工需要当前实例几何及目标绑定时调用。已有同帧同用途有效图就跳过。可在当前位建图。",
+  "description": "Use synchronized RGB-D from all three cameras, measured exposure joints and committed instance geometry. Update named layers and anonymous head depth, preserving unseen obstacles. The configured observation pose is independent. Publication requires complete coverage, a current database revision and a matching global frame, token and target.",
+  "inputs": ["current_objects_observation", "selected_target_if_requested", "mapping_settings", "reason", "exclusion_state"],
+  "requires": {
+    "observed": true,
+    "grasp_view_ready": true,
+    "grasp_held": false
+  },
+  "provides": [
+    "scene_available"
+  ],
+  "capability": "Request the current global map for observation or selected pickup. Reuse the same map or bind its measured target before rebuilding. Do not infer identity from a return depth patch.",
+  "outputs": ["scene_token", "observation_id", "global_observation_id"],
+  "errors": [
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "collision_objects_incomplete"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {
+    "collision_map_initialized": true,
+    "scene_available": true,
+    "scene_ready": null,
+    "views_ready": null,
+    "grasp_plan_ready": false,
+    "place_plan_ready": false
+  },
+  "failure_preserves": [
+    "collision_map_initialized"
+  ],
+  "argument_rules": [
+    {
+      "when_arguments": {
+        "exclusion_state": "selected"
+      },
+      "requires": {
+        "target_selected": true
+      },
+      "effects": {
+        "scene_ready": true,
+        "views_ready": true,
+        "observation_motion_scene_ready": false,
+        "observation_map_ready": false
+      }
+    },
+    {
+      "when_arguments": {
+        "exclusion_state": "observation"
+      },
+      "requires": {},
+      "effects": {
+        "scene_ready": false,
+        "views_ready": false,
+        "observation_motion_scene_ready": true,
+        "observation_map_ready": true
+      }
+    }
+  ],
+  "repeatable": true,
+  "captures_observation": false
+}

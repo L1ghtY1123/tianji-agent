@@ -1,0 +1,88 @@
+{
+  "id": "observe_scene",
+  "preconditions": ["roles_bound", "no_held_target"],
+  "expected_effects": ["current_measurement"],
+  "visual_needs": ["boxes", "identity", "roles", "support"],
+  "call_when": "缺少本次抓取几何时用 scene，已确认还有下一件时用 next_input。仅在确需回位且已有释放或拆包验收回执时用 return_motion。已有同用途有效测量就跳过。",
+  "description": "采集或复用绑定采集 ID 的同步三相机 RGBD。首帧复用同一次编排给出的框、跨相机分组、直接支撑或容器引用及角色。后续需要定位的新帧在同一 Responses 请求内输出逐实例各视角框、历史身份、直接支撑或容器引用与所需角色。仅找回原件时，按恢复目标 ID 记录身份和支撑，无需重新选件。身份仅由 Responses 关联，头部或任一腕部均可单独识别。SAM3 用同帧框分割，并按有效深度测量抓取几何。CAD 盒的可见底面测量与配准并行。每路物体掩码要求至少 30 个有效深度像素且覆盖率不低于 50%。FoundationPose 要求掩码内至少 33 个有效深度像素。CAD 工件优先选轮廓不触及图像边界的合格掩码，同级再按有效深度像素数排序。CAD 盒体直接按有效深度像素数选取。配准和几何校正均用所选相机。剔除桌面点时同时检查实测桌面范围和到平面的距离，保留桌外与桌面等高的物体点。无 CAD 物体逐帧逐实例只选掩码内有效深度像素最多的合格相机，轮廓截断不降权。OBB 与 GraspGen 共用这一路清理后的点云。中心、物高、碰撞与挂载共用同一份 OBB。桌面 A 的固定中心必须落在唯一匹配的实测桌面内。验收方框的四角不参与选桌。普通观测和下一件测量提供 global_map 输入。回位分支将动作回执和头部深度绑定到已有父图，供 local_map 使用。已交付的 ID 保留回执，头部可见的物体经匿名层建图。清台时检查当前观测是否覆盖整个来源以及是否仍有目标。拆包验收后若主图要求回位，复用该次验收对应的头部深度。",
+  "inputs": [
+    "compiled_selection_rules",
+    "grounded_entity_refs",
+    "visual_reference",
+    "current_rgbd",
+    "cad_motion_context",
+    "association_scope"
+  ],
+  "requires": {
+    "grasp_held": false,
+    "task_grounded": true
+  },
+  "provides": [
+    "observed",
+    "objects_ready",
+    "grasp_view_ready",
+    "capture_ready"
+  ],
+  "capability": "Acquire or reuse a versioned RGBD capture. Repeated ordinary scene requests consume the successful current measurement when its capture, robot feedback, physical history and analysis inputs still match. Reuse the review triplet for a source census while it remains current. Fit one gravity-aligned OBB per non-CAD instance for its center, height, collision and attachment. If a CAD object floats above or penetrates the measured table beyond plane tolerance, accept a center-preserving half turn only when exactly one local-axis alternative fits both the current tabletop and visible depth points. Preserve unseen IDs and use fresh single-view geometry for visible subjects. Later motion or explicit visual conditions can request another observation. Return motion uses the release exposure or verified post-process depth for collision geometry. It provides no identity or grasp view. A current measured triplet supports a global map for the next input. Acquire a fresh one after motion. 首次与当前观测带采集 ID。从同次 Responses 分组记录直接 on/in 关系，缺失时保留未知。桌面 A 的固定中心必须落在唯一匹配的实测桌面内。验收方框的四角不参与选桌。命名放置位使用同次到位开爪回执验收。 恢复可采集新的同步三图。在同一请求内检查原 ID、当前可见位置和所需的来源覆盖。歧义保留待处理。",
+  "outputs": [
+    "observation_id"
+  ],
+  "errors": [
+    "target_spatial_order_unconfirmed",
+    "recovery_target_not_identified",
+    "source_inventory_changed",
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "cad_pose_estimation_failed",
+    "cad_pose_depth_disagreement",
+    "user_declared_cad_binding_ambiguous",
+    "observation_unchanged_since_failed_analysis",
+    "instance_registration_unconfirmed"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {
+    "source_support_current": false,
+    "scene_available": false,
+    "scene_ready": false,
+    "observation_motion_scene_ready": false,
+    "observation_map_ready": false,
+    "grasp_plan_ready": false,
+    "place_plan_ready": false,
+    "placement_zone_ready": false,
+    "same_arm_transfer_ready": false
+  },
+  "failure_effects": {
+    "source_support_current": false,
+    "scene_ready": false
+  },
+  "repeatable": true,
+  "captures_observation": true,
+  "argument_rules": [
+    {
+      "when_arguments": {
+        "analysis_scope": "return_motion"
+      },
+      "requires": {
+        "collision_map_initialized": true,
+        "observation_pose_ready": false
+      },
+      "requires_any": ["release_verified", "unpack_verified"],
+      "effects": {
+        "objects_ready": false,
+        "grasp_view_ready": false,
+        "views_ready": false
+      }
+    },
+    {
+      "when_arguments": {
+        "analysis_scope": "next_input"
+      },
+      "requires": {},
+      "requires_any": ["place_verification_completed", "unpack_verified"],
+      "effects": {}
+    }
+  ]
+}

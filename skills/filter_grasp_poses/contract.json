@@ -1,0 +1,48 @@
+{
+  "id": "filter_grasp_poses",
+  "preconditions": ["grasp_pool", "arm_bound", "collision_scene"],
+  "expected_effects": ["filtered_pool"],
+  "call_when": "已有候选、执行臂和当前障碍时筛选该臂可用抓姿。候选、臂、场景和限制不变时沿用筛选结果。",
+  "description": "按执行臂筛选指端候选。先批量核对三项姿态限制（默认各 30°），再检查无 CAD 目标能否放进张开指垫之间。CAD 抓姿按闭合过程中的指垫位置估算两侧连续覆盖，至少 16 mm。直接在桌面取件时，按离线全行程几何核对指尖净距，须大于 5 mm。所有候选均核对张开手指对非目标实测表面的干涉。保留通过筛选的位姿、来源、索引、分数和顺序。plan_grasp 仅规划抓取，验握挂载后由 plan_place 检查释放位姿。",
+  "requires": {
+    "grasp_candidates_generated": true,
+    "target_selected": true,
+    "arm_selected": true,
+    "grasp_completed": false,
+    "views_ready": true,
+    "grasp_view_ready": true,
+    "scene_ready": true
+  },
+  "provides": [
+    "grasps_ready"
+  ],
+  "inputs": [
+    "generated_grasp_candidates",
+    "arm",
+    "current_observation",
+    "planning_settings",
+    "collision_scene"
+  ],
+  "capability": "按执行臂筛选指端候选。先批量核对三项姿态限制（默认各 30°），再检查无 CAD 目标能否放进张开指垫之间。CAD 抓姿按闭合过程中的指垫位置估算两侧连续覆盖，至少 16 mm。直接在桌面取件时，按离线全行程几何核对指尖净距，须大于 5 mm。所有候选均核对张开手指对非目标实测表面的干涉。保留通过筛选的位姿、来源、索引、分数和顺序。plan_grasp 仅规划抓取，验握挂载后由 plan_place 检查释放位姿。",
+  "outputs": [
+    "candidates",
+    "candidate_count",
+    "pose_filter"
+  ],
+  "errors": [
+    "no_clear_open_grasp_endpoint",
+    "no_tianji_contact_candidate",
+    "no_grasp_within_tcp_axis_limits",
+    "planning_stale_evaluation",
+    "no_grasp_with_table_clearance",
+    "gripper_sweep_support_unobserved",
+    "gripper_sweep_unverified"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {
+    "grasp_plan_ready": false,
+    "place_plan_ready": false
+  },
+  "repeatable": true,
+  "captures_observation": false
+}

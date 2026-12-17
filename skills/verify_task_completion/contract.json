@@ -1,0 +1,40 @@
+{
+  "id": "verify_task_completion",
+  "preconditions": ["roles_bound", "no_held_target", "no_pending_release"],
+  "expected_effects": ["goal_confirmed"],
+  "visual_needs": ["visual_conditions"],
+  "call_when": "仅在根任务各项责任已结清或获准保持首帧原状时验收。复用交付、加工与清点证据，在最终回位前解决全部待验事实，未解决的单个视觉命题用 Decisions，多项条件合并用 Responses。",
+  "description": "核对指定取件来源、各目的地的交付回执和计数。普通放置需视觉确认，只有左盒粉件到 A 点演示接受到位全开回执。最终回位在任务事实确认后执行，根图结束只核对任务单版本及机器人反馈。清台任务另需本轮 Responses 确认来源完整可见且已清空。中间步骤用当时的交付证据，明确要求保持到最后的关系用当前视觉证据。",
+  "requires": {
+    "grasp_held": false,
+    "task_grounded": true,
+    "task_verified": false,
+    "more_inputs": false
+  },
+  "requires_after": {
+    "place_execution_completed": {"release_verified": true, "place_verification_completed": true}
+  },
+  "provides": [
+    "task_verified"
+  ],
+  "inputs": [
+    "transfers",
+    "task_spec",
+    "task_bindings",
+    "task_progress",
+    "completion_receipts",
+    "current_view_if_required"
+  ],
+  "outputs": [
+    "evidence"
+  ],
+  "errors": [
+    "task_completion_unconfirmed",
+    "policy_finished_with_pending_targets",
+    "task_completion_unchanged_evidence"
+  ],
+  "invalidates_observation": false,
+  "capability": "核对指定取件来源、各目的地的交付回执和计数。普通放置需视觉确认，只有左盒粉件到 A 点演示接受到位全开回执。最终回位在任务事实确认后执行，根图结束只核对任务单版本及机器人反馈。清台任务另需本轮 Responses 确认来源完整可见且已清空。中间步骤用当时的交付证据，明确要求保持到最后的关系用当前视觉证据。",
+  "repeatable": true,
+  "captures_observation": true
+}

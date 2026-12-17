@@ -1,0 +1,22 @@
+{
+  "source": "user_declared_experiment_conditions_2026-10-26",
+  "work_area": "Robot tasks take place around the table.",
+  "surroundings": "There are no other obstacles on either side of or behind the robot.",
+  "collision_map_scope": "Workspace-observed confirmed instances in temporal memory and measured task support surfaces, including valid retained historical geometry.",
+  "evidence_type": "operator_supplied_environment_conditions_not_camera_measurements",
+  "batch_processing": {
+    "source_empty_action": "finish_current_batch",
+    "observation_cycle": "For all, check current source coverage. For count or fixed IDs, consult verified input receipts. Measure the next grasp view only when continuing. Use the configured pose for required process steps, missing visual evidence or a requested end pose.",
+    "source": "task_graph_and_skill_contracts"
+  },
+  "container_entry_rule": {
+    "rule": "bound_release_and_visual_confirmation",
+    "description": "Measured arrival and full gripper opening prove release. Confirm delivery only after positive visual verification of this item at its bound destination."
+  },
+  "completion_requirements": {
+    "robot_pose": "observation",
+    "source": "explicit_user_request_2026-11-02",
+    "description": "Complete the task with both empty arms at the configured observation posture. A required post-delivery return may already satisfy this condition; do not add another movement when actual feedback already proves it. Responses owns all graph actions; completion checks feedback and never inserts movement."
+  },
+  "limits": "These conditions do not specify object identities or poses, task order, execution arm, or skill choices. Partial observations within the task area remain partial. Retain valid previously observed entities and explicitly update moved geometry."
+}

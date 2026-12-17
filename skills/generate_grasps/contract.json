@@ -1,0 +1,46 @@
+{
+  "id": "generate_grasps",
+  "preconditions": ["target_measured", "collision_scene"],
+  "expected_effects": ["grasp_pool"],
+  "call_when": "本件已有抓取视图和选件图，尚无匹配本帧几何的抓姿时生成一次。执行臂变化本身不需要重新生成。",
+  "description": "从当前目标的抓前观测生成抓姿。未知物体按 GraspGen 分数排序，转换为天机指端，保留原方向和绕局部 Z 轴旋转 180° 的方向，分别沿局部 +Z 前移一次。已登记 CAD 使用配准后的离线抓姿。",
+  "requires": {
+    "target_selected": true,
+    "grasp_completed": false,
+    "views_ready": true,
+    "scene_ready": true,
+    "grasp_view_ready": true
+  },
+  "provides": [
+    "grasp_candidates_generated"
+  ],
+  "inputs": [
+    "target_id",
+    "current_observation",
+    "planning_settings"
+  ],
+  "capability": "生成与执行臂无关的天机指端候选。无 CAD 物体复用当前 OBB 的单路掩码实测点云，每个 GraspGen 结果生成 0° 和 180° 两个指端朝向，共用原始评分、位置和接近轴。CAD v2 使用离线库的两个朝向及标定深度。执行臂限制与开口检查由 filter_grasp_poses 处理。",
+  "outputs": [
+    "target_id",
+    "observation_id",
+    "raw_candidate_count",
+    "candidate_count",
+    "tcp_frame"
+  ],
+  "errors": [
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "cad_grasp_invalid_contract"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {
+    "grasp_plan_ready": false,
+    "place_plan_ready": false,
+    "grasps_ready": false
+  },
+  "repeatable": true,
+  "captures_observation": false
+}

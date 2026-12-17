@@ -1,0 +1,50 @@
+{
+  "id": "choose_arm",
+  "preconditions": ["target_measured", "destination_bound", "collision_scene", "release_region"],
+  "expected_effects": ["arm_bound"],
+  "call_when": "来源和目的区域已测量且本段还未选臂。同段已锁臂就沿用。",
+  "description": "按来源点的工作空间筛选执行臂。双臂都可用时，以来源和实测目的区域中点的基座 Y 分配执行臂，随后锁定。本步骤不读取模型候选，也不判断放置可行性。",
+  "inputs": [
+    "arm",
+    "target_id",
+    "destination_id",
+    "current_observation",
+    "current_collision_scene",
+    "placement_zone",
+    "planning_settings"
+  ],
+  "requires": {
+    "target_selected": true,
+    "destination_selected": true,
+    "grasp_completed": false,
+    "scene_ready": true,
+    "placement_zone_ready": true
+  },
+  "provides": [
+    "arm_selected",
+    "arms_evaluated",
+    "same_arm_transfer_ready"
+  ],
+  "capability": "按来源点的工作空间筛选执行臂。双臂都可用时，以来源和实测目的区域中点的基座 Y 分配执行臂，随后锁定。本步骤不读取模型候选，也不判断放置可行性。",
+  "outputs": [
+    "arm",
+    "evaluations",
+    "selection"
+  ],
+  "errors": [
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "observed_instance_missing_or_ambiguous"
+  ],
+  "invalidates_observation": false,
+  "repeatable": true,
+  "planning_effects": {
+    "grasps_ready": false,
+    "grasp_plan_ready": false,
+    "place_plan_ready": false
+  },
+  "captures_observation": false
+}

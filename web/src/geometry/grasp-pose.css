@@ -1,0 +1,31 @@
+#panel-grasp-poses {flex:1 1 0;min-height:0;overflow:auto;padding:18px clamp(12px,3vw,44px) 26px;scrollbar-gutter:stable}
+#panel-grasp-poses h2 {font-size:1.2rem;margin:0}
+#panel-grasp-poses .grasp-heading p {margin:2px 0;color:#a2b7c6;font-size:.85rem}
+#panel-grasp-poses .grasp-heading,#panel-grasp-poses .grasp-camera {display:flex;justify-content:space-between;align-items:center;gap:8px 20px;flex-wrap:wrap}
+#panel-grasp-poses button,#panel-grasp-poses select {color:#dce5ed;background:#14232d;border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:.85rem}
+#panel-grasp-poses button[aria-pressed=true] {background:#1c3937;color:#96ebd8;border-color:#448b7c}
+#panel-grasp-poses .grasp-arms,#panel-grasp-poses .grasp-guides,#panel-grasp-poses .grasp-result {display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap}
+#panel-grasp-poses .grasp-guides[hidden] {display:none}
+#panel-grasp-poses .grasp-guides {padding:10px 0;font-size:.84rem;gap:6px 24px}
+#panel-grasp-poses .grasp-guides label {display:inline-flex;gap:5px;align-items:center}
+#panel-grasp-poses .grasp-guides i {display:inline-block;width:17px;border-top:3px solid #fb7780}
+#panel-grasp-poses .grasp-guides .z {border-color:#64c1ff}
+#panel-grasp-poses .grasp-guides .out {border-top:2px dashed #ffb64d}
+#panel-grasp-poses .grasp-plot {height:clamp(265px,44vh,580px);min-width:0;position:relative;overflow:hidden;background:#101923;border:1px solid var(--border);border-radius:8px}
+#panel-grasp-poses .grasp-plot canvas {position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+#panel-grasp-poses .grasp-plot canvas:active {cursor:grabbing}
+#panel-grasp-poses .grasp-panels {position:absolute;inset:0;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;pointer-events:none;z-index:1}
+#panel-grasp-poses .grasp-panels span {align-self:start;justify-self:start;margin:8px 13px;padding:1px 5px;background:#101923ce;border-radius:4px;color:#d2e0eb;font-size:.84rem}
+#panel-grasp-poses .grasp-plot.stacked {height:590px}
+#panel-grasp-poses .grasp-plot.stacked .grasp-panels {grid-auto-flow:row;grid-auto-rows:1fr}
+#panel-grasp-poses .grasp-camera {color:#a2b7c6;font-size:.78rem;margin:6px 0 12px}
+#panel-grasp-poses .grasp-controls {display:flex;align-items:center;flex-wrap:wrap;gap:10px 24px;font-size:.85rem}
+#panel-grasp-poses .grasp-sliders {flex:1;min-width:min(100%,400px);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 16px}
+#panel-grasp-poses .grasp-sliders label {display:grid;grid-template-columns:1fr auto;align-items:center;column-gap:6px}
+#panel-grasp-poses .grasp-sliders input {width:100%;grid-column:1/-1}
+#panel-grasp-poses input {accent-color:var(--mint)}
+#panel-grasp-poses output,#panel-grasp-poses .grasp-result {font-variant-numeric:tabular-nums}
+#panel-grasp-poses .grasp-result {margin-top:12px;gap:5px 20px;font-size:.85rem}
+#panel-grasp-poses .grasp-result strong {color:var(--mint)}
+#panel-grasp-poses .grasp-result [data-failed=true],#panel-grasp-poses [data-error] {color:#ffaa98}
+@media(max-width:640px){#panel-grasp-poses .grasp-sliders {grid-template-columns:1fr}#panel-grasp-poses .grasp-controls {align-items:start;flex-direction:column}#panel-grasp-poses .grasp-sliders {width:100%;min-width:0}}

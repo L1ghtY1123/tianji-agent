@@ -10,8 +10,10 @@ __pycache__/
 # Runtime data, experiment evidence, caches and recoverable trash stay local.
 data/
 reports/
+# Archive engineering reports together with their source references.
+!docs/reports/
+!docs/reports/**
 videos/
-assets/render_meshes/
 *.log
 web/node_modules/
 .web-node_modules/

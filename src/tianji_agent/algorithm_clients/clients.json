@@ -1,0 +1,23 @@
+{
+  "curobov2fast": {
+    "module": "tianji_agent.algorithm_clients.curobov2fast.client",
+    "source": "curobov2fast/client.py",
+    "contract": "curobov2fast/contracts.py",
+    "protocol": "tianji-algorithm.v2 /tools and /perception; v0.9.0"
+  },
+  "foundationpose": {
+    "file": "foundationpose/foundationpose_algorithm_client-0.2.3-py3-none-any.whl",
+    "sha256": "4cd28f5624181d4cba83f0f8f032574fc8709cfc68d4d390628eb959b6a74614",
+    "protocol": "tianji-algorithm.v2"
+  },
+  "graspgen": {
+    "file": "graspgen/graspgen_algorithm_client-0.2.3-py3-none-any.whl",
+    "sha256": "949ba7808af07acf1491cec2f32512d97d16c98f6a34b00942984ae71d36f947",
+    "protocol": "tianji-algorithm.v2"
+  },
+  "sam3": {
+    "file": "sam3/sam3_algorithm_client-0.2.4-py3-none-any.whl",
+    "sha256": "efb5c562663920c46c63f502d569271798935e32a15a19d09f191c687c4235b7",
+    "protocol": "tianji-algorithm.v2"
+  }
+}

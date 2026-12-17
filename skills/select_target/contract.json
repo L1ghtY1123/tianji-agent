@@ -1,0 +1,87 @@
+{
+  "id": "select_target",
+  "preconditions": ["scene_observed", "no_pending_release"],
+  "expected_effects": ["selection_known"],
+  "visual_needs": ["next_target"],
+  "call_when": "从 all/count 或按当前顺序待选的输入中领取一件。使用当帧排序和账本，已选未完成时不得再选。已指定单件或已核验的产物直接交给 identify_target。",
+  "description": "按同一帧 Responses 排名领取一个未完成的实例。指定左右顺序时复核水平位置，只能领取排在首位的余件。",
+  "capability": "Select one current eligible root input by the requested order. On success bind $selected and retire previous skill bindings. Never select a product as another source input. An unfinished input blocks selection.",
+  "requires": {
+    "observed": true,
+    "grasp_view_ready": true,
+    "grasp_held": false,
+    "task_grounded": true
+  },
+  "requires_after": {
+    "place_execution_completed": {
+      "release_verified": true,
+      "place_verification_completed": true,
+      "observation_map_ready": true
+    }
+  },
+  "provides": [],
+  "inputs": [
+    "task_spec",
+    "current_observation",
+    "operation_history"
+  ],
+  "outputs": [
+    "selected_id",
+    "observation_id"
+  ],
+  "outcome_rules": [
+    {"when": {"more_inputs": true}, "statuses": ["success", "failure", "unknown"]}
+  ],
+  "outcomes": [
+    "success",
+    "empty",
+    "unknown",
+    "failure"
+  ],
+  "result_bindings": {
+    "$selected": "selected_id"
+  },
+  "invalidates_observation": false,
+  "repeatable": true,
+  "errors": [
+    "selected_input_unfinished",
+    "target_identity_unresolved",
+    "target_selection_unknown",
+    "ranked_target_not_measured",
+    "target_spatial_order_unconfirmed",
+    "remaining_input_unlocalized",
+    "source_objects_unknown"
+  ],
+  "planning_effects": {
+    "target_selected": false,
+    "destination_selected": false,
+    "destination_ready": false,
+    "arm_selected": null,
+    "arms_evaluated": false,
+    "scene_ready": false,
+    "views_ready": null,
+    "grasp_candidates_generated": false,
+    "grasps_ready": false,
+    "grasp_plan_ready": false,
+    "place_plan_ready": false,
+    "place_execution_completed": false,
+    "place_verification_completed": false,
+    "grasp_completed": false,
+    "grasp_verified": false,
+    "lifted": false,
+    "released": false,
+    "transport_plan_ready": false,
+    "transport_execution_completed": false,
+    "drop_completed": false,
+    "table_release_verified": false,
+    "vla_pose_ready": false,
+    "unpack_pending": false,
+    "unpack_verified": null,
+    "more_inputs": false,
+    "destination_is_container": false,
+    "placement_zone_ready": false,
+    "place_verification_completed": false,
+    "release_verified": false
+  },
+  "captures_observation": false
+}

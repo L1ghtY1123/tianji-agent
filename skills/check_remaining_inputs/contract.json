@@ -1,0 +1,40 @@
+{
+  "id": "check_remaining_inputs",
+  "preconditions": ["no_held_target", "no_pending_release"],
+  "expected_effects": ["remaining_known"],
+  "visual_needs": ["source_census"],
+  "call_when": "批次内本件完成，需判断是否继续。ids/count 依据任务单，all 还要清点来源。左盒粉件演示有下一件时须确认 A 点已空，使用本件回观测位后的新三图。",
+  "description": "Check verified input receipts and, for all, current source coverage. The pink demo counts from its required observation pose. Other transfers may reuse verified current views.",
+  "requires": {
+    "grasp_held": false,
+    "task_grounded": true
+  },
+  "requires_any": ["release_verified", "unpack_verified"],
+  "provides": ["more_inputs"],
+  "planning_effects": {"capture_ready": null},
+  "outcomes": [
+    "success",
+    "empty",
+    "unknown",
+    "failure"
+  ],
+  "inputs": [
+    "task_spec",
+    "operation_history",
+    "verified_delivery_or_processing_receipt",
+    "robot_feedback"
+  ],
+  "outputs": [
+    "completed_ids"
+  ],
+  "repeatable": true,
+  "captures_observation": true,
+  "invalidates_observation": false,
+  "capability": "Check ids/count by verified root input receipts. For all, require current source evidence. Only success permits another input. On empty, finish any required final pose and verify completion. Never select here.",
+  "requires_after": {
+    "place_execution_completed": {
+      "release_verified": true,
+      "place_verification_completed": true
+    }
+  }
+}

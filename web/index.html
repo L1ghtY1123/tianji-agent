@@ -23,7 +23,7 @@
     <nav class="workbench-nav" aria-label="功能导航">
   <a href="#task" data-panel="task">任务</a><a href="#scene" data-panel="scene">仿真场景</a>
   <a href="#spheres" data-panel="spheres">碰撞球</a><a href="#workspaces" data-panel="workspaces">工作空间</a>
-  <a href="#grasp-poses" data-panel="grasp-poses">抓取姿态</a>
+  <a href="#grasp-poses" data-panel="grasp-poses">抓取/放置姿态限制</a>
   <a href="#replay" data-panel="replay">实验回放</a><a href="#base" data-panel="base">Base 控制台</a>
 </nav>
 <main class="workspace" id="workspace">
@@ -73,9 +73,9 @@
           <label class="instruction-label" for="instruction">任务描述</label>
           <textarea class="instruction-input" id="instruction" rows="2" maxlength="4000" placeholder="描述要执行的操作">把桌面上的黑色物体放进右侧盒子。</textarea>
           <div class="experiment-controls">
-            <label class="experiment-name">实验名称<input id="experiment-name" type="text" maxlength="120" placeholder="可选，便于查找" /></label>
-            <label>保存方式<select id="experiment-save-mode"><option value="auto" selected>自动保存</option><option value="ask">完成后决定</option><option value="none">不保存</option></select></label>
-            <label class="record-video"><input id="record-video" type="checkbox" checked /><span id="record-video-label">录制四视角视频</span></label>
+            <label class="experiment-name">实验中文名<input id="experiment-name" type="text" maxlength="120" placeholder="留空使用任务名称" /></label>
+            <label>保存到<select id="experiment-folder"><option value="">跟随运行模式</option></select></label>
+            <label class="record-video"><input id="record-video" type="checkbox" checked /><span>录制四视角视频</span></label>
           </div>
           <div class="instruction-actions"><p id="start-hint" aria-live="polite">先准备设备与三相机，再开始任务。</p><div><button id="reset" class="button secondary" disabled title="结束任务。仿真模式恢复已应用的场景、双臂观测位与打开的夹爪">↺ 重置任务</button><button id="stop-task" class="button secondary" disabled>停止任务</button><button id="start" class="button primary start-button" disabled>开始任务</button></div></div>
         </section>
@@ -143,12 +143,12 @@
     </main>
 
   </section>
-<section id="panel-grasp-poses" class="workbench-panel" aria-label="抓取姿态" hidden>
-  <header class="grasp-heading"><div><h2>抓取姿态限制</h2><p>指端 TCP · 以 Link_Base 为参照 · 使用已应用的抓取参数</p></div>
+<section id="panel-grasp-poses" class="workbench-panel" aria-label="抓取/放置姿态限制" hidden>
+  <header class="grasp-heading"><div><h2>抓取/放置姿态限制</h2><p>指端 TCP · 基座坐标系 · 按执行臂检查抓取与放置</p></div>
     <div class="grasp-arms" role="group" aria-label="显示夹爪"><button type="button" data-arm="both" aria-pressed="true">双臂</button><button type="button" data-arm="A" aria-pressed="false">左臂 A</button><button type="button" data-arm="B" aria-pressed="false">右臂 B</button></div>
   </header>
   <div class="grasp-guides" role="group" aria-label="显示限制范围">
-    <label><input type="checkbox" data-guide="cone" checked><i class="x"></i> +X 朝内锥 <output data-limit="0"></output></label>
+    <label><input type="checkbox" data-guide="roll" checked><i class="x"></i> 绕指端 +Z 滚转 ±<output data-limit="0"></output></label>
     <label><input type="checkbox" data-guide="sector" checked><i class="z"></i> +Z 前下扇区容差 <output data-limit="1"></output></label>
     <label><input type="checkbox" data-guide="outward" checked><i class="out"></i> +Z 外偏上限 <output data-limit="2"></output></label>
   </div>
@@ -194,8 +194,9 @@
     <div id="replay-page-notice" data-id="page-notice" class="notice" role="status" hidden></div>
     <main class="replay-workspace">
       <aside class="experiment-sidebar panel" aria-label="实验列表">
-        <div class="section-heading"><h2>实验记录</h2><button id="replay-refresh-list" data-id="refresh-list" class="button">刷新</button></div>
-        <label class="search-label" for="replay-experiment-search">搜索名称或指令</label>
+        <div class="section-heading"><h2>实验室</h2><button id="replay-refresh-list" data-id="refresh-list" class="button">刷新</button></div>
+        <nav class="lab-folders" data-id="experiment-folders" aria-label="实验文件夹"></nav>
+        <label class="search-label" for="replay-experiment-search">搜索实验名、时间或指令</label>
         <input id="replay-experiment-search" data-id="experiment-search" type="search" placeholder="筛选实验…" />
         <p id="replay-experiment-count" data-id="experiment-count" class="muted" aria-live="polite">正在读取实验…</p>
         <details class="archive-batch"><summary>批量管理</summary><div class="experiment-selection">
@@ -212,20 +213,22 @@
           <section class="experiment-summary panel">
             <div class="section-heading"><h2 id="replay-experiment-title" data-id="experiment-title">实验</h2><span id="replay-retention-badge" data-id="retention-badge" class="badge"></span></div>
             <details class="instruction-source"><summary>完整任务指令</summary><p id="replay-experiment-instruction" data-id="experiment-instruction"></p></details>
+            <p class="lab-storage-name" data-id="archive-path"></p>
             <p id="replay-experiment-meta" data-id="experiment-meta" class="muted"></p>
             <div id="replay-replay-metrics" data-id="replay-metrics" class="replay-metrics"></div>
             <div id="replay-experiment-errors" data-id="experiment-errors" class="inline-error" hidden></div>
             <details class="archive-management"><summary>实验管理与下载</summary>
-            <form id="replay-rename-form" data-id="rename-form" class="name-form"><label for="replay-experiment-name">实验名称</label><input id="replay-experiment-name" data-id="experiment-name" maxlength="200" placeholder="未命名实验" /><button id="replay-save-experiment" data-id="save-experiment" class="button primary" type="submit">保存名称</button><button id="replay-discard-experiment" data-id="discard-experiment" class="button danger" type="button" hidden>删除实验</button></form>
+            <form id="replay-rename-form" data-id="rename-form" class="name-form"><label for="replay-experiment-name">实验中文名</label><input id="replay-experiment-name" data-id="experiment-name" maxlength="120" placeholder="未命名实验" /><label for="replay-save-folder">保存到</label><select id="replay-save-folder" data-id="save-folder"></select><button id="replay-save-experiment" data-id="save-experiment" class="button primary" type="submit">保存名称</button><button id="replay-discard-experiment" data-id="discard-experiment" class="button danger" type="button" hidden>删除实验</button></form>
             <div class="export-links"><a id="replay-review-export" data-id="review-export" class="button" download>下载审阅 ZIP</a><a id="replay-full-export" data-id="full-export" class="button" download>下载完整 ZIP</a><span class="muted">审阅包包含视频与 JSON，完整包另含深度、掩码、点云和轨迹数组。</span></div>
             </details>
           </section>
           <section class="replay-view panel">
             <div class="tabs" role="tablist" aria-label="回放视图">
-              <button id="replay-tab-graph" data-id="tab-graph" role="tab" aria-controls="replay-view-graph" aria-selected="true" data-view="graph">graph</button>
+              <button id="replay-tab-graph" data-id="tab-graph" role="tab" aria-controls="replay-view-graph" aria-selected="true" data-view="graph">任务图</button>
+              <button id="replay-tab-timing" data-id="tab-timing" role="tab" aria-controls="replay-view-timing" aria-selected="false" data-view="timing" tabindex="-1">耗时统计</button>
               <button id="replay-tab-video" data-id="tab-video" role="tab" aria-controls="replay-view-video" aria-selected="false" data-view="video" tabindex="-1">视频</button>
               <button id="replay-tab-observations" data-id="tab-observations" role="tab" aria-controls="replay-view-observations" aria-selected="false" data-view="observations" tabindex="-1">视觉证据</button>
-              <button id="replay-tab-visual" data-id="tab-visual" role="tab" aria-controls="replay-view-visual" aria-selected="false" data-view="visual" tabindex="-1">数据库</button>
+              <button id="replay-tab-visual" data-id="tab-visual" role="tab" aria-controls="replay-view-visual" aria-selected="false" data-view="visual" tabindex="-1">物体历史</button>
               <button id="replay-tab-collision" data-id="tab-collision" role="tab" aria-controls="replay-view-collision" aria-selected="false" data-view="collision" tabindex="-1">碰撞场景</button>
               <button id="replay-tab-data" data-id="tab-data" role="tab" aria-controls="replay-view-data" aria-selected="false" data-view="data" tabindex="-1">原始数据</button>
             </div>
@@ -256,10 +259,11 @@
               <label for="replay-observation-model-call">模型请求</label><select id="replay-observation-model-call" data-id="observation-model-call"></select>
               <div id="replay-observation-model-evidence" data-id="observation-model-evidence" class="node-evidence" aria-live="polite"></div>
             </section>
+            <section id="replay-view-timing" data-id="view-timing" class="tab-view replay-timing" role="tabpanel" aria-labelledby="replay-tab-timing" hidden></section>
             <section id="replay-view-graph" data-id="view-graph" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-graph" hidden>
               <section class="policy-panel">
-                <div class="graph-toolbar"><h2>graph</h2><div class="actions"><a id="replay-standalone-graph" data-id="standalone-graph" class="button">全宽查看</a><button id="replay-export-svg" data-id="export-svg" class="button" title="导出当前编排视图与图例；全部分支见完整 JSON">视图 SVG</button><button id="replay-export-png" data-id="export-png" class="button" title="导出当前编排视图与图例">视图 PNG</button><button id="replay-export-json" data-id="export-json" class="button" title="包含 Responses 编排的全部 node / edge">完整 JSON</button></div></div>
-                <div class="graph-controls actions"><button id="replay-graph-zoom-in" data-id="graph-zoom-in" class="button" aria-label="放大 graph">＋</button><button id="replay-graph-zoom-out" data-id="graph-zoom-out" class="button" aria-label="缩小 graph">−</button><button id="replay-graph-fit" data-id="graph-fit" class="button">适应画布</button><button id="replay-graph-reset" data-id="graph-reset" class="button">100%</button><span class="muted">按箭头阅读 · 点击子图进入 · 放大后可拖动画布</span></div>
+                <div class="graph-toolbar"><h2>任务图</h2><div class="actions"><a id="replay-standalone-graph" data-id="standalone-graph" class="button">全宽查看</a><button id="replay-export-svg" data-id="export-svg" class="button" title="导出当前编排视图与图例；全部分支见完整 JSON">视图 SVG</button><button id="replay-export-png" data-id="export-png" class="button" title="导出当前编排视图与图例">视图 PNG</button><button id="replay-export-json" data-id="export-json" class="button" title="包含 Responses 编排的全部 node / edge">完整 JSON</button></div></div>
+                <div class="graph-controls actions"><button id="replay-graph-zoom-in" data-id="graph-zoom-in" class="button" aria-label="放大任务图">＋</button><button id="replay-graph-zoom-out" data-id="graph-zoom-out" class="button" aria-label="缩小任务图">−</button><button id="replay-graph-fit" data-id="graph-fit" class="button">适应画布</button><button id="replay-graph-reset" data-id="graph-reset" class="button">100%</button><span class="muted">按箭头阅读 · 点击子图进入 · 放大后可拖动画布</span></div>
                 <div id="replay-policy-plan" data-id="policy-plan" aria-live="polite"></div>
               </section>
               <details class="execution-evidence"><summary>执行证据与模型调用</summary>
@@ -291,8 +295,8 @@
         </div>
       </section>
     </main>
-    <dialog id="replay-discard-dialog" data-id="discard-dialog"><form method="dialog"><h2>删除所选实验？</h2><p id="replay-discard-name" data-id="discard-name"></p><p>该实验会从列表移入实验存储目录的 .trash 回收区，包含视频与原始数据。文件继续保留，可从本地回收区恢复。</p><div class="actions"><button class="button" value="cancel">保留记录</button><button class="button danger" value="discard">确认移入回收区</button></div></form></dialog>
-    <dialog id="replay-batch-discard-dialog" data-id="batch-discard-dialog" aria-labelledby="replay-batch-discard-title"><form method="dialog"><h2 id="replay-batch-discard-title" data-id="batch-discard-title">批量删除实验？</h2><p id="replay-batch-discard-count" data-id="batch-discard-count"></p><ul id="replay-batch-discard-names" data-id="batch-discard-names"></ul><p>所选实验会移入本地回收区，视频与原始数据仍保留。正在录制、编码或下载的记录不会删除。</p><div class="actions"><button class="button" value="cancel" autofocus>取消</button><button class="button danger" value="discard">确认删除所选</button></div></form></dialog>
+    <dialog id="replay-discard-dialog" data-id="discard-dialog"><form method="dialog"><h2>永久删除这个实验？</h2><p id="replay-discard-name" data-id="discard-name"></p><p>将从 Ubuntu 磁盘删除该实验的视频、原始观测、日志和实例数据库。删除后无法恢复。</p><div class="actions"><button class="button" value="cancel">保留记录</button><button class="button danger" value="discard">永久删除</button></div></form></dialog>
+    <dialog id="replay-batch-discard-dialog" data-id="batch-discard-dialog" aria-labelledby="replay-batch-discard-title"><form method="dialog"><h2 id="replay-batch-discard-title" data-id="batch-discard-title">永久删除所选实验？</h2><p id="replay-batch-discard-count" data-id="batch-discard-count"></p><ul id="replay-batch-discard-names" data-id="batch-discard-names"></ul><p>将从 Ubuntu 磁盘逐个删除所选实验的视频、原始观测、日志和实例数据库。删除后无法恢复。</p><div class="actions"><button class="button" value="cancel" autofocus>取消</button><button class="button danger" value="discard">永久删除所选实验</button></div></form></dialog>
 
   </section>
 <section id="panel-base" class="workbench-panel" aria-label="Base 控制台" hidden><p class="helper-text">Base 设备控制台</p><iframe id="base-console-frame" title="Base 设备控制台" class="base-console-frame"></iframe></section>

@@ -8,9 +8,9 @@ version = "0.1.0"
 description = "Task planning and verification for real and simulated robots through tianji_base"
 requires-python = ">=3.12"
 dependencies = [
-  "sam3-algorithm-client==0.2.3",
-  "graspgen-algorithm-client==0.2.2",
-  "foundationpose-algorithm-client==0.2.2",
+  "sam3-algorithm-client==0.2.4",
+  "graspgen-algorithm-client==0.2.3",
+  "foundationpose-algorithm-client==0.2.3",
   "pydantic>=2.10,<3",
   "jsonschema>=4.23,<5",
   "fastapi>=0.115,<1", "uvicorn>=0.34,<1", "python-dotenv>=1.1,<2",
@@ -20,14 +20,15 @@ dependencies = [
 
 [project.optional-dependencies]
 pointcloud = ["open3d==0.19.0"]
-mesh-tools = ["fast-simplification==0.1.13"]
+mesh-tools = ["fast-simplification==0.1.13", "matplotlib"]
 dev = ["ruff>=0.12"]
 
 [project.scripts]
-tianji-agent = "luna_mujoco.demo_app:main"
+tianji-agent = "tianji_agent.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+namespaces = false
 
 [tool.ruff]
 line-length = 110

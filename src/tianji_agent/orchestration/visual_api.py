@@ -1,0 +1,316 @@
+"""Dedicated official OpenAI image calls, bounded caching and replay evidence."""
+import hashlib
+import json
+import math
+import os
+import re
+import time
+from collections import OrderedDict
+from copy import deepcopy
+from pathlib import Path
+from threading import Lock
+
+import httpx
+
+from ..task_graph.decisions import predicate_status
+from ..task_graph.evidence_versions import DECISION_INPUT_VERSION, implementation_manifest
+
+
+class VisualDecisionError(ValueError):
+    def __init__(self, reason, *, evidence=None):
+        super().__init__(reason)
+        self.evidence = evidence or {}
+
+
+class HttpPhaseTimings:
+    """Record transport durations only. HTTP headers and body contents stay outside this trace."""
+    phases = {'connect_tcp', 'start_tls', 'send_request_headers', 'send_request_body',
+              'receive_response_headers', 'receive_response_body'}
+
+    def __init__(self):
+        self.started = {}
+        self.seconds = {}
+
+    def __call__(self, event_name, info):
+        parts = event_name.rsplit('.', 2)
+        if len(parts) != 3 or parts[1] not in self.phases:
+            return
+        layer, phase, event = parts
+        key = (layer, phase)
+        if event == 'started':
+            self.started[key] = time.monotonic()
+        elif event in {'complete', 'failed'} and key in self.started:
+            elapsed = time.monotonic() - self.started.pop(key)
+            self.seconds[phase] = round(self.seconds.get(phase, 0.) + elapsed, 6)
+
+
+def decision_diagnostic_checks(questions, answers):
+    """Describe probability selection; confidence is audit evidence only."""
+    from ..task_graph.decisions import choice_value
+    by_name = {answer.get('name'): answer for answer in answers if isinstance(answer, dict)}
+    checks = []
+    for question in questions:
+        answer = by_name.get(question['name'], {})
+        predicate = question.get('type') == 'predicate'
+        actual = answer.get('probability' if predicate else 'confidence')
+        valid = (type(actual) in {int, float} and math.isfinite(actual) and 0 <= actual <= 1
+                 and answer.get('type') == question.get('type'))
+        status, reason = 'unknown', 'invalid_or_missing_answer'
+        selected = None
+        if valid and not predicate and answer.get('choice') not in [
+                item['value'] for item in question.get('choices', [])]:
+            valid, reason = False, 'invalid_answer_choice'
+        if valid and predicate:
+            status = predicate_status(actual)
+            reason = 'equal_binary_probabilities' if status == 'unknown' else 'binary_probability_argmax'
+        if not predicate and answer.get('type') == 'choice':
+            try:
+                selected = choice_value(answer, [item['value'] for item in question.get('choices', [])])
+                status = 'unknown' if selected == 'unknown' else 'known'
+                reason = ('choice_probability_argmax' if 'probabilities' in answer else 'service_selected_choice') if status == 'known' else 'model_unknown_or_equal_maxima'
+                actual = next((row['probability'] for row in answer.get('probabilities', []) if row['value'] == selected), None)
+            except ValueError as error:
+                reason = str(error)
+        if answer.get('type') == 'refusal':
+            status, reason, actual = 'unknown', 'model_refusal', None
+        checks.append({'name': question['name'], 'component': 'decisions',
+            'question': question.get('instructions'), 'answer': deepcopy(answer),
+            'metric': 'predicate_probability' if predicate else 'choice_probability_argmax',
+            'actual': actual, 'threshold': .5 if predicate else None,
+            'comparison': '>' if predicate else 'argmax',
+            **({'selected_value': selected, 'reported_confidence': answer.get('confidence')}
+               if not predicate else {}),
+            **({'negative_threshold': .5, 'negative_comparison': '<'} if predicate else {}),
+            'status': status, 'reason': reason})
+    return checks
+
+
+def diagnostic_evidence(value, secret=''):
+    """Keep error evidence text-only and redact credentials even in malformed answers."""
+    if isinstance(value, dict):
+        return {key: diagnostic_evidence(item, secret) for key, item in value.items()
+                if key.lower() not in {'api_key', 'authorization', 'image_url', 'rgb_jpeg'}}
+    if isinstance(value, (list, tuple)):
+        return [diagnostic_evidence(item, secret) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return 'NaN' if math.isnan(value) else 'Infinity' if value > 0 else '-Infinity'
+    if isinstance(value, str):
+        value = value.replace(secret, '[redacted]') if secret else value
+        return re.sub(r'data:[^,\s]*,[^\s]*', '[data URI omitted]', value, flags=re.IGNORECASE)[:8192]
+    return value
+
+
+def audit_response(body, secret, *, bounded=True):
+    if isinstance(body, dict):
+        selected = {key: body[key] for key in ('model', 'answers', 'usage', 'output', 'status',
+                                              'incomplete_details') if key in body}
+        if isinstance(body.get('error'), dict):
+            selected['error'] = {key: body['error'][key] for key in ('type', 'code') if key in body['error']}
+            if body['error'].get('message'):
+                selected['error']['message'] = diagnostic_evidence(body['error'].get('message', ''), secret)
+    else:
+        selected = {'malformed_body': body}
+    encoded = json.dumps(selected, ensure_ascii=False)
+    if secret:
+        encoded = encoded.replace(secret, '[redacted]')
+    if bounded and len(encoded) > 32768:
+        safe = json.loads(encoded)
+        return {**{key: safe[key] for key in ('model', 'usage', 'status', 'incomplete_details', 'error') if key in safe},
+                'truncated_response': encoded[:16384], 'size_chars': len(encoded)}
+    return json.loads(encoded)
+
+
+def recovery_overload_delay(response):
+    if response.status_code != 503:
+        return None
+    try:
+        error = response.json()['error']
+        delay = float(response.headers.get('retry-after', 1))
+    except (KeyError, ValueError, TypeError):
+        return None
+    if isinstance(error, dict) and error.get('code') == 'server_is_overloaded' and 0 <= delay <= 5:
+        return delay
+    return None
+
+
+class VisualAPI:
+    endpoint = ''
+    source = ''
+    error_prefix = ''
+    maximum_timeout_s = 180.
+
+    @classmethod
+    def from_environment(cls, *, audit=None):
+        path = Path(os.environ.get('LUNA_DECISIONS_CONFIG_FILE',
+                                  str(Path.home() / '.config/openai-client/decisions.json')))
+        config = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+        # OPENAI_API_KEY/jojo.json belong to a different provider in this app.
+        key = os.environ.get('LUNA_DECISIONS_API_KEY') or config.get('api_key', '')
+        return cls(api_key=key, timeout_s=float(os.environ.get('LUNA_DECISIONS_TIMEOUT_S', '60')), audit=audit)
+
+    def __init__(self, *, api_key='', client=None, timeout_s=60., audit=None):
+        if not math.isfinite(timeout_s) or not 1. <= timeout_s <= self.maximum_timeout_s:
+            raise ValueError('visual_decisions_invalid_timeout')
+        self.api_key, self.client, self.timeout_s, self.audit = api_key, client, timeout_s, audit
+        self.cache = OrderedDict()
+        self._cache_lock = Lock()
+
+    def _remember(self, key, value):
+        with self._cache_lock:
+            self.cache[key] = value
+            while len(self.cache) > 256:
+                self.cache.popitem(last=False)
+
+    def request(self, payload, capture, purpose, parse, *, model_call=None):
+        from uuid import uuid4
+        from .visual_contracts import check_request, resolved_effects
+
+        model_call = check_request(self.endpoint, payload, capture, purpose, model_call)
+
+        image_selection = None
+        if self.endpoint == '/v1/decisions':
+            from .visual_image_selection import bind_decision_images, decision_image_count
+
+            payload = bind_decision_images(payload, capture)
+            count = decision_image_count(payload)
+            image_selection = {'original_image_count': count, 'image_count': count, 'removed_image_count': 0}
+            if len(payload.get('questions', [])) != 1:
+                raise VisualDecisionError('decisions_requires_one_question')
+            from ..task_graph.decisions import WireDecisionQuestion
+            WireDecisionQuestion.model_validate(payload['questions'][0])
+        key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        with self._cache_lock:
+            result = self.cache.get(key)
+        if result is not None:
+            if isinstance(result, VisualDecisionError):
+                raise result
+            return parse(deepcopy(result['body']), deepcopy(result['evidence']))
+        event = None
+        evidence = {'source': self.source, 'observation_id': capture['observation_id'], 'request_hash': key,
+                    'evidence_input_version': DECISION_INPUT_VERSION,
+                    'implementation_sha256': implementation_manifest()['implementation_sha256'],
+                    'component': 'decisions' if self.endpoint == '/v1/decisions' else self.source,
+                    'stage': purpose, 'purpose': purpose, 'camera_ids': list(capture.get('views', {})),
+                    'observation_time': capture.get('time'), 'generation': capture.get('generation')}
+        if self.endpoint == '/v1/decisions':
+            evidence.update(questions=diagnostic_evidence(payload.get('questions', []), self.api_key),
+                            known_facts=['decision_uses_probability_argmax_without_confidence_threshold',
+                                         'sam3_score_is_not_a_decisions_probability'],
+                            unknowns=['model_internal_reason_not_returned'])
+        try:
+            if not self.api_key:
+                raise VisualDecisionError(self.error_prefix + '_not_configured')
+            started = time.monotonic()
+            event = {'endpoint': self.endpoint, 'request': deepcopy(payload), 'response': None,
+                     'evidence_input_version': DECISION_INPUT_VERSION,
+                     'implementation_sha256': evidence['implementation_sha256'],
+                     'observation_id': capture['observation_id'], 'request_hash': key, 'purpose': purpose,
+                     'elapsed_s': 0., 'http_status': None, 'error': None,
+                     'call_id': uuid4().hex}
+            event['model_call'] = diagnostic_evidence(model_call, self.api_key)
+            if image_selection is not None:
+                event['image_selection'] = image_selection
+                event['text_char_count'] = sum(len(part.get('text', ''))
+                    for message in payload['input'] for part in message['content']) + len(
+                        json.dumps(payload['questions'], ensure_ascii=False))
+            timings = HttpPhaseTimings()
+            options = {'extensions': {'trace': timings}} if isinstance(self.client, httpx.Client) else {}
+            event['http_started_monotonic_s'] = time.monotonic()
+            try:
+                timeout = self.timeout_s
+                for attempt in range(2):
+                    try:
+                        response = (self.client or httpx).post('https://api.openai.com' + self.endpoint,
+                            headers={'Authorization': 'Bearer ' + self.api_key}, json=payload,
+                            timeout=timeout, follow_redirects=False, **options)
+                    except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+                        # Reconnect once only when the trace proves TCP failed before TLS or HTTP.
+                        timeout = self.timeout_s - (time.monotonic() - started)
+                        if (attempt or self.endpoint != '/v1/responses' or timeout < 1
+                                or timings.seconds.keys() != {'connect_tcp'}):
+                            raise
+                        event['transport_retry'] = {'reason': type(error).__name__, 'phase': 'connect_tcp',
+                                                    'same_observation_id': capture['observation_id'], 'delay_s': 0}
+                        continue
+                    trigger = model_call or {}
+                    if (attempt or self.endpoint != '/v1/responses'
+                            or not (trigger.get('recovery_observation') or trigger.get('source_census'))):
+                        break
+                    delay = recovery_overload_delay(response)
+                    if delay is None or (timeout := self.timeout_s - (time.monotonic() - started) - delay) < 1:
+                        break
+                    event['transport_retry'] = {'http_status':503,'reason':'server_is_overloaded',
+                                                'same_observation_id':capture['observation_id'],'delay_s':delay}
+                    time.sleep(delay)
+            finally:
+                event['http_finished_monotonic_s'] = time.monotonic()
+                if timings.seconds:
+                    event['client_http_phases_s'] = timings.seconds
+            event['http_status'] = response.status_code
+            event['elapsed_s'] = round(time.monotonic() - started, 3)
+            event['response_headers'] = {name: response.headers[name]
+                for name in ('openai-processing-ms', 'x-request-id') if name in response.headers}
+            evidence.update(http_status=response.status_code, elapsed_s=event['elapsed_s'])
+            try:
+                body = response.json()
+                event['response'] = audit_response(body, self.api_key, bounded=self.endpoint != '/v1/responses')
+            except ValueError:
+                body = None
+                event['response'] = {'invalid_body': 'non_json', 'size_bytes': len(response.content),
+                                     'sha256': hashlib.sha256(response.content).hexdigest()}
+            if response.status_code != 200:
+                raise VisualDecisionError(self.error_prefix + '_http_' + str(response.status_code))
+            if not isinstance(body, dict):
+                raise VisualDecisionError(self.error_prefix + '_invalid_response')
+            evidence.update(model=body.get('model'), usage=body.get('usage', {}))
+            if self.endpoint == '/v1/decisions':
+                answers = body.get('answers')
+                evidence['diagnostic_checks'] = diagnostic_evidence(decision_diagnostic_checks(
+                    payload.get('questions', []), answers if isinstance(answers, list) else []), self.api_key)
+            evidence = diagnostic_evidence(evidence, self.api_key)
+            result = parse(deepcopy(body), deepcopy(evidence))
+            event['model_call']['expected_effects'] = resolved_effects(event['model_call'], result,
+                self.initial_assignment if purpose == 'compile_task' else None)
+            if isinstance(result, dict):
+                verdicts = result.get('placement_review', result).get('judgments', {})
+                if verdicts:
+                    event['model_call']['answers'] = {k: v.get('value', v['status']) for k, v in verdicts.items()}
+            if isinstance(result, dict):
+                # Parsers attach raw answers after interpreting them. Sanitize only
+                # evidence fields, leaving judgments, geometry and model plans intact.
+                for field in ('evidence', 'visual_evidence', 'response'):
+                    if field in result:
+                        result[field] = diagnostic_evidence(result[field], self.api_key)
+            if self.endpoint == '/v1/decisions':
+                parsed_evidence = (result.get('evidence') or result.get('visual_evidence') or result
+                                   if isinstance(result, dict) else {})
+                event['diagnostic_checks'] = diagnostic_evidence(
+                    parsed_evidence.get('diagnostic_checks', evidence.get('diagnostic_checks', [])), self.api_key)
+            event['response'] = audit_response(body, self.api_key, bounded=False)
+            self._remember(key, {'body': deepcopy(body), 'evidence': deepcopy(evidence)})
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as error:
+            if isinstance(error, httpx.HTTPError):
+                evidence.update(transport_error_type=type(error).__name__, configured_timeout_s=self.timeout_s)
+                if event is not None:
+                    event.update(transport_error_type=type(error).__name__, configured_timeout_s=self.timeout_s)
+            error = error if isinstance(error, VisualDecisionError) else VisualDecisionError(
+                self.error_prefix + ('_transport_error' if isinstance(error, httpx.HTTPError) else '_invalid_response'))
+            error.evidence = diagnostic_evidence({**evidence, **error.evidence}, self.api_key)
+            if event is not None:
+                if self.endpoint == '/v1/decisions':
+                    event['diagnostic_checks'] = deepcopy(error.evidence.get('diagnostic_checks', []))
+                event['error'] = str(error)
+                if 'validation_errors' in error.evidence:
+                    event['validation_errors'] = error.evidence['validation_errors']
+                event['elapsed_s'] = round(time.monotonic() - started, 3)
+            self._remember(key, error)
+            raise error from None
+        finally:
+            if event is not None and self.audit is not None:
+                try:
+                    self.audit(event)
+                except (OSError, ValueError, TypeError, RuntimeError):
+                    error = VisualDecisionError('visual_model_audit_failed', evidence=evidence)
+                    self._remember(key, error)
+                    raise error from None
+        return result

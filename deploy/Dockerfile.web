@@ -11,7 +11,7 @@ LABEL org.opencontainers.image.title="tianji-agent"
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/jev/src HOME=/tmp PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 WORKDIR /opt/jev
 RUN apt-get update && apt-get install --no-install-recommends -y ffmpeg && rm -rf /var/lib/apt/lists/*
-COPY dependencies/algorithm-clients/ /tmp/algorithm-clients/
+COPY src/tianji_agent/algorithm_clients/*/*.whl /tmp/algorithm-clients/
 RUN pip install --no-cache-dir --no-deps /tmp/algorithm-clients/*.whl && rm -rf /tmp/algorithm-clients
 COPY pyproject.toml ./
 COPY deploy/web.constraints.txt ./deploy/web.constraints.txt
@@ -21,13 +21,13 @@ RUN python -m playwright install --with-deps chromium && chmod -R a+rX /opt/play
 COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
 RUN node --version
 COPY assets/ ./assets/
-COPY resources/ ./resources/
-COPY skill_catalog/ ./skill_catalog/
+COPY config/ ./config/
+COPY skills/ ./skills/
 COPY web/ ./web/
 COPY --chown=1000:1000 --from=frontend /build/web/dist ./web/dist
 COPY --from=frontend /build/web/node_modules ./.web-node_modules
-COPY deploy/run-web.sh deploy/run-demo.sh ./deploy/
+COPY deploy/run-agent.sh deploy/upgrade_state.py ./deploy/
 RUN mkdir -p data web/node_modules && chown 1000:1000 data web/node_modules
 USER 1000:1000
 EXPOSE 8350
-CMD ["bash", "/opt/jev/deploy/run-web.sh"]
+CMD ["bash", "/opt/jev/deploy/run-agent.sh"]

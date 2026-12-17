@@ -14,8 +14,8 @@ Tianji Agent 系统架构与任务流程
   src/luna_mujoco/app.py:365　任务启动接口
   src/luna_mujoco/runtime/controller.py:136　24 个技能与实现的显式注册
   src/luna_mujoco/runtime/controller.py:182　按实验创建实例数据库
-  src/luna_mujoco/base_transport.py:29　Base WebSocket 传输
-  src/luna_mujoco/robot_interface.py:15　设备网关接口
+  src/luna_mujoco/robot/base_transport.py:29　Base WebSocket 传输
+  src/luna_mujoco/robot/interfaces.py:15　设备网关接口
 
 
 图 2　一次编排如何驱动多步任务
@@ -29,8 +29,8 @@ SKILL.md 说明技能用途，同目录的 contract.json 描述输入、前提�
   src/luna_mujoco/agent/responses.py:416　展开根图和路由
   src/luna_mujoco/agent/subgraph_library.py:57　实例化固定技能子图
   src/luna_mujoco/runtime/validation.py:58　技能前提、绑定及完成条件校验
-  src/luna_mujoco/skills.py:139　加载 SKILL.md 与 contract.json
-  src/luna_mujoco/skills.py:205　对单个技能做参数和前提检查并调用实现
+  src/luna_mujoco/core/registry.py:139　加载 SKILL.md 与 contract.json
+  src/luna_mujoco/core/registry.py:205　对单个技能做参数和前提检查并调用实现
   src/luna_mujoco/runtime/native_graph.py:33　节点派发、结果路由和停止规则
   src/luna_mujoco/runtime/controller.py:1439　最终验收
   resources/policy/transfer_roots.json　单件和逐件搬运的根图
@@ -44,14 +44,14 @@ SKILL.md 说明技能用途，同目录的 contract.json 描述输入、前提�
 碰撞图组合桌面、带实例 ID 的 CAD 或包围盒，以及头部深度融合出的匿名背景。TSDF 融合表面测量，ESDF 为规划提供到障碍物的距离。首次建立全局地图，后续局部更新引用父图，并依据实测变化更新碰撞层。
 
 主要入口
-  src/luna_mujoco/association_depth.py:14　单视角有效深度判断
-  src/luna_mujoco/candidate_observation.py:23　为对应框选择掩码
+  src/luna_mujoco/perception/association_depth.py:14　单视角有效深度判断
+  src/luna_mujoco/perception/candidates.py:23　为对应框选择掩码
   src/luna_mujoco/agent/registration.py:13　登记实例、跨帧绑定身份
-  src/luna_mujoco/object_surface.py:40　合并当前实例的实测表面
-  src/luna_mujoco/cad_perception.py:197　CAD 绑定与当前位姿估计
-  src/luna_mujoco/object_obb.py:9　拟合实例有向包围盒
-  src/luna_mujoco/algorithms.py:259　提交建图输入与核对头部匿名 TSDF/ESDF
-  src/luna_mujoco/spatial_memory.py:70　空间记忆和地图发布状态
+  src/luna_mujoco/perception/object_surface.py:40　合并当前实例的实测表面
+  src/luna_mujoco/cad/registration.py:197　CAD 绑定与当前位姿估计
+  src/luna_mujoco/perception/object_obb.py:9　拟合实例有向包围盒
+  src/luna_mujoco/planning/services.py:259　提交建图输入与核对头部匿名 TSDF/ESDF
+  src/luna_mujoco/scene/memory.py:70　空间记忆和地图发布状态
 
 
 图 4　某个抓姿如何变成一次已验证的交付
@@ -64,14 +64,14 @@ cuRoboV2-Fast 求解抓取轨迹，程序复核正运动学、碰撞和实际可
 
 主要入口
   skill_catalog/choose_arm/contract.json　同臂搬运的选臂前提
-  src/luna_mujoco/algorithms.py:464　按是否有 CAD 选择候选来源
-  src/luna_mujoco/demo_grasp.py:61　准备及筛选 GraspGen 候选
-  src/luna_mujoco/algorithms.py:870　批量评估候选和完整抓取轨迹
+  src/luna_mujoco/planning/services.py:464　按是否有 CAD 选择候选来源
+  src/luna_mujoco/planning/grasp_poses.py:61　准备及筛选 GraspGen 候选
+  src/luna_mujoco/planning/services.py:870　批量评估候选和完整抓取轨迹
   src/luna_mujoco/core/manipulation.py:9　目标、目的地、臂、代次、观测、地图和参数绑定
-  src/luna_mujoco/runner.py:1461　抓取派发与实测回执
-  src/luna_mujoco/gripper.py:16　夹爪编码器计数的区间
-  src/luna_mujoco/runner.py:1259　抬升后持物核验与持物碰撞模型
-  src/luna_mujoco/runner.py:1510　放置执行与撤退
+  src/luna_mujoco/runtime/runner.py:1461　抓取派发与实测回执
+  src/luna_mujoco/robot/gripper.py:16　夹爪编码器计数的区间
+  src/luna_mujoco/runtime/runner.py:1259　抬升后持物核验与持物碰撞模型
+  src/luna_mujoco/runtime/runner.py:1510　放置执行与撤退
   src/luna_mujoco/runtime/task_ledger.py:135　按绑定的释放回执登记入盒
 
 

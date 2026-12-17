@@ -11,4 +11,4 @@ case "${1:-configured}" in
   *) echo 'Usage: bash start.sh [simulation|real]' >&2; exit 2 ;;
 esac
 [[ $# -le 1 ]] || { echo 'Usage: bash start.sh [simulation|real]' >&2; exit 2; }
-exec bash "$(dirname -- "${BASH_SOURCE[0]}")/scripts/demo-service.sh" start
+exec bash "$(dirname -- "${BASH_SOURCE[0]}")/deploy/service.sh" start

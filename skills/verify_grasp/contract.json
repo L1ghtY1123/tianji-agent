@@ -1,0 +1,51 @@
+{
+  "id": "verify_grasp",
+  "preconditions": ["lift_completed"],
+  "expected_effects": ["holding_target"],
+  "visual_needs": ["object_held"],
+  "call_when": "只在本次闭合抬升完成且未验握时调用。实测开度大于 10000 视为异常全开并停止，300 到 10000 判持物，低于 300 仅询问腕图 Decisions。验握通过后挂载。",
+  "description": "抬升后先读执行臂的 Base 实测开度。超过 10000 视为异常全开并停止，300 至 10000 判持物，小于 300 调用一次执行臂腕图 Decisions。 无 CAD 物体复用抓前场景的单视角实测 OBB 和原相机编号，CAD 物体使用配准网格。每臂按预算预热挂载球位，默认 32，最多 64，实际挂载沿用原生拟合的数量、球心和半径。挂载物可与执行爪全部碰撞球相交，包括底座及两侧 Link1 至 Link4。腕部相机及安装座仍参与避碰。",
+  "requires": {
+    "lifted": true,
+    "grasp_verified": false
+  },
+  "provides": [
+    "grasp_verified"
+  ],
+  "inputs": [
+    "target_id",
+    "arm",
+    "grasp_execution",
+    "post_lift_gripper_feedback",
+    "executing_wrist_rgb_if_counts_below_300"
+  ],
+  "capability": "开度小于 300 时，Decisions 仅选 held 或 empty，直接采用有效回答。请求失败或回答无效时保留未知并停止。确认持物后调用原生挂载。无 CAD 物体复用抓前场景的单视角实测 OBB 和原相机编号，CAD 物体使用配准网格。仅在抬升后判断空抓。搬运途中不监测开度。空抓、放置规划失败和放置失败共用每个永久 ID 一次补抓。",
+  "outputs": [
+    "holding_presence",
+    "identity_binding",
+    "target_identity_outcome",
+    "verification_steps",
+    "attachment"
+  ],
+  "errors": [
+    "gripper_grasp_empty",
+    "gripper_unexpected_open_after_lift",
+    "visual_grasp_unknown",
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {
+    "grasp_held": true,
+    "grasp_completed": true,
+    "attached": true
+  },
+  "captures_observation": true,
+  "failure_effects": {
+    "grasp_held": false,
+    "grasp_verified": false
+  }
+}

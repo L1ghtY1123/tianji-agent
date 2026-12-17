@@ -1,0 +1,37 @@
+{
+  "id": "verify_placement",
+  "preconditions": ["opening_bound", "retreat_completed"],
+  "expected_effects": ["target_at_destination"],
+  "visual_needs": ["placement", "delivery_identity", "boxes", "identity", "roles", "support"],
+  "call_when": "常规搬运已核实开爪且放置效果待确认时，先用上撤后的当前三图验收。证据不足再补观测。拆包交接由 prepare_unpack 验收。左盒粉件到 A 点演示不调用。",
+  "description": "同一轮 Responses 验收放置，关联可辨认的交付件原 ID，按需清点余件、定位下一件和验收附加条件。按任务要求的关系或区域验收，不考核物体朝向和位置误差。仅肯定的当前视觉证据可登记交付。核对本次搬运的关系，原位用旧位置在新画面中的投影作参考。",
+  "requires": {
+    "release_verified": true,
+    "grasp_held": false,
+    "place_verification_completed": false
+  },
+  "provides": [
+    "place_verification_completed"
+  ],
+  "inputs": [
+    "placement_goal",
+    "bound_opening_receipt",
+    "post_action_rgb",
+    "identity_references",
+    "task_spec"
+  ],
+  "capability": "Verify the released ID against its destination on fresh RGB. Relink visible delivered IDs, allow unknown identity if obscured. Fuse needed next-input localization, source census and final visual conditions. A bound contradiction triggers placement recovery for this ID. Unknown permits one configured-view recovery. Check this transfer only. Use projected historical sites when requested.",
+  "outputs": [
+    "placement_observation"
+  ],
+  "errors": [
+    "placement_unobservable",
+    "placement_contradicted",
+    "placement_observation_not_bound",
+    "placement_reference_missing"
+  ],
+  "invalidates_observation": false,
+  "planning_effects": {},
+  "captures_observation": true,
+  "repeatable": true
+}

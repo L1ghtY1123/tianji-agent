@@ -1,0 +1,50 @@
+{
+  "id": "plan_grasp",
+  "preconditions": ["target_measured", "source_matched", "arm_bound", "filtered_pool", "collision_scene"],
+  "expected_effects": ["grasp_path"],
+  "call_when": "本件已有来源、执行臂和筛过的抓姿，缺少绑定当前起点与场景的抓取计划。",
+  "description": "按执行臂和当前抓取场景规划预抓、进抓与抬升。同批共用障碍点索引。指垫条件同级时优先抬升终点对到位偏差更稳健的解。无 CAD 时，OBB 中心横向偏移不超过 8 mm 且指垫中线覆盖至少 16 mm 的候选单独优先求解，其余合格候选保留。规划与选优不读取放置候选，不计算释放或撤退逆解。核对关节、腕部耦合、抓取姿态、碰撞、终点 FK、指垫覆盖与支撑净距。三段均按全开建模，排除执行爪两侧的 Link3 和 Link4 碰撞球。三段命令全部合格才可执行。有合格解后仅比较补充批次，整批不可达不再独立复核。",
+  "requires": {
+    "source_support_current": true,
+    "arm_selected": true,
+    "scene_ready": true,
+    "grasp_plan_ready": false,
+    "grasp_completed": false,
+    "grasps_ready": true,
+    "grasp_view_ready": true
+  },
+  "provides": [
+    "grasp_plan_ready"
+  ],
+  "inputs": [
+    "target_id",
+    "arm",
+    "current_observation",
+    "collision_scene",
+    "grasp_candidates",
+    "planning_settings"
+  ],
+  "capability": "按执行臂和当前抓取场景规划预抓、进抓与抬升。同批共用障碍点索引。指垫条件同级时优先抬升终点对到位偏差更稳健的解。无 CAD 时，OBB 中心横向偏移不超过 8 mm 且指垫中线覆盖至少 16 mm 的候选单独优先求解，其余合格候选保留。规划与选优不读取放置候选，不计算释放或撤退逆解。核对关节、腕部耦合、抓取姿态、碰撞、终点 FK、指垫覆盖与支撑净距。三段均按全开建模，排除执行爪两侧的 Link3 和 Link4 碰撞球。三段命令全部合格才可执行。有合格解后仅比较补充批次，整批不可达不再独立复核。",
+  "outputs": [
+    "phases",
+    "input_binding",
+    "scene_token",
+    "command_checks"
+  ],
+  "errors": [
+    "unknown_or_unbound_entity",
+    "stale_generation_or_observation",
+    "precondition_not_satisfied",
+    "missing_measurement_or_evidence",
+    "service_or_execution_failure",
+    "planning_no_valid_candidate",
+    "grasp_lift_geometry_invalid",
+    "grasp_candidate_preconditions_rejected",
+    "gripper_sweep_table_collision",
+    "gripper_sweep_support_unobserved",
+    "gripper_sweep_unverified"
+  ],
+  "invalidates_observation": false,
+  "repeatable": true,
+  "captures_observation": false
+}

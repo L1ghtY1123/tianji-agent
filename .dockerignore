@@ -12,4 +12,5 @@ web/dist
 data
 *.tar.gz
 *.zip
+!assets/vla/unpack.zip
 *.log
