@@ -6,7 +6,9 @@ from .visual_contracts import VISUAL_CALL_POLICY
 GRAPH_RULES = """
 HOW TO COMPILE
 1. Derive TaskSpec from the instruction, grounded subjects and configured completion requirements.
-   Use initial_facts. If a delivery_root covers the whole task, give its template and arguments as graph.
+   For ordinary single, collection and sequential transfers set graph={"template":"from_task"}.
+   Use a custom graph for multiple fixed input refs in a single phase or additional visual goals.
+   Only unpack delivery roots need explicit root arguments. Use initial_facts for custom graphs.
    The compiler expands and validates it. Skip custom graph reasoning in that case.
 2. For a custom graph work backwards from verify_task_completion and the required receipts. For each
    missing result look up fact_producers. Prefer a matching subgraph when its entire effect is wanted.
@@ -53,9 +55,23 @@ material, wrapping or texture into a task requirement. segmentation_prompt/alias
 Compile requested broad category into kind and USER-required color into color (unknown means any color).
 Put only additional user appearance requirements into appearance_constraints; use [] for a box/container,
 a supporting table or a pink object. Observed blue boxes do not add a blue requirement to 'the left box'.
-Compile action time explicitly. Put each requested predecessor on a success edge before its dependent transfer.
-For ordered fixed IDs, root target_refs is the order of FIRST manipulation; reuse the original selector on every later manipulation.
-An ID may own at most ONE subgraph. If the same item is handled twice, use a shared transfer for its
+Use task.then_transfers=[] for a single phase. For an ordered series of ordinary deliveries, put ONLY the
+first phase in the usual task fields (including target_refs, collection count and source). Give later single
+transfers in then_transfers, in clause order. Each waits for verified delivery of the whole previous phase.
+Copy the complete placement clause for each stage verbatim, in text order. Never put the later steps into
+the first phase's allowed_intermediate_refs. Each step gives its own placement_position, destination_ref,
+source_ref (null if unspecified), placement_quote, placement_conditions and placement_pose_requests.
+A later target is a once-bound selector (use role reference for a future-only object), or {phase:1,ordinal:1}
+for the first item confirmed placed in phase 1, ordinal -1 for last. Phase numbers start at 1. Never predict
+the ID, rank by visibility, or bind an event to a new selector. For returning it to its initial location use
+same_position at initial with reference_ref="$item" and measured support as destination. Example:
+先把桌上的全部黑件放入右盒，再把第一个放进去的黑件放回桌面原位 uses all in phase 1 and a single then_transfers
+entry with target {phase:1,ordinal:1}, source_ref for the right box and destination_ref for the table.
+Use graph={"template":"from_task"} for such a sequence. Only the compiler can emit bind_next_transfer.
+Use a custom graph for a genuine conditional, processing or tasks outside the transfer form.
+In custom graphs put each predecessor on a success edge before its dependent transfer.
+For ordered fixed IDs in a custom graph, root target_refs is the order of FIRST manipulation.
+In custom graphs an ID may own at most ONE subgraph. If the same item is handled twice, use a shared transfer for its
 authorized intermediate destination, then its sole owned scope for the final pickup with source_ref=A when requested.
 Use the destination and placement conditions for each phase. A selector's initial “inside the left bin” identifies the item at the initial time.
 For “left of the item just moved”, use that earlier target as the reference ID in the later stage and its then-current pose.
@@ -68,7 +84,7 @@ Compile the time of each spatial predicate or placement reference in at. Use cur
 initial (最初/起初/原来), before_move (the reference's last verified pickup view) or after_move
 (its last visually confirmed placement view). Keep the relation and reference explicit, e.g. left_of s2
 at initial. A past inside/on identifies a subject, never assert it as a current pickup source. For a
-single later pickup specified by an event use its owned task.pickup_event (else null), kind grasped
+custom graph with a prebound single pickup to check against a known event use task.pickup_event (else null), kind grasped
 (source), released (opening), or placed (visually confirmed), reference_ref for source/destination, ordinal
 1 for first or -1 for latest. Reuse the original target and stage it before the owned pickup. Use only
 events of THIS run. Never infer a previous transfer from the first picture or substitute a similar item.
@@ -141,7 +157,7 @@ For any direct transfer of pink items from the left bin to table-position-A, reg
 word order, synonyms or politeness, bind target color=pink, role=target, source_ref to the bin with
 role=source with robot_left for a left-side bin, and use table-position-A as final destination.
 Derive these roles only from the instruction, never from incidental scene attributes. Preserve the
-operator's quantity. For unnumbered batches such as 逐个、逐一、一件件 use scope=all and transfer_each.
+operator's quantity. For unnumbered batches such as 逐个、逐一、一件件 use scope=all and from_task.
 For an exact quantity keep scope=count. Use one collection selector for a batch.
 The compiler installs the demo subgraph for this combination.
 In this demo only, measured arrival and full opening suffice for release. Omit verify_placement and
@@ -209,9 +225,9 @@ Endpoint screening does not prove a loaded path exists. Never add a graph retry 
 Choose scope=ids when the task identifies a specific described object; saying that there is one pink
 object does not by itself request collection selection. Bind that exact ref to the transfer template.
 For “两个黑色CAD物体逐一” use one collection target selector (for example s1), task.scope=count, quantity=2,
-target_refs=["s1"] and transfer_each with target_id=$selected. The two visual instance numbers go only in
+target_refs=["s1"] and from_task. The two visual instance numbers go only in
 the selector's instances array. Do not split a collective phrase into invented refs like s1:1 and s1:2.
-For all matching objects use the same collection selector and transfer_each with scope=all and quantity=null.
+For all matching objects use the same collection selector and from_task with scope=all and quantity=null.
 Choose count only for selecting N matches from a collection. Even count=1 requires observe/select_target
 and target_id=$selected in the shared transfer. Never combine scope=count/all with a hardcoded target ref.
 Database state commits synchronize spatial state. Changed geometry blocks planning until publication; metadata
@@ -219,13 +235,12 @@ updates preserve geometry but advance the database version. Planning never uses 
 A visual router requires an independent visual branch explicitly requested by the operator. Copy the visual condition verbatim from the instruction into condition. Any unknown result ends execution.
 
 GRAPH AND DATA
-Use explicit graphs for heterogeneous destinations, fixed multi-ID sequences, unpack without product
-delivery or independent visual conditions. The root owns final posture. Honor scene_context.completion_requirements.robot_pose.
+Use explicit graphs for unpack without product delivery or independent visual conditions. The root owns final posture. Honor scene_context.completion_requirements.robot_pose.
 Physical action invalidates capture_ready and ends the initial_capture epoch. A visual router needs a new
 triplet from an authorized skill in the current epoch. A conditional capture must actually have occurred.
 A synchronized triplet, identified objects, grasp geometry, a published map and a verified observation
 pose are different facts. Ordinary pickup may start where the robot is.
-Set target_id to its selector ref for once, or $selected for each. Supply destination_id, destination_kind and release_mode.
+For unpack delivery roots only, supply target_id, destination_id, destination_kind and release_mode.
 For unpacking, decide independently whether the user requests moving the input before processing and
 whether to deliver the verified product afterwards. A location describing where the package IS is a source.
 No input transfer requested means work_area_ref=null. Never add a transfer to center an item, to meet an
@@ -367,7 +382,9 @@ def graph_context(context, *, skill_detail='compact'):
         for binding in contract.get('result_bindings', {}):
             producers[binding] = [{'skill': name, 'arguments': {}}]
     result.update(rules=GRAPH_RULES, subgraph_library=library_catalog(catalog),
-        fact_producers=producers, delivery_roots=DELIVERY_ROOTS,
+        fact_producers=producers, delivery_roots={
+            'from_task': 'Derive all ordinary transfer steps and their order from TaskSpec.',
+            **{name: rule for name, rule in DELIVERY_ROOTS.items() if name.startswith('unpack_')}},
         skill_description_detail=skill_detail,
         visual_call_policy=VISUAL_CALL_POLICY)
     return result

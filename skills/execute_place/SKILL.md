@@ -1,5 +1,7 @@
 # Place & Retract（`execute_place`）
 
+顺序搬运在下发前核对当前阶段、所选 ID 与目的地。冲突时不下发放置。
+
 **前置条件**　执行臂已确认持有本件，放置轨迹与本次目的地一致。
 
 **预期效果**　先核实到位全开和上撤。普通放置由 verify_placement 核验，拆包交接交给 prepare_unpack。仅粉色物体到 A 点演示以 verify_release 的到位全开回执完成。

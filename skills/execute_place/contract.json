@@ -31,6 +31,11 @@
     "completed_feedback"
   ],
   "errors": [
+    "transfer_first_target_conflict",
+    "transfer_event_target_conflict",
+    "transfer_target_not_required",
+    "transfer_destination_conflict",
+    "transfer_input_not_selected",
     "place_tcp_axis_limit",
     "unknown_or_unbound_entity",
     "stale_generation_or_observation",

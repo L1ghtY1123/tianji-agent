@@ -201,7 +201,7 @@ class InitialPlan(StrictModel):
         instruction = task_text(self.task.instruction)
         named = {s.ref for s in self.task_selectors if s.instruction_quote.strip() and s.instruction_quote in instruction}
         # Saved plans can quote 桌面位置A on the placement instead of repeating 桌面 on its support.
-        tasks = [self.task, *(scope.task for scope in self.graph.subgraphs if scope.task is not None)]
+        tasks = [self.task, *self.task.then_transfers, *(scope.task for scope in self.graph.subgraphs if scope.task is not None)]
         if any(task.destination_ref == TABLE_POSITION and task.placement_quote and task.placement_quote in instruction
                and TABLE_NAME in destination_words(task.placement_quote) for task in tasks):
             named.update(region.support_ref for region in self.destination_regions if region.ref == TABLE_POSITION)
@@ -274,6 +274,22 @@ class InitialPlan(StrictModel):
         dependencies = {entity.ref: relation_refs(entity.selection.predicate) for entity in self.task_selectors}
         from .role_constraints import observation_times
         by_ref = {entity.ref: entity.selection for entity in self.task_selectors}
+        for step in self.task.then_transfers:
+            if isinstance(step.target, str):
+                rule = by_ref.get(step.target)
+                if not rule or rule.binding_mode != 'once' or rule.role not in {'target', 'reference'}:
+                    raise ValueError('next_target_requires_single_selector')
+            for condition in step.placement_conditions:
+                ref = condition.reference_ref
+                if ref == '$item' and condition.at == 'current':
+                    raise ValueError('item_requires_historical_reference')
+                if condition.at != 'current' and ref != '$item' and ref not in refs:
+                    raise ValueError('historical_placement_requires_instance')
+                if ref in by_ref and by_ref[ref].binding_mode != 'once':
+                    raise ValueError('action_requires_unique_reference')
+            endpoints = [step.source_ref, step.destination_ref, *(p.destination_ref for p in step.placement_pose_requests)]
+            if any(ref == '$item' or ref in by_ref and by_ref[ref].binding_mode != 'once' for ref in endpoints):
+                raise ValueError('transfer_requires_unique_endpoint')
         for spec in (self.task, *(s.task for s in self.graph.subgraphs if s.task)):
             event = spec.pickup_event
             if event and event.reference_ref and event.reference_ref not in refs:
@@ -451,6 +467,8 @@ def response_schema(model, catalog):
     skill_base = definitions['SkillCall']
     variants = []
     for name, contract in skill_catalog(catalog).items():
+        if name == 'bind_next_transfer':
+            continue  # Only the from_task compiler may introduce a phase boundary.
         variant = deepcopy(skill_base)
         variant['properties']['skill'] = {'type': 'string', 'const': name}
         arguments = deepcopy(argument_schema(contract))

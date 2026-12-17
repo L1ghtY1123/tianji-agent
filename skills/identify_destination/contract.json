@@ -32,6 +32,10 @@
     "release_mode"
   ],
   "errors": [
+    "transfer_first_target_conflict",
+    "transfer_event_target_conflict",
+    "transfer_target_not_required",
+    "transfer_destination_conflict",
     "historical_geometry_unconfirmed",
     "intermediate_destination_rejected",
     "unknown_or_unbound_entity",

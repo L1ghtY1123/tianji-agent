@@ -28,6 +28,7 @@
     "observation_id"
   ],
   "errors": [
+    "reselected_delivery_requires_new_measurement",
     "target_spatial_order_unconfirmed",
     "recovery_target_not_identified",
     "source_inventory_changed",

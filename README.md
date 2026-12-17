@@ -6,6 +6,8 @@ Tianji Agent 将自然语言任务编排为逐件执行的任务图。Agent 负�
 
 任务图（Task Graph）规定动作顺序和分支。场景记忆（Scene Memory）提供物体历史、当前关系和避障几何。位姿是物体在一次观测中的属性。任务单记录每一步需要成立的条件、完成证据与最终要求。详见[时空关系和任务验收](docs/architecture/task-graph-and-scene-memory.md)。
 
+例如“把桌上所有黑件放进右盒，再把第一个放进去的黑件放回桌面原位”。初始 Responses 写出第一阶段目标和后续阶段对事件的引用，程序从 `TaskSpec` 展开显式图。第一阶段结清后，`bind_next_transfer` 按本次实验的交付证据确定“第一件”。初始测量提供原位，当前测量提供取件依据。详见[论文问题与离线对照](docs/reports/2026-12/transfer-order-study.md)。
+
 ## 启动与关闭
 
 Agent 可以独立启动。执行机器人任务时，按需启动对应的 Base 和[算法服务](src/tianji_agent/algorithm_clients/README.md)。在本仓库运行 `bash start.sh simulation` 或 `bash start.sh real`。用 `bash start.sh` 采用配置中的 Base，用 `bash stop.sh` 关闭 Agent。Ubuntu 与 ThinLinc 使用 [Agent 工作台](http://127.0.0.1:8350/)。Windows 的 `open.cmd` 是现有 SSH 转发入口。环境变量和镜像版本见 [.env.example](.env.example) 与 [部署配置](deploy/compose.yaml)。
@@ -34,7 +36,7 @@ Agent 可以独立启动。执行机器人任务时，按需启动对应的 Base
 
 机器人读写经 Base。Agent 按配置的 WebSocket 地址请求 cuRoboV2-Fast、SAM3、GraspGen 和 FoundationPose，不查询算法镜像或容器。CAD 库由 `LUNA_CAD_ROOT` 指定。扩展技能时，从 [技能契约](skills/) 和 [运行时注册](src/tianji_agent/runtime/controller.py) 核对参数、结果与回退条件。部署使用同一个工作台入口。前端可在 `web/` 执行 `pnpm build`。工程约定见 [AGENTS.md](AGENTS.md)。
 
-[技能与子图的调用依据](docs/operations/skill-boundaries.md#任务图技能和视觉输入输出) 列出 24 个注册技能。常规搬运用 `verify_release` 确认开爪，用 `verify_placement` 确认实际放置效果。初始 Responses 把用户目标和首帧编译成任务图。编排时按任务范围与加工要求选根模板，复杂任务从缺少的结果反查技能和子图。编译器展开各条路径检查前提，运行时按真实回执和边选择下一步。
+[技能与子图的调用依据](docs/operations/skill-boundaries.md#任务图技能和视觉输入输出) 列出 25 个注册技能。常规搬运用 `verify_release` 确认开爪，用 `verify_placement` 确认实际放置效果。普通搬运由初始 Responses 提交 `from_task` 和任务要求。程序按范围和阶段展开根图，复合加工保留专用模板，其他复杂任务可显式编排。编译器展开各条路径检查前提，运行时按真实回执和边选择下一步。
 
 技能的触发来源由图或恢复策略记录。程序返回、超时或取消与效果核验分别归档。能用本步回执证明的效果就地核对，需要新证据的交给 `verify_by` 指定的技能，任务成功前必须取得全部必要证据。
 
@@ -96,7 +98,7 @@ IK、单臂和双臂规划按 Marvin SDK 与 URDF 关节区间的交集分别设
 
 ### Skill 和视觉调用的契约
 
-[24 个 Skill 的契约](skills/) 分开声明程序状态、环境前置条件和预期效果。运行时在调用前核对 `preconditions`，返回后按实测证据核对 `expected_effects`。`verify_by` 指定延后验收的效果，成功路径必须包含对应验证步骤。[环境事实的证据来源](src/tianji_agent/runtime/skill_effects.py) 直接读取本件的观测、执行记录和任务单。
+[25 个 Skill 的契约](skills/) 分开声明程序状态、环境前置条件和预期效果。运行时在调用前核对 `preconditions`，返回后按实测证据核对 `expected_effects`。`verify_by` 指定延后验收的效果，成功路径必须包含对应验证步骤。[环境事实的证据来源](src/tianji_agent/runtime/skill_effects.py) 直接读取本件的观测、执行记录和任务单。
 
 `inputs` 描述技能依赖的信息，`arguments` 是节点显式参数。技能声明的 `outputs` 是成功返回时必须带有的顶层字段。`result_bindings` 从中取值给图变量，`provides` 列出运行时维护的图状态。例如 `plan_grasp` 返回 `phases` 和 `input_binding`，控制器核对效果后才设置 `grasp_plan_ready`（抓取轨迹已就绪）。`grasp_verified` 表示抬升后已验握，`place_plan_ready` 表示带载放置轨迹已就绪。在实验回放选中节点，展开「技能契约」可查看本次写入的状态。
 

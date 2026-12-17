@@ -53,6 +53,11 @@ class TargetArguments(BaseModel):
     target_id: str
 
 
+class PhaseArguments(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    phase: int = Field(ge=2)
+
+
 class DestinationArguments(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     destination_id: str
@@ -124,6 +129,15 @@ class LocalMapArguments(BaseModel):
     exclusion_state: Literal['observation'] = 'observation'
 
 
+SKILL_ARGUMENTS = {
+    'bind_next_transfer': PhaseArguments, 'identify_target': TargetArguments,
+    'identify_destination': DestinationArguments, 'choose_arm': ArmArguments,
+    'global_map': GlobalMapArguments, 'local_map': LocalMapArguments,
+    'prepare_unpack': PrepareUnpackArguments, 'observe_scene': SceneObserveArguments,
+    'verify_release': VerifyReleaseArguments, 'move_to_observe': ObservationMotionArguments,
+}
+
+
 class PolicyController(RobotOperations):
     """The composition root owns model calls; skills receive only bound state."""
 
@@ -131,19 +145,14 @@ class PolicyController(RobotOperations):
                  environment_assumptions=None, object_database=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.environment_assumptions = copy.deepcopy(environment_assumptions or {})
-        schemas = {'identify_target': TargetArguments, 'identify_destination': DestinationArguments,
-                   'choose_arm': ArmArguments, 'global_map': GlobalMapArguments, 'local_map': LocalMapArguments,
-                   'prepare_unpack': PrepareUnpackArguments, 'observe_scene': SceneObserveArguments,
-                   'verify_release': VerifyReleaseArguments,
-                   'move_to_observe': ObservationMotionArguments}
-        names = ('ground_task', 'move_to_observe', 'observe_scene', 'check_remaining_inputs', 'select_target', 'identify_target', 'identify_destination',
+        names = ('ground_task', 'bind_next_transfer', 'move_to_observe', 'observe_scene', 'check_remaining_inputs', 'select_target', 'identify_target', 'identify_destination',
                  'choose_arm', 'global_map', 'local_map', 'generate_grasps', 'filter_grasp_poses', 'plan_grasp', 'execute_grasp',
                  'verify_grasp', 'perceive_placement_zone',
                  'plan_place', 'execute_place', 'verify_release', 'verify_placement', 'prepare_unpack',
                  'vla_unpack', 'verify_unpack',
                  'verify_task_completion')
         for name in names:
-            self.registry.register(name, schemas.get(name, NoArguments), partial(self._dispatch, name))
+            self.registry.register(name, SKILL_ARGUMENTS.get(name, NoArguments), partial(self._dispatch, name))
         config = VisualAPI.from_environment()
         self.judgments = judgments or DecisionsJudgments(api_key=config.api_key, timeout_s=config.timeout_s)
         self.instance_directory = self.data_dir / 'instances'
@@ -565,7 +574,7 @@ class PolicyController(RobotOperations):
                                            'provided_facts': {key: self.state['facts'].get(key) for key in effects},
                                            'duration_s': time.monotonic() - started})
         if self.task_progress is not None:
-            if name != 'observe_scene' or status != 'success':
+            if name != 'bind_next_transfer' and (name != 'observe_scene' or status != 'success'):
                 self._persist_memory(context, name, result)
             objects = self.sync_memory(context)
             if name.startswith('verify_') or name == 'observe_scene':
@@ -998,6 +1007,27 @@ class PolicyController(RobotOperations):
                 or self.spatial_memory.refresh_required):
             raise DiagnosticError('next_selection_requires_current_observation', {'observation_id': frame})
 
+    def _bind_next_transfer(self, context, phase):
+        previous = self.task_progress
+        view = context.get('delivery_view') or {}
+        presence = view.get('source_presence', {}).get('judgments', {}).get('source_has_remaining_input', {})
+        source_empty = (previous.task_spec.scope == 'all' and presence.get('status') == 'no'
+                        and self._delivery_view_ready(context))
+        progress = previous.next_transfer(self.object_database, phase, source_empty, run_id=self.run_id,
+                                          entities=self.object_memory.entities())
+        task, history = progress.task_spec, progress.phase_history
+        target = task.target_refs[0]
+        self.task_spec, self.task_progress = task, progress
+        self.task_bindings.update(source_id=task.source_ref, destination_id=task.destination_ref)
+        self.state.update(task_spec=task.model_dump(mode='json'), task_bindings=copy.deepcopy(self.task_bindings))
+        self.reset_transfer(context)
+        for key in ('delivery_view', 'post_place_capture', 'post_place_verification_input', 'source_presence_evidence',
+                    '_grounding_attempt', '_responses_assignment', '_observation_analysis', 'responses_target_order'):
+            context.pop(key, None)
+        self.state['facts'].update(observed=False, grasp_view_ready=False)
+        self.emit('selection_evidence', '前序交付已核验，绑定下一阶段目标', history[-1])
+        return {'status': 'success', 'phase': phase, 'selected_id': target, 'proof': history[-1]}
+
     async def _select_target(self, context):
         observation = context['observation']
         completed = self.task_progress.completed_input_ids()
@@ -1209,6 +1239,13 @@ class PolicyController(RobotOperations):
             if self.state['destination_id'].startswith(('table-region:', 'surface-region:')):
                 self._bind_region(context['observation'])
             return await perceive_for_controller(self, context)
+        if skill == 'bind_next_transfer':
+            return self._bind_next_transfer(context, arguments['phase'])
+        if skill in {'identify_target', 'identify_destination', 'execute_grasp', 'execute_place'}:
+            target = arguments['target_id'] if skill == 'identify_target' else self.state['target_id']
+            destination = (arguments['destination_id'] if skill == 'identify_destination'
+                           else (context.get('destination') or {}).get('reference_id'))
+            self.task_progress.check_transfer(skill, target, None if skill == 'identify_target' else destination)
         if skill == 'identify_target' and self.task_progress.input_ids:
             identifier = arguments['target_id']
             root = self.task_progress.records.get(identifier, {}).get('root_input_id') or identifier
@@ -1637,6 +1674,9 @@ class PolicyController(RobotOperations):
             source_presence_request,
         )
 
+        root = self.task_progress.sequence_task or self.task_spec
+        if len(self.task_progress.phase_history) != len(root.then_transfers):
+            raise ValueError('transfer_sequence_incomplete')
         completed = self.task_progress.completed_input_ids()
         returned = context.get('delivery_view') or {}
         if (context.get('post_place_capture') or returned.get('processed_input_id')) and (
@@ -1702,6 +1742,9 @@ class PolicyController(RobotOperations):
             result['judgments']['source_has_remaining_input'] = copy.deepcopy(
                 presence['result']['judgments']['source_has_remaining_input'])
             result['reused_source_presence'] = copy.deepcopy(presence)
+        if self.task_progress.phase_history:
+            result['completed_phases'] = copy.deepcopy(self.task_progress.phase_history)
+            result['final_placements'] = self.task_progress.phase_placements(self.object_database, run_id=self.run_id)
         self.state['completion_evidence'] = result
         result['expected_status'] = {request.name: completion_expected_status(request.name) for request in requests}
         failed = completion_failures(result['judgments'])

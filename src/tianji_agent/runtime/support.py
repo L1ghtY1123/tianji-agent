@@ -225,7 +225,9 @@ def check_task_source(controller, context, identifier, task, entities):
         if (not record or identifier != controller.task_progress.current_id or identity.get('confirmed') is not True
                 or any(identity.get(k) != observed[k] for k in ('observation_id', 'generation', 'target_id', 'request_hash'))):
             raise DiagnosticError('recovery_target_not_identified', {'target_id': identifier})
-    if not recovery and initial_selection:
+    earlier_pickup = any(p['entity_id'] == identifier for stage in controller.task_progress.phase_history
+                         for p in stage['placements'])
+    if not recovery and initial_selection and not earlier_pickup:
         for selector in bound_target_selectors(context, identifier):
             predicate = selector.selection.predicate
             if observation_times(predicate) == {'current'}:
@@ -250,7 +252,7 @@ def check_task_source(controller, context, identifier, task, entities):
         task = None
     expected = task.source_ref if task else None
     status, proofs = task_source_proofs(context, identifier, task, entities, observed=observed,
-                                        initial_selection=initial_selection and not recovery)
+                                        initial_selection=initial_selection and not recovery and not earlier_pickup)
     primary = next((p for p in proofs if p['requested_source_id'] == expected and p['status'] == 'yes'), observed)
     evidence = {**deepcopy(primary), 'status': status, 'task_source_ref': expected, 'tested_relations': proofs}
     if status != 'yes':

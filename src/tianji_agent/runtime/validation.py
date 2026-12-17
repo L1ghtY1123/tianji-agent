@@ -116,6 +116,8 @@ def _completed_observation_work(completed, node, contract, status, work):
     if skill in {'global_map', 'local_map'}:
         return frozenset(pair for pair in current if pair[0] not in {'global_map', 'local_map'}
                          and pair[0] not in COMPUTATION_FACTS) | {work}
+    if skill == 'bind_next_transfer':
+        return frozenset()
     if skill in {'select_target', 'identify_target', 'identify_destination'}:
         return frozenset(pair for pair in current if pair[0] not in COMPUTATION_FACTS) - {('global_map', 'selected'), ('check_remaining_inputs', '')}
     if work:

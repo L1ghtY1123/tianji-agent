@@ -15,7 +15,7 @@ ON_OBJECT = '物体上'
 def pink_box_demo(task, selectors):
     """Use the operator's requested roles, never an item's observed colour or a whole-sentence match."""
     if (not task.get('supported') or task.get('destination_ref') != TABLE_POSITION
-            or task.get('processing') or task.get('work_area_ref') or task.get('allowed_intermediate_refs')):
+            or task.get('processing') or task.get('work_area_ref') or task.get('allowed_intermediate_refs') or task.get('then_transfers')):
         return False
     by_ref = {s['ref']: s for s in selectors}
     source = by_ref.get(task.get('source_ref'))
@@ -82,11 +82,43 @@ DESTINATION_END = (r'(?=$|[。.!！？，,；;\s]|然后|之后|以后|并|再'
                    r'|后(?:[。.!！？，,；;\s]|再|才|就|继续|接着|开始|回到|返回))')
 
 
+def _placement_rank(clause):
+    """Cross-check an explicit event ordinal, leaving unrecognized phrasing undecided."""
+    ranks = set()
+    for term in re.findall(r'(?:第\s*(?:[1-9]\d*|[一二三四五六七八九十])|最后一|首)(?=\s*[件个次只块])', clause):
+        term = term.replace(' ', '')
+        if term == '最后一':
+            ranks.add(-1)
+        elif term == '首':
+            ranks.add(1)
+        else:
+            n = term[1:].strip()
+            ranks.add(int(n) if n.isdecimal() else '一二三四五六七八九十'.index(n) + 1)
+    return ranks.pop() if len(ranks) == 1 else None
+
+
 def validate_placement_language(plan):
     action = task_text(plan.task.instruction)
     kinds = {s.ref: s.kind for s in plan.task_selectors}
     box_count = sum(d.declared_count or 1 for d in plan.declared_objects if d.kind == 'bin')
-    for task in (plan.task, *(node.task for node in plan.graph.subgraphs if node.task)):
+    later = [plan.task.transfer_task(step, step.target if isinstance(step.target, str) else '$item')
+             for step in plan.task.then_transfers]
+    if later:
+        offset = 0
+        for index, stage in enumerate([plan.task, *later]):
+            quote = stage.placement_quote or ''
+            start = action.find(quote, offset)
+            if start < 0 or not quote:
+                raise ValueError('transfer_clause_order_conflict')
+            end = start + len(quote)
+            if index:
+                target = plan.task.then_transfers[index - 1].target
+                if not isinstance(target, str):
+                    rank = _placement_rank(action[offset:end])
+                    if rank is not None and rank != target.ordinal:
+                        raise ValueError('transfer_event_order_conflict')
+            offset = end
+    for task in (plan.task, *later, *(node.task for node in plan.graph.subgraphs if node.task)):
         if task.supported:
             from .pose_language import validate_pose_requests
             validate_pose_requests(task, action)

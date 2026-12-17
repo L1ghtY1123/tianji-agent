@@ -33,6 +33,9 @@
     "target_id"
   ],
   "errors": [
+    "transfer_first_target_conflict",
+    "transfer_event_target_conflict",
+    "transfer_target_not_required",
     "pickup_event_conflict",
     "pickup_event_unknown",
     "historical_selection_conflict",

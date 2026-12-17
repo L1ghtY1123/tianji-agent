@@ -17,12 +17,76 @@ class PolicyTaskProgress(TaskProgress):
         self.task_spec = None
         self.pink_demo = False
         self.object_tasks = {}
+        self.phase_history = []
+        self.sequence_task = None
 
     def configure_task(self, task_spec, selected_ids, *, object_tasks=None):
         self.task_spec = task_spec
         self.selection_order = task_spec.selection_order
         self.object_tasks = dict(object_tasks or {})
         self.input_ids = list(selected_ids)
+
+    def phase_placements(self, database, *, run_id):
+        from ..memory.relations import confirmed_placements
+
+        receipts = {i: self.records[i]['transfers'][-1] for i in self.completed_input_ids()}
+        after = self.phase_history[-1]['placements'][-1]['sequence'] if self.phase_history else 0
+        return confirmed_placements(database, receipts, run_id=run_id, after=after)
+
+    def next_transfer(self, database, phase, source_empty, *, run_id, entities):
+        """Close a phase against its actual receipts before binding the next input."""
+        spec = self.task_spec
+        root = self.sequence_task or spec
+        if phase != len(self.phase_history) + 2 or phase > len(root.then_transfers) + 1:
+            raise ValueError('transfer_phase_out_of_order')
+        done = self.completed_input_ids()
+        if (not done or done != set(self.input_ids)
+                or spec.scope == 'ids' and done != set(spec.target_refs)
+                or spec.quantity is not None and len(done) != spec.quantity
+                or spec.scope == 'all' and not source_empty):
+            raise ValueError('transfer_phase_unfinished')
+        placements = self.phase_placements(database, run_id=run_id)
+        closed = {'phase': phase - 1, 'scope': spec.scope, 'source_empty': source_empty,
+                  'placements': placements, 'clause': spec.placement_quote}
+        history = [*self.phase_history, closed]
+        step = root.then_transfers[phase - 2]
+        target = step.target
+        if not isinstance(target, str):
+            choices = history[target.phase - 1]['placements']
+            if target.ordinal > len(choices):
+                raise ValueError('transfer_event_unknown')
+            match = choices[target.ordinal - 1 if target.ordinal > 0 else -1]
+            closed['event'] = {**target.model_dump(), **match}
+            target = match['entity_id']
+        closed['next_id'] = target
+        task = root.transfer_task(step, target)
+        progress = PolicyTaskProgress(task.instruction, 'single', self.requested_arm)
+        progress.configure_task(task, [])
+        progress.sequence_task = root
+        progress.phase_history = history
+        progress.ledger_revision = self.ledger_revision + 1
+        progress.register_entities(entities, {target: 'required'})
+        if target not in progress.records:
+            raise ValueError('transfer_target_unavailable')
+        return progress
+
+    def check_transfer(self, skill, target, destination=None):
+        """Validate the calling graph against the frozen order, including recovery calls."""
+        if not self.phase_history and not self.task_spec.then_transfers:
+            return
+        if self.phase_history:
+            proof = self.phase_history[-1]
+            if (proof['next_id'] != target or self.task_spec.target_refs != (target,)
+                    or proof.get('event', {}).get('entity_id', target) != target):
+                raise ValueError('transfer_event_target_conflict')
+        elif self.task_spec.scope == 'ids' and target not in self.task_spec.target_refs:
+            raise ValueError('transfer_first_target_conflict')
+        if self.membership.get(target) != 'required':
+            raise ValueError('transfer_target_not_required')
+        if skill in {'execute_grasp', 'execute_place'} and self.current_id != target:
+            raise ValueError('transfer_input_not_selected')
+        if skill != 'identify_target' and destination != self.task_spec.destination_ref:
+            raise ValueError('transfer_destination_conflict')
 
     def claim_input(self, identifier):
         """Record responsibility for an input only when the graph selects it."""
@@ -334,6 +398,9 @@ class PolicyTaskProgress(TaskProgress):
 
     def snapshot(self):
         result = super().snapshot()
+        if self.phase_history:
+            result['completed_phases'] = deepcopy(self.phase_history)
+            result['active_phase'] = len(self.phase_history) + 1
         result.update(
             object_tasks={key: value.model_dump(mode='json') for key, value in self.object_tasks.items()},
             completed_input_ids=sorted(self.completed_input_ids()), selected_input_ids=list(self.input_ids),

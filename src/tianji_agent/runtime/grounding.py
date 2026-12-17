@@ -86,7 +86,7 @@ def retained_transfer_roles(plan, refs, progress):
     if not refs or progress is None or progress.task_spec is None:
         return False
     spec = progress.task_spec
-    if fixed_targets_delivered(spec, progress):
+    if progress.phase_history or fixed_targets_delivered(spec, progress):
         return True
     selectors = plan.grounding_selectors()
     return (spec.scope == 'ids' and bool(progress.completed_input_ids()) and bool(selectors)
@@ -180,6 +180,10 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
     from ..orchestration.schema import object_task_specs
 
     plan = context['initial_plan']
+    if controller.task_progress.phase_history:
+        # A later pickup already has a permanent ID. Only remeasure the live scene.
+        scene_only = True
+        plan = plan.model_copy(update={'task': controller.task_spec})
     # Initial grounding applies only before the ledger claims its first input.
     initial = initial and not controller.task_progress.input_ids
     run_id = controller.run_id
@@ -197,6 +201,12 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
     memory = controller.object_registrar.entities()
     from ..scene.occupancy import completed_deliveries
     settled = completed_deliveries(memory)
+    reopened = set()
+    if controller.task_progress.phase_history and not placement:
+        # Only the next required IDs may enter the registrar's measured re-selection path.
+        reopened = controller.task_progress.current_geometry_ids(memory) & settled.keys()
+        for identifier in reopened:
+            del settled[identifier]
     active = {key: row for key, row in memory.items() if key not in settled}
     if unpack_check is not None:
         # The staged input remains in the database until its visual verdict. Its before image identifies it.
@@ -487,7 +497,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             from ..perception.instances.observation_labels import boxed_mask_preview
             controller.record_annotation(*boxed_mask_preview(capture, result.observation, initial_inventory))
         registration = controller.object_registrar.commit_grounding(capture, result, expected_revision=revision,
-            existing_ids_only=existing_only, searched_ids=searched_ids, reselected=reselected,
+            existing_ids_only=existing_only, searched_ids=searched_ids, reselected=reselected | reopened,
             inventory=initial_inventory if first_frame else ())
         if registration.get('searched_ids') is not None:
             registration['searched_ids'] = set(registration['searched_ids']) | set(registration['group_ids'].values())

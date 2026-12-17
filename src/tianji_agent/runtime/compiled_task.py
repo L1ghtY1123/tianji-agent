@@ -45,6 +45,15 @@ def bind_compiled_task(plan, registration, memory_entities):
     for name in ('source_ref', 'destination_ref', 'work_area_ref', 'allowed_intermediate_refs'):
         task_data[name] = bind_literals(task_data[name])
     bind_conditions(task_data, bind_literals)
+    for step in task_data['then_transfers']:
+        for field in ('target', 'source_ref', 'destination_ref'):
+            value = step[field]
+            if isinstance(value, str):
+                resolved = bind_literals(value)
+                if not isinstance(resolved, str) or (value.startswith('s') and value[1:].isdigit() and resolved == value):
+                    raise DiagnosticError('transfer_reference_unconfirmed', {'reference': value})
+                step[field] = resolved
+        bind_conditions(step, bind_literals)
     task = TaskSpec.model_validate(task_data)
 
     graph = plan.graph.model_dump(mode='json')

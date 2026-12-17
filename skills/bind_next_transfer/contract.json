@@ -1,0 +1,25 @@
+{
+  "id": "bind_next_transfer",
+  "description": "核对本阶段实际交付，把已声明的下一阶段取件要求绑定到唯一永久 ID。",
+  "capability": "Compiler-only phase boundary. Join confirmed placements to this run's completed receipts before selecting an item. No observation or motion.",
+  "call_when": "仅由 from_task 在相邻搬运阶段之间展开。上一阶段全部完成，all 还须有来源清空证据。",
+  "preconditions": ["roles_bound", "no_held_target", "no_pending_release"],
+  "expected_effects": ["selection_known"],
+  "requires": {"task_grounded": true, "grasp_held": false, "more_inputs": false},
+  "provides": [],
+  "inputs": ["task_spec", "operation_history"],
+  "outputs": ["phase", "selected_id", "proof"],
+  "result_bindings": {"$selected": "selected_id"},
+  "invalidates_observation": false,
+  "planning_effects": {
+    "observed": false, "grasp_view_ready": false, "source_support_current": false,
+    "target_selected": false, "destination_selected": false, "destination_ready": false,
+    "arm_selected": false, "grasp_candidates_generated": false, "grasps_ready": false,
+    "grasp_plan_ready": false, "grasp_completed": false, "grasp_verified": false,
+    "lifted": false, "place_plan_ready": false, "placement_zone_ready": false,
+    "place_execution_completed": false, "place_verification_completed": false,
+    "scene_ready": false, "observation_map_ready": false, "release_verified": false, "released": false
+  },
+  "errors": ["transfer_phase_out_of_order", "transfer_phase_unfinished", "phase_delivery_receipts_missing",
+    "phase_delivery_receipt_mismatch", "phase_placement_unconfirmed", "transfer_event_unknown", "transfer_target_unavailable"]
+}

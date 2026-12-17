@@ -1,6 +1,6 @@
 """Expand explicitly authored route groups into the runtime's ordinary edges."""
 from ..paths import PROJECT_ROOT
-from ..workcell.named_positions import TABLE_POSITION, pink_box_demo
+from ..workcell.named_positions import IN_BOX, TABLE_POSITION, pink_box_demo
 import json
 from copy import deepcopy
 from typing import Literal
@@ -27,6 +27,12 @@ class TransferRoot(StrictModel):
     release_mode: Literal['container_release', 'surface_setdown']
 
 
+def destination_arguments(goal):
+    box = goal['placement_position'] == IN_BOX
+    return {'destination_id': goal['destination_ref'], 'destination_kind': 'container' if box else 'support_region',
+            'release_mode': 'container_release' if box else 'surface_setdown'}
+
+
 def insert_steps(root, incoming, steps):
     """Splice skill or template calls into one declared success/empty route."""
     index = next(i for i, node in enumerate(root['nodes']) if node['id'] == incoming['target'])
@@ -51,6 +57,9 @@ def expand_transfer_root(graph, task, *, selectors, initial_facts=None):
     """Expand an explicitly chosen transfer topology, then use normal graph validation."""
     # The standalone demonstration owns its transfer and physical acceptance, even for an explicit graph.
     demo = pink_box_demo(task, selectors)
+    sequence = task.get('then_transfers', ())
+    if sequence and (demo or graph != {'template': 'from_task'}):
+        raise ValueError('sequence_requires_compiled_transfers')
     if demo:
         once = task['scope'] == 'ids'
         if task.get('visual_completion_conditions') or (once and len(task['target_refs']) != 1):
@@ -58,6 +67,12 @@ def expand_transfer_root(graph, task, *, selectors, initial_facts=None):
         choice = TransferRoot(template='transfer_once' if once else 'transfer_each',
             target_id=task['target_refs'][0] if once else '$selected', destination_id=TABLE_POSITION,
             destination_kind='support_region', release_mode='surface_setdown')
+    elif graph == {'template': 'from_task'}:
+        once = task['scope'] == 'ids'
+        if not task.get('destination_ref') or not task.get('target_refs') or task.get('visual_completion_conditions'):
+            raise ValueError('transfer_root_requires_delivery')
+        choice = TransferRoot(template='transfer_once' if once else 'transfer_each',
+            target_id=task['target_refs'][0] if once else '$selected', **destination_arguments(task))
     elif 'template' in graph:
         choice = TransferRoot.model_validate(graph)
     else:
@@ -111,6 +126,22 @@ def expand_transfer_root(graph, task, *, selectors, initial_facts=None):
         insert_steps(root, empty, [
             {'id': 'empty_view', 'skill': 'move_to_observe', 'arguments': {}},
             {'id': 'empty_survey', 'template': 'observe_map_v1', 'arguments': {}}])
+
+    if sequence:
+        # Only a verified phase can produce a new $selected. The empty-source route
+        # also enters the guard, so an empty inventory cannot satisfy an event.
+        finish = next(n['id'] for n in root['nodes'] if n.get('skill') == 'verify_task_completion')
+        incoming = [edge for edge in root['edges'] if edge['target'] == finish]
+        steps = []
+        for phase, goal in enumerate(sequence, 2):
+            steps.extend([
+                {'id': f'bind_phase_{phase}', 'skill': 'bind_next_transfer', 'arguments': {'phase': phase}},
+                {'id': f'transfer_{phase}', 'template': 'single_arm_transfer_v1',
+                 'arguments': {'target_id': '$selected', **destination_arguments(goal)}},
+                {'id': f'confirm_{phase}', 'skill': 'verify_placement', 'arguments': {}}])
+        insert_steps(root, incoming[0], steps)
+        for edge in incoming[1:]:
+            edge['target'] = steps[0]['id']
 
     # The demo already returns after every release, including the last one.
     if not demo and task.get('completion_pose') == 'observation':

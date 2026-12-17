@@ -1,0 +1,220 @@
+[
+  {
+    "run_id": "26510e01c5104c0293516d700a58c28c",
+    "source_order": [
+      "4",
+      "3"
+    ],
+    "cases": [
+      {
+        "graph_sha256": "27bc853c9833a658f05dee846c846af424ca192cf24c1c5bd286c335beb504bb",
+        "ordinal": 1,
+        "history": "recorded",
+        "expected": "4",
+        "fixed_id": "4",
+        "event_list": "4",
+        "bound_id": "4",
+        "historical_position_id": "4",
+        "inverted_ordinal": "transfer_event_order_conflict",
+        "accepted_error": null,
+        "wrong_id": "transfer_event_target_conflict",
+        "premature": "transfer_phase_unfinished",
+        "out_of_order": "transfer_phase_out_of_order",
+        "missing_confirmation": "phase_placement_unconfirmed",
+        "proof": {
+          "phase": 1,
+          "ordinal": 1,
+          "entity_id": "4",
+          "sequence": 29,
+          "receipt_id": "5f5afa21ff335c7ec45ac06f932493482c56bba20c8aa2051f743543c083677e",
+          "destination_ref": "2",
+          "observation_id": "1806f16690e942209a023726e2dc3ac9"
+        }
+      },
+      {
+        "graph_sha256": "27bc853c9833a658f05dee846c846af424ca192cf24c1c5bd286c335beb504bb",
+        "ordinal": 1,
+        "history": "swapped",
+        "expected": "3",
+        "fixed_id": "4",
+        "event_list": "3",
+        "bound_id": "3",
+        "historical_position_id": "3",
+        "inverted_ordinal": "transfer_event_order_conflict",
+        "accepted_error": null,
+        "wrong_id": "transfer_event_target_conflict",
+        "premature": "transfer_phase_unfinished",
+        "out_of_order": "transfer_phase_out_of_order",
+        "missing_confirmation": "phase_placement_unconfirmed",
+        "proof": {
+          "phase": 1,
+          "ordinal": 1,
+          "entity_id": "3",
+          "sequence": 29,
+          "receipt_id": "ea90262269a7c21500f4dff45b8af381b1ed49f53768eb6282ff2ddd6e357c00",
+          "destination_ref": "2",
+          "observation_id": "d1d4d3799b1540aca804b4285e26050d"
+        }
+      },
+      {
+        "graph_sha256": "27bc853c9833a658f05dee846c846af424ca192cf24c1c5bd286c335beb504bb",
+        "ordinal": -1,
+        "history": "recorded",
+        "expected": "3",
+        "fixed_id": "3",
+        "event_list": "3",
+        "bound_id": "3",
+        "historical_position_id": "3",
+        "inverted_ordinal": "transfer_event_order_conflict",
+        "accepted_error": null,
+        "wrong_id": "transfer_event_target_conflict",
+        "premature": "transfer_phase_unfinished",
+        "out_of_order": "transfer_phase_out_of_order",
+        "missing_confirmation": "phase_placement_unconfirmed",
+        "proof": {
+          "phase": 1,
+          "ordinal": -1,
+          "entity_id": "3",
+          "sequence": 60,
+          "receipt_id": "ea90262269a7c21500f4dff45b8af381b1ed49f53768eb6282ff2ddd6e357c00",
+          "destination_ref": "2",
+          "observation_id": "d1d4d3799b1540aca804b4285e26050d"
+        }
+      },
+      {
+        "graph_sha256": "27bc853c9833a658f05dee846c846af424ca192cf24c1c5bd286c335beb504bb",
+        "ordinal": -1,
+        "history": "swapped",
+        "expected": "4",
+        "fixed_id": "3",
+        "event_list": "4",
+        "bound_id": "4",
+        "historical_position_id": "4",
+        "inverted_ordinal": "transfer_event_order_conflict",
+        "accepted_error": null,
+        "wrong_id": "transfer_event_target_conflict",
+        "premature": "transfer_phase_unfinished",
+        "out_of_order": "transfer_phase_out_of_order",
+        "missing_confirmation": "phase_placement_unconfirmed",
+        "proof": {
+          "phase": 1,
+          "ordinal": -1,
+          "entity_id": "4",
+          "sequence": 60,
+          "receipt_id": "5f5afa21ff335c7ec45ac06f932493482c56bba20c8aa2051f743543c083677e",
+          "destination_ref": "2",
+          "observation_id": "1806f16690e942209a023726e2dc3ac9"
+        }
+      }
+    ]
+  },
+  {
+    "run_id": "23196e95d35b492686705d619b91ed3f",
+    "source_order": [
+      "4",
+      "3"
+    ],
+    "cases": [
+      {
+        "graph_sha256": "27bc853c9833a658f05dee846c846af424ca192cf24c1c5bd286c335beb504bb",
+        "ordinal": 1,
+        "history": "recorded",
+        "expected": "4",
+        "fixed_id": "4",
+        "event_list": "4",
+        "bound_id": "4",
+        "historical_position_id": "4",
+        "inverted_ordinal": "transfer_event_order_conflict",
+        "accepted_error": null,
+        "wrong_id": "transfer_event_target_conflict",
+        "premature": "transfer_phase_unfinished",
+        "out_of_order": "transfer_phase_out_of_order",
+        "missing_confirmation": "phase_placement_unconfirmed",
+        "proof": {
+          "phase": 1,
+          "ordinal": 1,
+          "entity_id": "4",
+          "sequence": 29,
+          "receipt_id": "98005d12a65ab39084eb8305ba5890ff991a608ba230f19b3c6e5f98c7966199",
+          "destination_ref": "2",
+          "observation_id": "76c90bdb5464497ba4cba1da9c87fd55"
+        }
+      },
+      {
+        "graph_sha256": "27bc853c9833a658f05dee846c846af424ca192cf24c1c5bd286c335beb504bb",
+        "ordinal": 1,
+        "history": "swapped",
+        "expected": "3",
+        "fixed_id": "4",
+        "event_list": "3",
+        "bound_id": "3",
+        "historical_position_id": "3",
+        "inverted_ordinal": "transfer_event_order_conflict",
+        "accepted_error": null,
+        "wrong_id": "transfer_event_target_conflict",
+        "premature": "transfer_phase_unfinished",
+        "out_of_order": "transfer_phase_out_of_order",
+        "missing_confirmation": "phase_placement_unconfirmed",
+        "proof": {
+          "phase": 1,
+          "ordinal": 1,
+          "entity_id": "3",
+          "sequence": 29,
+          "receipt_id": "e32cd9225c64ac00655b42091af09dd13aa50b568c297cf487230d8e9c341054",
+          "destination_ref": "2",
+          "observation_id": "6a7a1d5beccb406e8b4617a6e90fde70"
+        }
+      },
+      {
+        "graph_sha256": "27bc853c9833a658f05dee846c846af424ca192cf24c1c5bd286c335beb504bb",
+        "ordinal": -1,
+        "history": "recorded",
+        "expected": "3",
+        "fixed_id": "3",
+        "event_list": "3",
+        "bound_id": "3",
+        "historical_position_id": "3",
+        "inverted_ordinal": "transfer_event_order_conflict",
+        "accepted_error": null,
+        "wrong_id": "transfer_event_target_conflict",
+        "premature": "transfer_phase_unfinished",
+        "out_of_order": "transfer_phase_out_of_order",
+        "missing_confirmation": "phase_placement_unconfirmed",
+        "proof": {
+          "phase": 1,
+          "ordinal": -1,
+          "entity_id": "3",
+          "sequence": 60,
+          "receipt_id": "e32cd9225c64ac00655b42091af09dd13aa50b568c297cf487230d8e9c341054",
+          "destination_ref": "2",
+          "observation_id": "6a7a1d5beccb406e8b4617a6e90fde70"
+        }
+      },
+      {
+        "graph_sha256": "27bc853c9833a658f05dee846c846af424ca192cf24c1c5bd286c335beb504bb",
+        "ordinal": -1,
+        "history": "swapped",
+        "expected": "4",
+        "fixed_id": "3",
+        "event_list": "4",
+        "bound_id": "4",
+        "historical_position_id": "4",
+        "inverted_ordinal": "transfer_event_order_conflict",
+        "accepted_error": null,
+        "wrong_id": "transfer_event_target_conflict",
+        "premature": "transfer_phase_unfinished",
+        "out_of_order": "transfer_phase_out_of_order",
+        "missing_confirmation": "phase_placement_unconfirmed",
+        "proof": {
+          "phase": 1,
+          "ordinal": -1,
+          "entity_id": "4",
+          "sequence": 60,
+          "receipt_id": "98005d12a65ab39084eb8305ba5890ff991a608ba230f19b3c6e5f98c7966199",
+          "destination_ref": "2",
+          "observation_id": "76c90bdb5464497ba4cba1da9c87fd55"
+        }
+      }
+    ]
+  }
+]

@@ -47,6 +47,35 @@ def action_event(database, kind, ordinal, *, identifier=None, reference=None):
     return matches[ordinal - 1 if ordinal > 0 else -1]
 
 
+def confirmed_placements(database, transfers, *, run_id, after=0):
+    """Join this phase's delivery receipts to successful physical events in commit order."""
+    pending = {t['receipt_id']: (subject, t) for subject, t in transfers.items()}
+    if not pending or len(pending) != len(transfers):
+        raise ValueError('phase_delivery_receipts_missing')
+    matches = []
+    for row in database.events(['placement_confirmed']):
+        proof = row['evidence']
+        receipt = proof.get('receipt_id')
+        if row['sequence'] <= after or receipt not in pending:
+            continue
+        subject, expected = pending[receipt]
+        actual = row['state']['transfers'][-1]
+        if (proof.get('status') != 'yes' or row['id'] != subject or proof.get('target_id') != subject
+                or not proof.get('observation_id') or proof['observation_id'] != expected['placement_observation_id']
+                or not expected['observation_id'].startswith(run_id + ':')
+                or actual.get('destination_ref') != expected['destination_ref']
+                or actual.get('observation_id') != expected['observation_id']
+                or any(not proof.get(k) or actual.get(k) != proof[k] or proof[k] != expected[k]
+                       for k in ('receipt_id', 'destination_id', 'release_feedback_id'))):
+            raise ValueError('phase_delivery_receipt_mismatch')
+        matches.append({'entity_id': subject, 'sequence': row['sequence'], 'receipt_id': receipt,
+                        'destination_ref': actual['destination_ref'], 'observation_id': proof['observation_id']})
+        del pending[receipt]
+    if pending:
+        raise ValueError('phase_placement_unconfirmed')
+    return matches
+
+
 def reference_frame(database, at, reference, initial, current):
     if at == 'current':
         return current

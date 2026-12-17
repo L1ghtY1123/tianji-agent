@@ -10,7 +10,7 @@ TASK_REFERENCE_FIELDS = ('target_refs', 'source_ref', 'destination_ref', 'work_a
 def direct_single_transfer(task):
     """An individual pick and place, without a processing or intermediate placement step."""
     if (not task or task.get('processing') or task.get('work_area_ref') or task.get('allowed_intermediate_refs')
-            or task.get('visual_completion_conditions')):
+            or task.get('visual_completion_conditions') or task.get('then_transfers')):
         return False
     return (task.get('scope') == 'ids' and len(task.get('target_refs', ())) == 1
             or task.get('scope') == 'count' and task.get('quantity') == 1)
@@ -51,6 +51,30 @@ class PlacementPoseRequest(StrictModel):
     keep_orientation_quote: str | None = Field(description='Exact affirmative operator words requiring the object to keep its original/grasp orientation on this transfer. Null when unspecified.')
 
 
+class PlacedItem(StrictModel):
+    """One verified placement in a specific earlier phase of this run."""
+    model_config = ConfigDict(frozen=True)
+    phase: int = Field(ge=1, strict=True)
+    ordinal: int = Field(strict=True, description='1 for first, N for Nth or -1 for last confirmed placement.')
+
+    @model_validator(mode='after')
+    def valid_rank(self):
+        if self.ordinal == 0 or self.ordinal < -1:
+            raise ValueError('invalid_event_ordinal')
+        return self
+
+
+class NextTransfer(StrictModel):
+    model_config = ConfigDict(frozen=True)
+    target: str | PlacedItem = Field(description='A once-bound selector or a placement event from a finished phase.')
+    source_ref: str | None
+    destination_ref: str = Field(min_length=1)
+    placement_position: Literal['桌面放置位置A', '盒内', '物体上', '空间关系', '普通桌面']
+    placement_quote: str = Field(min_length=1)
+    placement_conditions: tuple[PlacementCondition, ...]
+    placement_pose_requests: tuple[PlacementPoseRequest, ...]
+
+
 class TaskSpec(StrictModel):
     """Freeze the user's interpreted goal for this execution."""
     model_config = ConfigDict(extra='forbid', frozen=True)
@@ -80,7 +104,7 @@ class TaskSpec(StrictModel):
         'reference the table. Never use a target itself as its own source. Null when the task '
         'does not specify or imply a shared source. Motion planning still checks lift clearance.'))
     destination_ref: str | None = Field(description=(
-        'Final destination entity or configured region. Use the configured region ref when it is '
+        'Destination of phase one for a sequence, otherwise the final destination. Use the configured region ref when it is '
         'the requested final placement area; its supporting table remains a separate entity. '
         'In an object-owned subgraph this is the FINAL destination of that input and its processing '
         'lineage, including the confirmed output product. It is not the first drop-off point. '
@@ -93,8 +117,8 @@ class TaskSpec(StrictModel):
         'For 空间关系, conjunction evaluated on the same released item in the current observation. '
         'Use on only for requested contact/support; above and below are distinct from contact.')
     placement_position: Literal['桌面放置位置A', '盒内', '物体上', '空间关系', '普通桌面'] | None = Field(default=None,
-        description='Final placement requirement: the requested named square, containment 盒内, or physical support 物体上. Null when no final placement applies.')
-    placement_quote: str = Field(default='', description='Exact affirmative final placement action clause from the user task, including the placement verb and destination. Empty if no final placement.')
+        description='Placement requirement of this phase, including named square, containment 盒内, or physical support 物体上. Null when no placement applies.')
+    placement_quote: str = Field(default='', description='Exact affirmative placement clause of this phase, including the placement verb and destination. Empty if no placement.')
     placement_pose_requests: tuple[PlacementPoseRequest, ...] = Field(default=(), description=(
         'Per-transfer explicit placement point and/or unchanged object orientation, cited from this instruction. '
         'Do not invent a keep-orientation request. Leave empty for ordinary box or region placement.'))
@@ -110,6 +134,9 @@ class TaskSpec(StrictModel):
     visual_completion_conditions: tuple[str, ...] = Field(default=(), description=(
         'Copy verbatim only EXTRA visual conditions explicitly requested by the operator. '
         'Exclude pose errors, orientation and ordinary delivery, processing, count, ordering or robot posture. Empty for ordinary transfer/unpack tasks.'))
+    then_transfers: tuple[NextTransfer, ...] = Field(default=(), description=(
+        'Chronological single-item transfers after ALL deliveries of the first phase. '
+        'Each requires confirmation of its predecessor. Use $item for the picked object in a dated position.'))
     selection_order: Literal['visual', 'explicit', 'left_to_right', 'right_to_left'] = Field(description=(
         'Use left_to_right or right_to_left for requested spatial execution order across multiple objects. '
         'A single m-th object instead uses an ordinal selector and scope ids. Use explicit for ordered refs. Otherwise use visual: '
@@ -141,6 +168,14 @@ class TaskSpec(StrictModel):
 
     @model_validator(mode='after')
     def consistent_selection(self):
+        if self.then_transfers:
+            if (not self.supported or not self.destination_ref or self.processing or self.work_area_ref
+                    or self.allowed_intermediate_refs or self.visual_completion_conditions or self.pickup_event
+                    or self.scope == 'ids' and len(self.target_refs) != 1):
+                raise ValueError('sequence_requires_plain_first_delivery')
+            for phase, step in enumerate(self.then_transfers, 2):
+                if isinstance(step.target, PlacedItem) and step.target.phase >= phase:
+                    raise ValueError('placement_event_requires_prior_phase')
         if self.supported and bool(self.placement_conditions) != (self.placement_position == '空间关系'):
             raise ValueError('relative_placement_requires_explicit_conditions')
         if self.pickup_event and (self.scope != 'ids' or len(self.target_refs) != 1):
@@ -172,6 +207,16 @@ class TaskSpec(StrictModel):
         if self.supported and self.scope == 'ids' and not self.target_refs:
             raise ValueError('ids_task_requires_target_refs')
         return self
+
+    def transfer_task(self, step: NextTransfer, target: str):
+        """Materialize one goal. This does not select an object or assert a physical result."""
+        fields = step.model_dump(exclude={'target'})
+        for condition in fields['placement_conditions']:
+            if condition['reference_ref'] == '$item':
+                condition['reference_ref'] = target
+        return TaskSpec.model_validate({**self.model_dump(), **fields, 'scope': 'ids', 'quantity': 1,
+            'target_selector': target, 'target_refs': [target], 'selection_order': 'explicit',
+            'then_transfers': (), 'completion_conditions': [step.placement_quote]})
 
 
 class SkillCall(StrictModel):

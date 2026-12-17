@@ -76,6 +76,8 @@ def declared_destination_binding(controller, observation, target, destination_id
     lineage = (*visited, target)
     previous_visits = sum(transfer.get('destination_ref', transfer['destination_id']) == bound
                           for identifier in lineage for transfer in controller.task_progress.records[identifier].get('transfers', ()))
+    previous_visits += sum(p['entity_id'] in lineage and p['destination_ref'] == bound
+                           for stage in controller.task_progress.phase_history for p in stage['placements'])
     actual, required = Counter(record.get('processing_history', [])), Counter(local_task.get('processing', []))
     if role == 'final_destination' and any(actual[name] < count for name, count in required.items()):
         return None

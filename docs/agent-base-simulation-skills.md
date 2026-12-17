@@ -2,7 +2,7 @@
 
 部署与源码导航见[仓库目录索引](repository-layout.md)。五个算法客户端在同一目录。真机和仿真任务启动时均自动归档，成功、失败和手动停止的记录均可回放。归档无法建立时任务不会启动。仿真四视角录像可单独开关。回放按永久 ID 读取 `data/state/instances/`。控制台的单选与批量删除均为永久删除，确认后清除相应归档、实例数据库和日志。
 
-2026-12-17 · 依据 guangyu 的 Ubuntu 工作区、当前工作台配置和已注册的 24 个技能整理。本文中的“技能”指机器人任务图能调用的操作。角度示例使用度，代码字段名带 `_rad` 时使用弧度。
+2026-12-17 · 依据 guangyu 的 Ubuntu 工作区、当前工作台配置和已注册的 25 个技能整理。本文中的“技能”指机器人任务图能调用的操作。角度示例使用度，代码字段名带 `_rad` 时使用弧度。
 
 [系统分工](#architecture) · [自然语言与记忆](#memory) · [实例与顺序审计](#instance-audit) · [抓姿与规划](#planning) · [碰撞建图](#mapping) · [关节与指端到位容差](#arrival) · [全部技能](#skills) · [仿真实例与排查](#replay) · [真机轨迹故障](#traj-recovery)
 
@@ -248,7 +248,7 @@ Base 对每条臂分别计算七个关节反馈角与目标角的最大绝对偏
 
 ### 当前有哪些子图，在哪里验收
 
-Responses 可选择单件或逐件搬运 `transfer_once`、`transfer_each`，也可选择拆包后交付 `unpack_once`、`unpack_each`。拆包任务复用同一套选件和交付逻辑。仅当任务有明确的加工前搬运目的地时才插入输入搬运。只拆包时用显式图，验收成功后直接进入任务验收或逐件清点。所有路径都须通过 `verify_task_completion`。详见[技能和视觉输入输出表](operations/skill-boundaries.md#任务图技能和视觉输入输出)。
+普通搬运的 Responses 输出 `from_task`，程序根据任务范围选择单件、集合选一件或逐件根图，并按 `then_transfers` 生成顺序搬运。拆包后交付保留 `unpack_once`、`unpack_each`。拆包任务复用同一套选件和交付逻辑。仅当任务有明确的加工前搬运目的地时才插入输入搬运。只拆包时用显式图，验收成功后直接进入任务验收或逐件清点。所有路径都须通过 `verify_task_completion`。详见[技能和视觉输入输出表](operations/skill-boundaries.md#任务图技能和视觉输入输出)。
 
 | 可复用子图模板 | 本层的完成条件 |
 | --- | --- |
@@ -312,7 +312,7 @@ Responses 可选择单件或逐件搬运 `transfer_once`、`transfer_each`，也
 
 恢复中的新算法失败可以调用相应子恢复。较内层结束后返回直接调用方，最外层成功后回主图。同次主调用内同类观测复核、同一规划步骤的重算各有一次机会。空抓、放置规划失败和放置失败共用每个永久 ID 一次补抓。已交付的其他件保留原回执。需要清点来源区和定位下一目标时，先复用本次验收三图和关联结果。恢复识别或交付后清点遇到 Responses 明确报告服务过载时，最多对此次相同图像和请求重发一次。状态未确认或重试耗尽时保留诊断和待处理记录。[原件与实测支撑](../src/tianji_agent/runtime/support.py)
 
-## 24 个已注册技能
+## 25 个已注册技能
 
 下列名称逐项对照 `PolicyController` 实际注册的 handler、参数模型与同名 `contract.json`。**图参数**是编排器直接填写的字段。`{}` 表示它从运行上下文取得目标、测量、场景或计划。**契约前提**列出调用前检查的布尔事实。每条末尾链接到机器可读契约和执行路径，契约中还有条件效果和完整错误码。
 
@@ -325,7 +325,7 @@ Responses 可选择单件或逐件搬运 `transfer_once`、`transfer_each`，也
 | [采集、身份与任务对象](#acquisition) | [`ground_task`](#skill-ground_task) · [`observe_scene`](#skill-observe_scene) · [`select_target`](#skill-select_target) · [`identify_target`](#skill-identify_target) · [`identify_destination`](#skill-identify_destination) |
 | [场景、选臂与抓取](#scene-and-grasp) | [`global_map`](#skill-global_map) · [`local_map`](#skill-local_map) · [`perceive_placement_zone`](#skill-perceive_placement_zone) · [`choose_arm`](#skill-choose_arm) · [`generate_grasps`](#skill-generate_grasps) · [`filter_grasp_poses`](#skill-filter_grasp_poses) · [`plan_grasp`](#skill-plan_grasp) · [`execute_grasp`](#skill-execute_grasp) · [`verify_grasp`](#skill-verify_grasp) |
 | [放置与交付](#delivery) | [`plan_place`](#skill-plan_place) · [`execute_place`](#skill-execute_place) · [`verify_release`](#skill-verify_release) · [`verify_placement`](#skill-verify_placement) |
-| [回位、余件与任务验收](#return-and-finish) | [`move_to_observe`](#skill-move_to_observe) · [`check_remaining_inputs`](#skill-check_remaining_inputs) · [`verify_task_completion`](#skill-verify_task_completion) |
+| [回位、余件与任务验收](#return-and-finish) | [`move_to_observe`](#skill-move_to_observe) · [`check_remaining_inputs`](#skill-check_remaining_inputs) · [`bind_next_transfer`](#skill-bind_next_transfer) · [`verify_task_completion`](#skill-verify_task_completion) |
 | [加工与产物](#processing) | [`prepare_unpack`](#skill-prepare_unpack) · [`vla_unpack`](#skill-vla_unpack) · [`verify_unpack`](#skill-verify_unpack) |
 
 <a id="acquisition"></a>
@@ -585,6 +585,14 @@ skill 仍独立核对帧 ID、动作代次、关节及夹爪反馈、物体变�
 核对本次交付、已领取件和任务范围。明确 ID 或数量从账本核对。清空任务优先复用已验收的当前三图，得到来源区覆盖、是否有余件和可定位的下一件顺序。
 
 还有合格输入时返回 `success`，数量/名单已满足或已证明来源清空时返回 `empty`，其中带有已完成 ID。来源被遮挡、余件无法定位或上件尚未交付都会阻止成功结案。 [契约](../skills/check_remaining_inputs/contract.json) · [技能说明](../skills/check_remaining_inputs/SKILL.md) · [controller](../src/tianji_agent/runtime/controller.py) · [task_ledger](../src/tianji_agent/runtime/task_ledger.py)
+
+<a id="skill-bind_next_transfer"></a>
+
+#### 绑定下一阶段取件 `bind_next_transfer`
+
+编译器为相邻的顺序搬运阶段生成此节点。图参数 `phase` 从 2 起。任务角色已绑定，上一阶段空手、无待验释放或剩余输入。核对已完成的责任和本实验逐件放置证据。全量任务还须确认来源已空。按先前阶段事件序号或已绑定的固定选择器生成 `$selected`，归档命中证据。不能取证时停止。它不采集、不运动，显式子图负责本次重新观测和规划。
+
+[契约](../skills/bind_next_transfer/contract.json) · [阶段结算与动作检查](../src/tianji_agent/runtime/task_ledger.py) · [事件查询](../src/tianji_agent/memory/relations.py)
 
 <a id="skill-verify_task_completion"></a>
 

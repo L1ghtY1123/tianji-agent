@@ -44,6 +44,10 @@ def _validate_control_flow(result, catalog, initial_facts):
 
     task, graph = result.task, result.graph
     validate_batch_policy(graph, task)
+    transitions = [n.arguments.get('phase') for scope in (graph, *graph.subgraphs) for n in scope.nodes
+                   if n.type == 'skill' and n.skill == 'bind_next_transfer']
+    if transitions != list(range(2, len(task.then_transfers) + 2)):
+        raise ValueError('transfer_phase_mismatch')
     contracts = deepcopy(catalog)
     final_facts = {}
     if task.supported:
@@ -266,7 +270,11 @@ class ResponsesCompiler(VisualAPI):
         if self.compilation_memory is not None:
             context['compilation_memory'] = self.compilation_memory.snapshot(catalog)
         schema = response_schema(model, catalog)
-        schema['properties']['graph'] = {'anyOf': [TransferRoot.model_json_schema(), schema['properties']['graph']]}
+        unpack = TransferRoot.model_json_schema()
+        unpack['properties']['template']['enum'] = ['unpack_once', 'unpack_each']
+        compiled = {'type': 'object', 'properties': {'template': {'type': 'string', 'enum': ['from_task']}},
+                    'required': ['template'], 'additionalProperties': False}
+        schema['properties']['graph'] = {'anyOf': [compiled, unpack, schema['properties']['graph']]}
         from .scene_grounding import SOURCE_STATES, SUPPORT_RULE, initial_hold_schema, initial_inventory_schema
 
         entities = self.memory_reference.get('entities', {})
@@ -301,6 +309,7 @@ class ResponsesCompiler(VisualAPI):
                 'For history use each matched active ID at most once, NEW for a distinct unmatched object, '
                 'or NO_BIND for an ambiguous match. Only confidently identified instances can sponsor roles.')
         root_task = deepcopy(schema['$defs']['TaskSpec'])
+        root_task['properties']['then_transfers'].pop('default', None)
         # The original instruction is an immutable input. Fill it from the frozen request.
         del root_task['properties']['instruction']
         root_task['required'].remove('instruction')
@@ -374,6 +383,8 @@ class ResponsesCompiler(VisualAPI):
                     + '; spelling variants are invalid. Otherwise use a declared entity ref or null.')
         schema['properties']['task'] = {'$ref': '#/$defs/InitialTaskSpec'}
         object_task = deepcopy(schema['$defs']['TaskSpec'])
+        object_task['properties'].pop('then_transfers')
+        object_task['required'] = [k for k in object_task['required'] if k != 'then_transfers']
         object_task['properties']['completion_pose'] = {'type': 'null'}
         object_task['properties']['scope'] = {'type': 'string', 'enum': ['ids']}
         object_task['properties']['target_refs'].update(minItems=1, maxItems=1)
@@ -535,6 +546,11 @@ class ResponsesCompiler(VisualAPI):
                         for reference in references:
                             if reference is not None and not reference.startswith('$') and reference not in known:
                                 raise ValueError('unknown_skill_reference:' + node['id'] + ':' + reference)
+                for step in result.task.then_transfers:
+                    refs = [step.source_ref, step.destination_ref, *(c.reference_ref for c in step.placement_conditions),
+                            *(p.destination_ref for p in step.placement_pose_requests)]
+                    if any(ref is not None and ref != '$item' and ref not in known for ref in refs):
+                        raise ValueError('unknown_transfer_reference')
                 for task in (result.task, *item_tasks.values()):
                     for reference in (task.source_ref, task.destination_ref, task.work_area_ref, *task.allowed_intermediate_refs,
                                       *(c.reference_ref for c in task.placement_conditions), *(p.destination_ref for p in task.placement_pose_requests)):

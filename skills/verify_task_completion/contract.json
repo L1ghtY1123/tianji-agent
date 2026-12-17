@@ -23,12 +23,17 @@
     "task_bindings",
     "task_progress",
     "completion_receipts",
+    "operation_history",
     "current_view_if_required"
   ],
   "outputs": [
     "evidence"
   ],
   "errors": [
+    "transfer_sequence_incomplete",
+    "phase_delivery_receipts_missing",
+    "phase_delivery_receipt_mismatch",
+    "phase_placement_unconfirmed",
     "task_completion_unconfirmed",
     "policy_finished_with_pending_targets",
     "task_completion_unchanged_evidence"
