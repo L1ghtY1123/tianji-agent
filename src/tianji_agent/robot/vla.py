@@ -10,6 +10,7 @@ from .errors import BaseStateError, BaseTimeout, base_response_errors
 
 
 UNPACK_START_TIMEOUT_S = 60
+VLA_STOP_TIMEOUT_S = 20
 
 
 class VlaClient:
@@ -44,6 +45,31 @@ class VlaClient:
     def _status(self):
         return self._request('GET', 'jodell.vla-client/v1/status')
 
+    def _early_stop_error(self, status, epoch, cancelled):
+        # Base invalidates the epoch before publishing the cause of a failed run.
+        with self._lifecycle:
+            if self._epoch == epoch and (status['robot']['stop_epoch'] != epoch or not status['running']):
+                self._epoch = None  # No further stop request belongs to us.
+        deadline = time.monotonic() + VLA_STOP_TIMEOUT_S
+        while not cancelled.is_set():
+            robot = status['robot']
+            if robot['stop_epoch'] not in (epoch, epoch + 1):
+                break
+            if robot['stop_epoch'] != epoch and robot['active'] and not robot['cleanup_pending']:
+                break  # A later takeover is active.
+            if status.get('last_error') or not status['running']:
+                failure = status.get('last_error') or {'error': 'vla_stopped_early'}
+                error = BaseStateError(failure['error'])
+                error.vla_receipt = failure
+                return error
+            if robot['stop_epoch'] == epoch:
+                break
+            if time.monotonic() >= deadline:
+                return BaseStateError('vla_stop_unconfirmed')
+            if not cancelled.wait(.05):
+                status = self._status()
+        return BaseStateError('vla_cancelled' if cancelled.is_set() else 'vla_session_changed')
+
     def run(self, prompt, cancelled):
         with self._lifecycle:
             status = self._status()
@@ -66,13 +92,11 @@ class VlaClient:
             started = None
             while not cancelled.is_set():
                 status = self._status()
-                if status.get('last_error') or not status['running']:
-                    failure = status.get('last_error') or {'error': 'vla_stopped_early'}
-                    error = BaseStateError(failure['error'])
-                    error.vla_receipt = failure
-                    raise error
-                if status['robot']['stop_epoch'] != epoch or self._epoch != epoch:
-                    raise BaseStateError('vla_session_changed')
+                if self._epoch != epoch:
+                    raise BaseStateError('vla_cancelled' if cancelled.is_set() else 'vla_session_changed')
+                if (status['robot']['stop_epoch'] != epoch or not status['running']
+                        or status.get('last_error')):
+                    raise self._early_stop_error(status, epoch, cancelled)
                 progress = status['progress']
                 now = time.monotonic()
                 if started is None and progress.get('last_inference_mono_us'):
@@ -92,9 +116,11 @@ class VlaClient:
             else:
                 raise BaseStateError('vla_cancelled')
         finally:
-            stopped = self.stop()
-        if cancelled.is_set() or not stopped:
-            raise BaseStateError('vla_cancelled' if cancelled.is_set() else 'vla_session_changed')
+            stopped = self.stop() if self._epoch == epoch else False
+        if cancelled.is_set():
+            raise BaseStateError('vla_cancelled')
+        if not stopped:
+            raise self._early_stop_error(self._status(), epoch, cancelled)
         return {**receipt, 'policy_stopped': True}
 
     def stop(self):
@@ -107,7 +133,7 @@ class VlaClient:
                 self._epoch = None
                 return False
             # Native Client stop ends the policy. Position hold can remain enabled.
-            self._request('POST', 'jodell.vla-client/v1/stop', json={}, timeout=20.)
+            self._request('POST', 'jodell.vla-client/v1/stop', json={}, timeout=VLA_STOP_TIMEOUT_S)
             status = self._status()
             robot = status['robot']
             if (status['running'] or status.get('last_error') or robot['active'] or robot['cleanup_pending']

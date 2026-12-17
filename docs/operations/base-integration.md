@@ -141,6 +141,10 @@ Robot Bridge 不依赖 Action Stream。有限轨迹、关节和夹爪命令使�
 
 Agent 用所选 Base 的 HTTP 地址访问 `/api/extensions/jodell.vla-client/v1`。先读 `status`，空闲后向 `start` 仅提交当次 `prompt`。到时或取消时核对 `stop_epoch`，请求 `stop`，核对工作线程和接管结束。原版位置控制允许停止后保持使能。Agent 以加工前后图像验收拆包。下一次运动前、任务结束、取消或故障时，Agent 单独核对接管代次和设备会话。仅在本次保留使能时才调用 `/api/extensions/jodell.vla-robot/v1/stop`，交接未确认时阻止后续运动。Robot Bridge 不依赖 VLA。Agent 不直连策略模型，不写 VLA 配置，不模拟物体替换。
 
+guangyu 的真机和仿真分别在 Base 的「VLA 实时接管」中勾选 RTC 并点击「保存配置」。真机使用 `ws://192.168.3.4:8006`，仿真使用 `ws://172.29.79.1:8006` 转发至同一拆包服务。两个实例各自保存 `var/extensions/jodell.vla-client/config.json`。首次观测仍等待双臂停稳。已有动作块后，可在执行期间采图和重规划。
+
+Base 故障停机时先推进 `stop_epoch`，完成清理后才公布 `last_error`。Agent 只读等待本次停机结果，最多使用原有的 20 秒停止等待预算。发现新接管时退出，保留会话变化提示。
+
 VLA Client 没有调用者令牌。共用同一实例时需错开操作，避免检查状态后控制权发生变化。网络中断或 Agent 退出不能证明 VLA 已停止，应先在 Base 确认 VLA 状态和双臂下使能，再进行其他操作。
 
 GraspGen 不限制工具 Z 朝向，IK、碰撞、目标位姿误差和竖直 Lift 检查仍保留。
