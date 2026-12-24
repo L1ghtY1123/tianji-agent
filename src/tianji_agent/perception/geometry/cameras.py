@@ -2,20 +2,21 @@
 import numpy as np
 
 
+def mask_touches_frame(mask):
+    return mask[[0, -1], :].any() or mask[:, [0, -1]].any()
+
+
 def clipped_mask_views(entries):
     clipped = set()
     for entry in entries:
         mask = np.asarray(entry.get('silhouette_mask', entry['mask']), dtype=bool)
-        if mask[[0, -1], :].any() or mask[:, [0, -1]].any():
+        if mask_touches_frame(mask):
             clipped.add(entry['camera_id'])
     return clipped
 
 
-def ranked_mask_views(valid_pixels, *, minimum=0, clipped=()):
-    """Prefer an uncropped mask when requested, then depth count and camera order."""
-    eligible = (camera for camera, count in valid_pixels.items() if count >= minimum)
-    return sorted(eligible, key=lambda camera: (
-        camera in clipped, -valid_pixels[camera], ('3', '2', '1').index(camera)))
+# Depth counts qualify a mask. They never determine priority between cameras.
+MASK_CAMERA_ORDER = ('3', '2', '1')  # head, left wrist, right wrist
 
 
 def _immutable(array):

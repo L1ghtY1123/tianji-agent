@@ -1,16 +1,16 @@
 const GROUPS = {
   shared: ['抓取与放置姿态限制', '抓取和放置共用以下三个角度上限，左右臂分别按各自的朝向检查。'],
   grasp: ['抓取 Approach / Lift', '设置抓取候选和接近、抓取、提升的几何条件。'],
-  place: ['放置点与三段轨迹', '设置 A 区边界、释放净距和接近、撤退轨迹。实际夹持几何与目的地共同确定指端释放位姿。'],
+  place: ['放置点与三段轨迹', '设置演示任务的桌面位置 A、释放净距和接近、撤退轨迹。实际夹持几何与目的地共同确定指端释放位姿。'],
   vla: ['VLA 加工工位', '设置拆包设备的固定输入中心和加工范围。'],
   filter: ['可见点云过滤（默认关闭）', '只处理 RGBD 实测点；统计或半径过滤不能保证去除密集浮岛。DBSCAN 仅诊断点簇，不按点簇大小或桌面连通性删除障碍。'],
-  attachment: ['持物碰撞球', '原生拟合最多 64 个球。允许与同手夹爪重叠，仍检查腕部相机、手臂、另一臂与环境。'],
+  attachment: ['持物碰撞球', 'CAD 使用离线球，OBB 按尺寸分格。允许与同手夹爪重叠，仍检查腕部相机、手臂、另一臂与环境。'],
   verification: ['夹爪执行诊断', '位置与速度窗口用于执行稳定性诊断。持物由执行腕验收，释放由 Base 到位和实测开爪回执确认。'],
   execution: ['执行时间', '轨迹时间按配置倍率伸长，关节目标以 50 Hz 更新，夹爪开合时长单独配置。'],
 };
 
 const CATEGORIES = {
-  common: ['常用', '执行倍率、夹爪开合时长、入盒净距与桌面 A 区。修改后需应用，下一次任务使用。'],
+  common: ['常用', '执行倍率、夹爪开合时长、入盒净距与演示任务的桌面位置 A。修改后需应用，下一次任务使用。'],
   experimental: ['模型与观测配置', '按工作台调整几何、持物碰撞球与点云过滤设置。'],
 };
 
@@ -33,9 +33,9 @@ export function planningFieldMetadata(name, field) {
   }
   const choices = field.type === 'boolean' ? [true, false] : field.enum;
   const descriptions = {
-    ik_num_seeds: '每目标 IK 优化起点数；增大搜索预算通常增加计算量，两处 IK 使用相同设置。',
+    ik_num_seeds: '单问题 IK 默认 32 个起点，批量抓取每个候选默认 16 个。',
     ik_seed_solver_num_seeds: 'LM 初始解搜索预算；项目要求不小于 IK seeds。',
-    trajopt_num_seeds: '每目标轨迹优化起点数；项目要求不大于 IK seeds。',
+    trajopt_num_seeds: '单问题轨迹优化默认 4 个起点，批量抓取每个候选默认 2 个。',
     self_collision_check: '当前机器人自身碰撞检查状态；此处只读。',
   };
   // Verified against the installed, pinned cuRoboV2-Fast SDK. These are interface-specific.

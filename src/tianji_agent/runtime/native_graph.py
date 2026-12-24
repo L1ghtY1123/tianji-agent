@@ -32,6 +32,24 @@ class NativeGraphExecutor(ExecutionState):
             raise PolicyStopped(result.get('reason', 'graph_end_failure'), result)
         return deepcopy(self.results)
 
+    def next_consumer(self):
+        """Inspect the success continuation. Never run a skill, decide a branch or spend an edge."""
+        for scope, origin, counts in reversed(self.call_path):
+            edge = next((e for e in scope['edges'] if e['source'] == origin and e['on'] == 'success'), None)
+            if not edge or counts.get(edge['id'], 0) >= edge['max_traversals']:
+                return None
+            node = next(n for n in scope['nodes'] if n['id'] == edge['target'])
+            if node['type'] == 'end' and node['status'] == 'success':
+                continue
+            owner = None
+            while node['type'] == 'subgraph':
+                child = next(s for s in self.graph['subgraphs'] if s['id'] == node['subgraph_id'])
+                if child['input_id']:
+                    owner = self.entity_refs.get(child['input_id'], child['input_id'])
+                node = next(n for n in child['nodes'] if n['id'] == child['entry'])
+            return {**node, 'owner_id': owner}
+        return None
+
     async def _scope(self, scope):
         requirements = self.scope_checks(scope, 'requires')
         if not all(requirements.values()):
@@ -47,14 +65,15 @@ class NativeGraphExecutor(ExecutionState):
                 raise ValueError('policy_execution_budget_exceeded')
             node = next(node for node in scope['nodes'] if node['id'] == identifier)
             self.event('policy_node_started', '开始执行节点', {'subgraph_id': scope['id'], 'node_id': identifier,
-                'input_id': scope.get('input_id'),
-                'template_id': scope.get('template_id'), 'author': 'responses'})
+                'input_id': scope.get('input_id'), 'root_node_id': self.call_path[0][1] if self.call_path else identifier,
+                'template_id': scope.get('template_id'),
+                'author': 'template' if scope.get('template_id') else 'responses'})
             kind = node['type']
             if kind == 'skill':
                 # Distinct authored calls may reuse a physical operation. A loop
                 # back through the same call path must not replay that operation.
                 invocation = (self.bindings.get('$current', self.bindings.get('$selected', self.bindings.get('$target'))),
-                              tuple(self.call_path), identifier)
+                              tuple(origin for _, origin, _ in self.call_path), identifier)
                 if invocation in self.nonrepeatable_invocations:
                     raise ValueError('completed_action_replay_refused:' + identifier)
                 arguments = self.bind(node['arguments'])
@@ -63,7 +82,11 @@ class NativeGraphExecutor(ExecutionState):
                 outputs = self.result_bindings.get(node['skill'], {})
                 for name in replaced_bindings(outputs, self.output_names):
                     self.bindings.pop(name, None)
-                outcome = await self.invoke(node['skill'], arguments)
+                self.call_path.append((scope, identifier, traversals))
+                try:
+                    outcome = await self.invoke(node['skill'], arguments)
+                finally:
+                    self.call_path.pop()
                 if not isinstance(outcome, GraphSkillResult):
                     raise TypeError('typed_graph_skill_result_required')
                 result = outcome.payload()
@@ -78,7 +101,7 @@ class NativeGraphExecutor(ExecutionState):
                         self.bindings[name] = deepcopy(result[field])
             elif kind == 'subgraph':
                 child = next(child for child in self.graph['subgraphs'] if child['id'] == node['subgraph_id'])
-                self.call_path.append(identifier)
+                self.call_path.append((scope, identifier, traversals))
                 try:
                     result = await self._subgraph(child)
                 finally:

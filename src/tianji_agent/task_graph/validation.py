@@ -3,7 +3,9 @@ from collections import deque
 
 from jsonschema import Draft202012Validator
 
-from ..task_graph.registry import argument_contract, missing_alternatives, replaced_bindings, required_facts
+from .graph import required_recoveries
+from .subgraph_library import bound_template, library_catalog, template_checks
+from .registry import argument_contract, missing_alternatives, replaced_bindings, required_facts
 
 
 class GraphValidationError(ValueError):
@@ -117,7 +119,8 @@ def _completed_observation_work(completed, node, contract, status, work):
         return frozenset(pair for pair in current if pair[0] not in {'global_map', 'local_map'}
                          and pair[0] not in COMPUTATION_FACTS) | {work}
     if skill == 'bind_next_transfer':
-        return frozenset()
+        # This skill proves the preceding physical deliveries before it can select the next input.
+        return frozenset({('bind_next_transfer', '')})
     if skill in {'select_target', 'identify_target', 'identify_destination'}:
         return frozenset(pair for pair in current if pair[0] not in COMPUTATION_FACTS) - {('global_map', 'selected'), ('check_remaining_inputs', '')}
     if work:
@@ -140,6 +143,7 @@ def _invocation_conflict(node, facts, completed, single_transfer):
     if node['type'] == 'router':
         if node.get('rule') == 'observation_pose':
             if not (facts.get('unpack_verified') or facts.get('release_verified')
+                    or ('bind_next_transfer', '') in completed
                     or facts.get('task_verified') and facts.get('observation_pose_ready')):
                 return 'pose_check_requires_action_receipt'
             return None
@@ -150,17 +154,18 @@ def _invocation_conflict(node, facts, completed, single_transfer):
         return None
     skill = node.get('skill')
     if skill == 'move_to_observe':
-        if single_transfer and not facts.get('release_verified'):
+        if single_transfer and not (facts.get('release_verified') or facts.get('unpack_verified') or facts.get('task_verified')):
             return 'single_transfer_requires_initial_pickup_view'
-        if facts.get('release_verified') and ('observe_scene', 'return_motion') not in completed:
-            return 'delivery_return_requires_release_depth'
+        if (facts.get('release_verified') or facts.get('unpack_verified')) and ('observe_scene', 'return_motion') not in completed:
+            return 'return_requires_action_depth'
     if skill == 'verify_placement' and facts.get('place_verification_completed'):
         return 'delivery_already_verified'
     return None
 
 
 def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=None,
-                          require_completion=False, required_final_facts=None, single_transfer=False):
+                          require_completion=False, required_final_facts=None, single_transfer=False,
+                          phase_demo_targets=(), product_delivery=None):
     data = graph.model_dump()
     scopes = {scope['id']: scope for scope in [data, *data['subgraphs']]}
     all_nodes = {node['id']: node for scope in scopes.values() for node in scope['nodes']}
@@ -199,7 +204,32 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
     if issues:
         raise GraphValidationError(issues)
 
-    def visit(scope, facts, bindings, completed=frozenset(), path=()):
+    authorized = {route.kind: set(route.sources) for route in graph.recovery_routes}
+
+    templates = library_catalog(catalog) if any(s.get('template_id') for s in scopes.values()) else {}
+
+    def visit(scope, facts, bindings, completed=frozenset(), path=(), root_call=None, delivery=product_delivery):
+        contract_scope = bound_template(scope, templates)
+
+        def check_interface(phase, state, trace):
+            if initial_facts is None or not contract_scope:
+                return True
+            checks = template_checks(contract_scope, phase, state)
+            if phase == 'success':
+                for effect, verifiers in contract_scope.get('verify_by', {}).items():
+                    key = 'pending_effect:' + effect
+                    checks[key] = state.get(key) == tuple(verifiers)
+            missing = sorted(key for key, ok in checks.items() if not ok)
+            if not missing:
+                return True
+            issue = 'subgraph_' + phase + '_unmet:' + scope['id'] + ':' + ','.join(missing)
+            issues.append(issue)
+            counterexamples.setdefault(issue, {'error': issue, 'scope': scope['id'], 'symbolic_path': list(trace),
+                'actual': {key: state.get(key, False) for key in missing}, 'requires_any': contract_scope.get('requires_any', [])})
+            return False
+
+        if not check_interface('requires', facts, path):
+            return []
         nodes = {node['id']: node for node in scope['nodes']}
         routes = {(edge['source'], edge['on']): edge['target'] for edge in scope['edges']}
         pending = deque([(scope['entry'], facts, bindings, completed, path)])
@@ -232,14 +262,61 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                     'symbolic_path': list(path), 'already_available': list(work)})
             outcomes = []
             if kind == 'end':
+                if node['status'] == 'success':
+                    if not check_interface('success', state, path):
+                        continue
                 ends.append((node['status'], state, available, completed, path + (scope['id'] + '/' + identifier,)))
                 continue
             pose_check = kind == 'router' and node.get('rule') == 'observation_pose'
-            if (state.get('unpack_pending') and kind in {'skill', 'router'}
-                    and node.get('skill') != 'verify_unpack'):
-                issues.append('unpack_receipt_requires_verify_unpack:' + scope['id'] + '/' + identifier)
-                continue
+            # Keep the action receipt pending across calls until its own reviewer consumes it.
+            process = state.get('unpack_pending')
+            placement = state.get('place_execution_completed') and not state.get('place_verification_completed')
+            if (process or placement) and kind in {'skill', 'router'}:
+                step = node.get('skill')
+                if not process and not state.get('release_verified'):
+                    allowed = step == 'verify_release'
+                else:
+                    allowed = step == ('verify_unpack' if process else 'verify_placement')
+                if not allowed:
+                    issues.append('action_requires_immediate_review:' + scope['id'] + '/' + identifier)
+                    continue
             if kind == 'skill':
+                if require_completion:
+                    call = root_call or identifier
+                    demo = scope.get('template_id') == 'demo' or state.get('pending_demo_review', False)
+                    for recovery in sorted(required_recoveries(node['skill'], node['arguments'], demo=demo)):
+                        if call not in authorized.get(recovery, ()):
+                            issue = 'missing_recovery_route:' + recovery + ':' + call
+                            issues.append(issue)
+                            counterexamples.setdefault(issue, {'error': issue, 'root_node_id': call,
+                                'required_kind': recovery, 'skill': node['skill'], 'node': identifier,
+                                'scope': scope['id'], 'symbolic_path': list(path)})
+                phase = state.get('transfer_phase', 1)
+                if (state.get('return_for_demo') and node['skill'] in {'identify_target', 'prepare_unpack'}
+                        and scope.get('template_id') != 'demo'):
+                    issues.append('unnecessary_observation_return:' + scope['id'] + '/' + identifier)
+                    continue
+                if node['skill'] == 'bind_next_transfer':
+                    if node['arguments']['phase'] != phase + 1 or phase >= len(phase_demo_targets):
+                        issues.append('transfer_phase_out_of_order:' + identifier)
+                        continue
+                elif node['skill'] == 'verify_task_completion' and phase < len(phase_demo_targets):
+                    issues.append('transfer_phase_unfinished:' + identifier)
+                    continue
+                elif node['skill'] == 'identify_target' and phase_demo_targets:
+                    target = node['arguments']['target_id']
+                    if phase > 1 and target != '$selected':
+                        issues.append('transfer_phase_requires_selected:' + identifier)
+                        continue
+                    # A verified product belongs to its own delivery, even when its input required demo.
+                    expected = phase_demo_targets[phase - 1]
+                    if scope.get('template_id') == 'demo':
+                        if target not in expected:
+                            issues.append('pink_demo_source_or_scope_mismatch:' + identifier)
+                            continue
+                    elif expected and target != '$product':
+                        issues.append('pink_demo_required:' + identifier)
+                        continue
                 missing = refs(node['arguments']) & (derived | {'$target'}) - available
                 if missing:
                     issue = 'unbound_policy_reference:' + identifier + ':' + ','.join(sorted(missing))
@@ -253,7 +330,8 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                             'reset_by': [name for name, contract in catalog.items()
                                          if binding in replaced_bindings(contract.get('result_bindings', {}), derived)]}
                             for binding in sorted(missing)}})
-                contract = argument_contract(catalog[node['skill']], node['arguments'])
+                contract = catalog[node['skill']]
+                contract = argument_contract(contract, node['arguments'])
                 if initial_facts is not None and (missing_any := missing_alternatives(contract, state)):
                     issue = 'planning_requires_any:' + identifier + ':' + ','.join(missing_any)
                     issues.append(issue)
@@ -275,6 +353,8 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                     # This path cannot establish effects. Other reachable paths can still be checked.
                     continue
                 effects = contract.get('planning_effects', {})
+                if node['skill'] == 'verify_unpack' and delivery is not None:
+                    effects = {**effects, 'needs_place': delivery}
                 produced = set(contract.get('result_bindings', {}))
                 retained = available - replaced_bindings(produced, derived)
                 statuses = list(contract.get('outcomes', ['success', 'failure', 'unknown']))
@@ -290,6 +370,17 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                     changed.update(dict.fromkeys(contract.get('provides', []), status == 'success'))
                     if status == 'success':
                         changed.update({key: value for key, value in effects.items() if value is not None})
+                        if (node['skill'] == 'move_to_observe' and not state.get('task_verified')
+                                and (state.get('release_verified') or state.get('unpack_verified'))):
+                            changed['return_for_demo'] = True
+                        elif node['skill'] == 'identify_target':
+                            changed.pop('return_for_demo', None)
+                        if node['skill'] == 'bind_next_transfer':
+                            changed['transfer_phase'] = node['arguments']['phase']
+                        elif node['skill'] == 'execute_place' and scope.get('template_id') == 'demo':
+                            changed['pending_demo_review'] = True
+                        elif node['skill'] == 'verify_placement':
+                            changed.pop('pending_demo_review', None)
                         # A successful command leaves an obligation across subgraph boundaries.
                         for fact in contract.get('expected_effects', ()):
                             key = 'pending_effect:' + fact
@@ -323,10 +414,6 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                 outcomes = [(status, state, available, established, path) for status in (node.get('choices') or ('yes', 'no', 'unknown'))]
             elif kind == 'subgraph':
                 child = scopes[node['subgraph_id']]
-                if (initial_facts is not None and child.get('template_id') == 'demo'
-                        and not state.get('observation_pose_ready')):
-                    issues.append('demo_requires_observation_pose:' + identifier)
-                    continue
                 child_state, child_bindings = dict(state), set(available)
                 if child['task'] is not None:
                     child_bindings = (child_bindings - derived) | {'$target'}
@@ -334,7 +421,8 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                         child_state.pop(key, None)
                 owned = child['task'] is not None
                 for status, changed, outputs, child_work, child_path in visit(child, child_state, child_bindings,
-                        frozenset() if owned else completed, path + (scope['id'] + '/' + identifier + ':call',)):
+                        frozenset() if owned else completed, path + (scope['id'] + '/' + identifier + ':call',),
+                        root_call or identifier, bool(child['task']['destination_ref']) if owned else delivery):
                     outcomes.append((status, changed, available if owned else outputs, frozenset() if owned else child_work, child_path))
             for status, changed, outputs, established, previous_path in outcomes:
                 target = routes.get((identifier, status))

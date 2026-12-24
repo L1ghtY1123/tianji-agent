@@ -1,7 +1,6 @@
 """Measured support planes and object geometry for motion planning."""
 import numpy as np
 
-from ...robot.frames import rigid_matrix
 from .object_obb import box_corners, current_object_obb
 
 
@@ -10,18 +9,10 @@ def registered_cad_bounds(cad, subject_id, capture):
     shape = cad.get('shape_bounds')
     if shape is None:
         return {}  # Older observations did not publish complete shape bounds.
-    validation = cad.get('pose_validation', {})
-    direct = (validation.get('status') == 'accepted_by_policy'
-              and validation.get('method') == 'foundationpose_direct')
     lower = np.asarray(shape.get('minimum_world_m', []), dtype=float)
     upper = np.asarray(shape.get('maximum_world_m', []), dtype=float)
-    tolerance = None if direct else validation.get('surface', {}).get('tolerance_m')
-    if not direct and (type(tolerance) not in (int, float)
-                       or not np.isfinite(tolerance) or not 0 < tolerance <= .05):
-        raise ValueError('observed_support_cad_geometry_invalid')
     if (cad.get('instance_id') != subject_id
             or any(cad.get(key) != capture.get(key) for key in ('observation_id', 'generation'))
-            or (not direct and validation.get('status') != 'validated') or validation.get('accepted') is not True
             or not cad.get('mesh_sha256') or shape.get('mesh_sha256') != cad['mesh_sha256']
             or not np.array_equal(shape.get('T_world_object'), cad.get('T_world_object'))
             or lower.shape != (3,) or upper.shape != (3,) or not np.isfinite([lower, upper]).all()
@@ -57,7 +48,7 @@ def current_bin_interior(observation, support):
     if interior is None:
         return None
     object_from_floor, polygon, rim_height = interior
-    world_from_floor = rigid_matrix(cad['T_world_object']) @ object_from_floor
+    world_from_floor = np.asarray(cad['T_world_object']) @ object_from_floor
     if world_from_floor[2, 2] <= 0:
         raise ValueError('container_floor_not_upward')
     return world_from_floor, polygon, rim_height

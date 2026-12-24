@@ -29,21 +29,43 @@ def evaluate(controller, context, names, *, result=None):
             return current(scene)
         if name == 'current_measurement':
             return bool(result.get('observation_id') and result['observation_id'] == frame.get('observation_id'))
+        if name == 'recovery_bound':
+            scope = context.get('recovery_view') or {}
+            trigger = state['current_step'].get('trigger') or {}
+            return bool(trigger.get('source') == 'recovery' and trigger.get('fault_invocation_id')
+                        and trigger['fault_invocation_id'] == scope.get('fault_invocation_id')
+                        and scope.get('generation') == generation and scope.get('target_id') == target
+                        and not state.get('partial_execution_failure') and not state['facts'].get('unpack_pending')
+                        and not context.get('pending_transfer') and not context.get('release_receipt'))
+        if name == 'arm_obstructed':
+            obstruction = (context.get('recovery_view') or {}).get('obstruction') or {}
+            return bool(arm in ('A', 'B') and obstruction.get('stationary_arm') == arm
+                        and obstruction.get('blocking_arm') == ('B' if arm == 'A' else 'A')
+                        and obstruction.get('cleared_endpoints') and obstruction.get('blocked_count')
+                        and obstruction['blocked_count'] == len((context.get('grasps') or {}).get('candidates', ())))
+        if name == 'arm_cleared':
+            obstruction = context['recovery_view']['obstruction']
+            return bool(result.get('execution_id') and result.get('gripper_open_verified') is True
+                        and result.get('stationary_arm_verified') is True
+                        and result.get('arms') == [obstruction['blocking_arm']]
+                        and result.get('after_time', 0) > context['recovery_view']['after_time'])
         if name == 'no_held_target':
             return not (context.get('holding') or controller.holding_state)
-        if name == 'demo_delivery_recorded':
-            from ..robot_skills.transfer_receipts import valid_delivery_receipt
-            delivery = context.get('delivery_receipt') or {}
-            return (bound(delivery) and delivery.get('verification_basis') == 'demo_opening'
-                    and record.get('status') == 'completed'
-                    and delivery.get('receipt_id') == (record.get('surface_release') or {}).get('receipt_id')
-                    and valid_delivery_receipt(delivery, target, state.get('destination_id'), record.get('release_feedback_id')))
         if name == 'no_pending_release':
             verification = context.get('place_verification') or {}
-            return (not context.get('release_receipt') or verification.get('placement_outcome') == 'visually_confirmed'
-                    or value('demo_delivery_recorded'))
+            return (not context.get('release_receipt') or verification.get('placement_outcome') == 'visually_confirmed')
         if name == 'remaining_known':
-            return 'completed_ids' in result and bool(result.get('release_id') or result.get('process_id'))
+            completed = controller.task_progress.completed_input_ids()
+            if (not (result.get('release_id') or result.get('process_id'))
+                    or result.get('completed_ids') != sorted(completed)):
+                return False
+            task = controller.task_spec
+            if task.scope != 'all':
+                more = bool(set(task.target_refs) - completed) if task.scope == 'ids' else len(completed) < task.quantity
+                return result.get('status') == ('success' if more else 'empty')
+            survey = context['delivery_view'].get('source_presence', {}).get('evidence', {})
+            expected = 'EMPTY_CONFIRMED' if result.get('status') == 'empty' else 'HAS_MATCH'
+            return bool(current(survey) and survey.get('request_hash') and survey.get('status') == expected)
         if name == 'selection_known':
             return result.get('status') == 'empty' or bool(result.get('selected_id'))
         if name == 'target_measured':
@@ -55,7 +77,10 @@ def evaluate(controller, context, names, *, result=None):
             destination = state.get('destination_id')
             return bool(destination and record.get('destination_id') == destination and context.get('destination'))
         if name == 'arm_bound':
-            return arm in ('A', 'B') and controller.task_progress.bound_arm() == arm
+            evaluated = context.get('reachability_evaluations', {}).get(arm, {})
+            return (arm in ('A', 'B') and controller.task_progress.bound_arm() == arm
+                    and evaluated.get('reachable') is True and evaluated['target_id'] == target
+                    and evaluated['destination_id'] == state.get('destination_id'))
         if name == 'instance_measurement':
             world = scene.get('mapping_world') or {}
             return (current(scene) and scene.get('collision_parent') is None
@@ -78,15 +103,21 @@ def evaluate(controller, context, names, *, result=None):
             if not current(frame) or frame.get('views', {}).get('3', {}).get('depth_m') is None:
                 return False
             view = context.get('delivery_view') or {}
-            if view.get('processed_input_id'):
-                return (current(scene) and bool(scene.get('collision_parent'))
-                        and view.get('next_capture_id') == frame['observation_id']
-                        and controller._delivery_view_ready(context))
-            proof = context.get('_release_depth_evidence') or {}
+            if state['facts'].get('unpack_pending') or view.get('processed_input_id'):
+                proof = context.get('_process_depth_evidence') or {}
+                if state['facts'].get('unpack_pending'):
+                    action = context.get('processing_action') or {}
+                    matches = bound(proof) and proof.get('process_id') == action.get('process_id') and value('process_stopped')
+                else:
+                    matches = (proof.get('process_id') == view.get('process_id')
+                               and proof.get('target_id') == view['processed_input_id']
+                               and controller._delivery_view_ready(context))
+            else:
+                proof = context.get('_release_depth_evidence') or {}
+                matches = proof.get('receipt_id') == (context.get('release_receipt') or {}).get('receipt_id')
             parent = scene.get('collision_parent') or {}
-            return bool(current(scene) and current(proof) and parent.get('scene_token')
-                        and proof.get('parent_scene_token') == parent['scene_token']
-                        and proof.get('receipt_id') == (context.get('release_receipt') or {}).get('receipt_id'))
+            return bool(matches and current(scene) and current(proof) and parent.get('scene_token')
+                        and proof.get('parent_scene_token') == parent['scene_token'])
         if name == 'collision_scene':
             memory = controller.spatial_memory
             published = memory.scene or {}
@@ -138,7 +169,7 @@ def evaluate(controller, context, names, *, result=None):
             return None
         if name in {'release_region', 'placement_candidates'}:
             zone = context.get('placement_zone') or {}
-            from ..planning.place import DEMO_POLICY, OBJECT_POLICY
+            from ..planning.place import DEMO_POLICY, HEIGHT_OFFSETS_M, OBJECT_POLICY
             evidence = zone.get('semantic_evidence') or {}
             binding = evidence.get('binding') or {}
             rows = zone.get('release_candidates')
@@ -166,11 +197,13 @@ def evaluate(controller, context, names, *, result=None):
             if not rows:
                 return False
             if zone.get('policy') == DEMO_POLICY:
-                height = rows[0].get('object_height_measurement') or {}
-                return (len(rows) == 1 and height.get('observation_id') == zone['observation_id']
-                        and height.get('generation') == generation and height.get('instance_id') == target
-                        and len(rows[0].get('position_world_m', ())) == 3)
+                return (len(rows) == len(HEIGHT_OFFSETS_M) and all(
+                    row.get('height_offset_m') == offset and len(row.get('position_world_m', ())) == 3
+                    and (height := row.get('object_height_measurement') or {}).get('observation_id') == zone['observation_id']
+                    and height.get('generation') == generation and height.get('instance_id') == target
+                    for row, offset in zip(rows, HEIGHT_OFFSETS_M)))
             return bool(zone.get('policy') == OBJECT_POLICY and evidence.get('request_hash')
+                        and len(rows) == 4 * len(HEIGHT_OFFSETS_M)
                         and zone.get('T_world_object_at_pick') and all(row.get('T_world_object') for row in rows))
         if name == 'place_path':
             return bool((context.get('place_plan') or {}).get('input_binding')
@@ -190,10 +223,6 @@ def evaluate(controller, context, names, *, result=None):
         if name == 'observation_pose':
             return controller._observation_view_ready(context)
         if name == 'target_at_destination':
-            # A directly observed unpack input has no preceding transport.
-            staged = (result.get('input_evidence') or {}).get('observed_input')
-            if staged and 'table_release_feedback_id' not in result['input_evidence']:
-                return staged.get('status') == 'yes'
             proof = record.get('placement_review') or {}
             if (not bound(proof) or proof.get('release_feedback_id') != record.get('release_feedback_id')
                     or proof.get('destination_id') != state.get('destination_id')):

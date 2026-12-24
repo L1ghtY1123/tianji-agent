@@ -61,7 +61,6 @@ class SceneProposal(StrictModel):
     camera_id: Literal['1', '2', '3']
     bbox: list[float] | None = Field(default=None, description='Normalized xyxy in this camera, or null when uncertain.')
     description: str = Field(description='Observed appearance in this camera.')
-    visibility: Literal['visible', 'partial', 'uncertain'] = 'visible'
 
     @model_validator(mode='after')
     def valid_box(self):
@@ -156,7 +155,7 @@ def validate_batch_policy(graph, task):
     """Collection inputs are selected from current sensing through a shared policy."""
     if not task.supported or task.scope == 'ids':
         return
-    from ..runtime.validation import GraphValidationError
+    from ..task_graph.validation import GraphValidationError
 
     data = graph.model_dump()
     issues = []
@@ -366,14 +365,16 @@ def argument_schema(contract):
 
 
 def validate_graph(graph, catalog, *, initial_bindings=(),
-                   initial_facts=None, require_completion=False, required_final_facts=None, single_transfer=False):
+                   initial_facts=None, require_completion=False, required_final_facts=None, single_transfer=False,
+                   phase_demo_targets=(), product_delivery=None):
     """Validate the graph and skill contracts without generating or rewriting nodes."""
-    from ..runtime.validation import validate_capabilities
+    from ..task_graph.validation import validate_capabilities
 
     graph = graph if isinstance(graph, Graph) else Graph.model_validate(graph)
     validate_capabilities(graph, skill_catalog(catalog), initial_bindings=initial_bindings,
                           initial_facts=initial_facts, require_completion=require_completion,
-                          required_final_facts=required_final_facts, single_transfer=single_transfer)
+                          required_final_facts=required_final_facts, single_transfer=single_transfer,
+                          phase_demo_targets=phase_demo_targets, product_delivery=product_delivery)
     return graph
 
 
@@ -417,7 +418,7 @@ def response_schema(model, catalog):
     # Declare root call interfaces first, then fill their bodies. Local node
     # declarations precede entry/edge references in every scope.
     for name, fields in (
-            ('Graph', ('version', 'id', 'nodes', 'subgraphs', 'entry', 'edges')),
+            ('Graph', ('version', 'id', 'nodes', 'subgraphs', 'entry', 'recovery_routes', 'edges')),
             ('Subgraph', ('id', 'input_id', 'task', 'nodes', 'entry', 'edges'))):
         if name in definitions:
             properties = definitions[name]['properties']
@@ -458,7 +459,7 @@ def response_schema(model, catalog):
         'Shared scope without an object task. Its skills retain their own declared prerequisites; '
         'it may establish shared facts before an object-owned scope is called.')
     definitions['Subgraph'] = {'anyOf': [owned, shared]}
-    from .subgraph_library import template_schemas
+    from ..task_graph.subgraph_library import template_schemas
     definitions['Subgraph']['anyOf'].extend(template_schemas(skill_catalog(catalog)))
     definitions['SubgraphNode']['properties']['subgraph_id']['description'] = (
         'Every call receives CURRENT caller facts and returns its changed facts. The next object does '
@@ -467,8 +468,6 @@ def response_schema(model, catalog):
     skill_base = definitions['SkillCall']
     variants = []
     for name, contract in skill_catalog(catalog).items():
-        if name == 'bind_next_transfer':
-            continue  # Only the from_task compiler may introduce a phase boundary.
         variant = deepcopy(skill_base)
         variant['properties']['skill'] = {'type': 'string', 'const': name}
         arguments = deepcopy(argument_schema(contract))
@@ -489,6 +488,8 @@ def response_schema(model, catalog):
             mode['enum'] = ['surface_setdown', 'container_release']
             mode.pop('default', None)
         if name == 'identify_destination':
+            # The reserved demo mode can only come from the reviewed template.
+            variant['properties']['arguments']['properties']['placement_mode'] = {'type': 'string', 'const': 'configured_xy'}
             destination_variants = []
             for kind, mode in (('support_region', 'surface_setdown'), ('container', 'container_release')):
                 destination_arguments = deepcopy(variant['properties']['arguments'])

@@ -1,34 +1,44 @@
+import { SUCCESS_STATUSES } from '../../shared/failure-report.js';
 import { failureSourceLabel } from '../../shared/api.js';
 import { scopeName, skillName } from '../../task/action-names.js';
-import { archivedEntityLabels, displayEntityName, factSummary } from '../replay/replay-labels.js';
+import { archivedEntityLabels, displayEntityName, factSummary, sourceLabel, stationLabel } from '../replay/replay-labels.js';
+import { responseLink } from '../replay/replay-story.js';
 import { graphEvidence, scopeVisits, policyView, statusLabel, statusColor, recoveryEpisodes, runtimeRecoveryEpisodes } from './replay-graph-evidence.js';
-import { layoutGraph, NODE_WIDTH } from './replay-graph-layout.js';
-import { graphPanels } from './replay-graph-views.js';
-import { recoveryName, recoveryResult, renderRecoveryScope } from '../replay/replay-recovery.js';
+import { layoutGraph } from './replay-graph-layout.js';
+import { graphPanels, graphLayers, projectLayer } from './replay-graph-views.js';
+import { recoveryName, recoveryReason, recoveryResult, recoveryView } from '../replay/replay-recovery.js';
 
 const outcomeLabel = value => ({success: '成功', failure: '失败', unknown: '缺证',
-  empty: '无候选', yes: '成立', no: '不成立'})[value] ?? value;
+  empty: '无余件', yes: '成立', no: '不成立'})[value] ?? value;
 export function fitGraphCanvas(canvas, scale = null) {
   const svg = canvas.querySelector('svg');
-  if (!svg || !canvas.clientWidth || !canvas.clientHeight) return;
+  if (!svg || !canvas.clientWidth) return;
   const [, , width, height] = svg.getAttribute('viewBox').split(' ').map(Number);
-  const factor = scale ?? Math.min(1, (canvas.clientWidth - 16) / width);
+  const fit = Math.min(1.25, canvas.clientWidth / width);
+  const factor = scale === 'fit' ? fit : scale ?? Math.max(.74, fit);
   svg.setAttribute('width', width * factor); svg.setAttribute('height', height * factor);
   canvas.dataset.scale = String(factor);
   canvas.scrollTop = canvas.scrollLeft = 0;
 }
 
-function labelLines(text) {
-  const lines = ['']; let units = 0;
-  for (const char of text) {
-    const size = char.charCodeAt(0) > 255 ? 2 : 1;
-    if (units + size > 26) { if (lines.length === 2) { lines[1] += '…'; break; } lines.push(''); units = 0; }
-    lines[lines.length - 1] += char; units += size;
+function shortLabel(text, limit) {
+  let result = '', units = 0;
+  for (const char of String(text ?? '')) {
+    units += char.charCodeAt(0) > 255 ? 2 : 1;
+    if (units > limit) return result.slice(0, -1) + '…';
+    result += char;
   }
-  return lines;
+  return result;
 }
 
-export function renderExecutableGraph(container, graph, events = null, skills = {}, selectedScope = graph.id, callSelections = {}, templates = {}) {
+const nodeTypes = {skill: 'Skill', subgraph: 'Subgraph', router: 'Router', end: '终点', checkpoint: '回执'};
+function visitSeconds(visit) {
+  if (!Number.isFinite(visit.start) || !Number.isFinite(visit.end) || visit.end < visit.start) return '—';
+  const elapsed = visit.end - visit.start;
+  return elapsed < 0.01 ? '<0.01' : elapsed.toFixed(2);
+}
+
+export function renderExecutableGraph(container, graph, events = null, skills = {}, selectedScope = graph.id, templates = {}) {
   container.replaceChildren();
   const document = container.ownerDocument;
   const html = (tag, text = '', className = '') => {
@@ -45,23 +55,81 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
   const templateFor = scope => scope.template_id ?? templates[scope.id]?.template;
   const scopeTitles = new Map(scopes.map(scope => [scope.id, scopeName(scope, templateFor(scope))]));
   const panels = graphPanels(graph, scopeTitles);
+  const layers = graphLayers(graph, evidence, panels);
+  const panelsByLayer = new Map();
+  function changeLayers(pick, direction = 0) {
+    const affected = new Set();
+    for (const layer of layers) {
+      const index = pick(layer);
+      if (index < 0 || index === layer.index) continue;
+      layer.index = index;
+      for (const update of panelsByLayer.get(layer)) affected.add(update);
+    }
+    for (const update of affected) update(direction);
+  }
+  // Select by event interval. A sibling Subgraph can run later in the same
+  // pass, and two different nodes can call the same Subgraph.
+  function selectInterval(start, end, direction) {
+    const overlaps = page => page.startEventId <= end && start <= page.endEventId;
+    const loop = layers.find(layer => layer.kind === 'loop' && layer.pages.some(overlaps));
+    const round = loop?.pages.find(overlaps);
+    changeLayers(layer => {
+      const index = layer.pages.findIndex(overlaps);
+      if (index >= 0 || !round || layer.kind === 'loop') return index;
+      return layer.pages.findIndex(page => page.startEventId >= round.startEventId && page.startEventId <= round.endEventId);
+    }, direction);
+  }
+  function selectVisit(visit) {
+    selectInterval(visit.eventId, visit.endEventId ?? visit.eventId, 0);
+  }
+  function turn(layer, step) {
+    const page = layer.pages[(layer.index + step + layer.pages.length) % layer.pages.length];
+    selectInterval(page.startEventId, page.endEventId, step);
+  }
+  function openChild(id, visit) {
+    // Drilling into the incoming path must not turn the parent back a page.
+    if (visit) changeLayers(layer => layer.kind === 'call' ? layer.pages.findIndex(page =>
+      page.startEventId >= visit.eventId && page.startEventId <= (visit.endEventId ?? visit.eventId)) : -1);
+    showScope(id);
+    container.querySelector('.graph-overview').scrollIntoView({block: 'nearest'});
+  }
+  const labels = new Map();
+  const definitionsById = new Map(scopes.map(scope => [scope.id, scope]));
+  function numberScope(scope) {
+    if (!scope || labels.has(scope.id)) return;
+    labels.set(scope.id, scope === graph ? 'Graph' : 'Subgraph ' + labels.size);
+    for (const node of scope.nodes) {
+      if (node.type === 'subgraph') numberScope(definitionsById.get(node.subgraph_id));
+    }
+  }
+  for (const scope of scopes) numberScope(scope);
+  const scopeOrder = [...labels.keys()];
+  panels.sort((a, b) => scopeOrder.indexOf(a.scopeId) - scopeOrder.indexOf(b.scopeId));
+  const caption = panel => (panel.category === 'recovery' ? '恢复 · ' : '') + labels.get(panel.scopeId)
+    + ' · ' + scopeTitles.get(panel.scopeId);
   function actionName(node, scope) {
     if (node.type === 'skill') return skillName(node.skill, {arguments: node.arguments, template_id: templateFor(scope)});
     if (node.type === 'subgraph') return scopeTitles.get(node.subgraph_id) ?? node.subgraph_id;
-    if (node.type === 'router') return node.rule === 'observation_pose' ? 'At View Pose?' : node.choices?.length ? 'Select Branch' : 'Check Visual Rule';
-    if (node.status === 'success') return scope === graph ? 'Task Done' : 'Done';
-    return node.status === 'failure' ? 'Failed' : 'Unconfirmed';
+    if (node.type === 'router') return node.rule === 'observation_pose' ? '在观测位？' : node.choices?.length ? '选择分支' : '视觉判断';
+    if (node.status === 'success') return scope === graph ? '完成' : '返回';
+    return node.status === 'failure' ? '失败' : '缺证';
   }
   const runtime = runtimeRecoveryEpisodes(events, evidence, graph.id);
   const forVisits = visits => runtime.filter(item => !item.nested && visits.includes(item.caller));
-  const buttons = new Map();
+  const scopeSelect = html('select');
+  scopeSelect.setAttribute('aria-label', '选择 Graph 层级');
   function showScope(id) {
     selectedScope = id;
     container.dispatchEvent(new CustomEvent('replay-scope', {bubbles:true, detail:id}));
     for (const section of container.querySelectorAll('.graph-scope')) section.hidden = id !== 'all' && section.dataset.scopeId !== id;
-    for (const [key, button] of buttons) button.setAttribute('aria-pressed', String(key === id));
-    for (const canvas of container.querySelectorAll('.graph-scope:not([hidden]) .policy-canvas'))
+    scopeSelect.value = id;
+    const diagrams = [...container.querySelectorAll('.graph-scope:not([hidden]) .policy-canvas > svg')];
+    const width = Math.max(890, ...diagrams.map(svg => Number(svg.dataset.contentWidth)));
+    for (const svg of diagrams) {
+      svg.viewBox.baseVal.width = width;
+      const canvas = svg.parentElement;
       requestAnimationFrame(() => fitGraphCanvas(canvas));
+    }
   }
   function openRecovery(id) {
     showScope(id);
@@ -69,38 +137,58 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
       ?.scrollIntoView({block: 'start'});
   }
   if (selectedScope !== 'all' && ![...panels, ...runtime].some(panel => panel.id === selectedScope)) selectedScope = graph.id;
-  const counts = {nodes:scopes.reduce((sum, scope) => sum + scope.nodes.length, 0),
-    edges:scopes.reduce((sum, scope) => sum + scope.edges.length, 0)};
-  container.append(html('p', `完整编排：${counts.nodes} 节点 / ${counts.edges} 条边 / ${graph.subgraphs.length} 个子图。`, 'graph-view-note'));
-  const expandAll = html('button', '展开全部子图', 'button');
-  expandAll.addEventListener('click', () => showScope('all')); container.append(expandAll);
   const final = evidence.runEnd;
-  container.append(html('p', final ? `任务最终结果：${final.status === 'succeeded' ? '已完成' : '未完成 / 已停止'}`
-    : events?.length ? '尚无任务结束记录。节点结果不代表整个任务结果。' : '编排预览：尚未执行。', 'graph-run-result'));
-  if (events?.length) container.append(html('p', '已记录运行时失败恢复 ' + runtime.length + ' 次', 'graph-view-note'));
-  if (final?.error) {
-    const detail = html('details'); detail.append(html('summary', '停止原因'), html('p', [failureSourceLabel(final.failure_source), final.error].filter(Boolean).join(' · '))); container.append(detail);
+  const navigation = html('div', '', 'graph-overview');
+  const addOption = (id, title) => {
+    const option = html('option', title);
+    option.value = id;
+    scopeSelect.append(option);
+  };
+  addOption('all', '全部层级');
+  for (const panel of panels) addOption(panel.id, caption(panel));
+  for (const item of runtime) addOption(item.id, recoveryName(item.entry.data.kind) + ' ' + item.number);
+  scopeSelect.addEventListener('change', () => showScope(scopeSelect.value));
+  if (panels.length + runtime.length > 1) navigation.append(scopeSelect);
+  const legend = svgElement('svg', {class: 'graph-key', width: 508, height: 26, viewBox: '0 0 508 26',
+    'aria-label': '节点类型与转移路径', 'font-size': 15, fill: '#c7d7e7'});
+  const keys = [[nodeTypes.skill, '#75baff', 1], [nodeTypes.subgraph, '#b79afc', 68], ['判断', '#7ededc', 178],
+    ['已走', '#58d6a9', 245], ['失败', '#ff808c', 312], ['缺证', '#ffc575', 379], ['未走', '#92a6bc', 446]];
+  for (const [i, [name, color, x]] of keys.entries()) {
+    const key = svgElement('g', {transform: `translate(${x} 0)`});
+    const symbol = {stroke: color, 'stroke-width': 2, fill: color, 'fill-opacity': .15};
+    if (i < 2) key.append(svgElement('rect', {...symbol, x: 1, y: 8, width: 16, height: 10, rx: 2}));
+    else if (i === 2) key.append(svgElement('path', {...symbol, d: 'M0 13 L9 6 L18 13 L9 20 Z'}));
+    else key.append(svgElement('path', {...symbol, d: 'M0 13 H20', 'stroke-width': 3,
+      'stroke-dasharray': name === '未走' ? '5 3' : 'none'}));
+    key.append(svgElement('text', {x: 25, y: 18}, name));
+    legend.append(key);
   }
+  navigation.append(legend);
+  const summary = html('details', '', 'graph-summary');
+  const result = final ? (SUCCESS_STATUSES.has(final.status) ? '任务成功' : '任务未完成') : events?.length ? '执行记录' : '编排预览';
+  summary.append(html('summary', result + (runtime.length ? ' · 恢复 ' + runtime.length + ' 次' : '')));
+  const count = field => scopes.reduce((sum, scope) => sum + scope[field].length, 0);
+  summary.append(html('p', `${count('nodes')} 个节点 · ${count('edges')} 条边 · ${graph.subgraphs.length} 个 Subgraph`));
+  if (final?.error) summary.append(html('p', [failureSourceLabel(final.failure_source), final.error].filter(Boolean).join(' · ')));
   const recoveries = recoveryEpisodes(graph, evidence, panels);
   const recoverySummary = html('section', '', 'graph-recovery-summary');
-  recoverySummary.append(html('h3', `图内失败分支 · ${recoveries.length} 次`));
-  if (!recoveries.length) recoverySummary.append(html('p', '没有记录到进入恢复分支的实际转移。已编排的备选分支仍在下方保留。'));
+  if (recoveries.length) recoverySummary.append(html('h3', `图内失败分支 · ${recoveries.length} 次`));
   const definitions = new Map(scopes.flatMap(scope => scope.nodes.map(node => [`${scope.id}:${node.id}`, node])));
   function visitButton(visit, prefix = '') {
     const node = definitions.get(`${visit.scopeId}:${visit.nodeId}`);
     const panel = node && panels.find(item => item.scopeId === visit.scopeId && item.nodes.some(value => value.id === visit.nodeId));
-    const label = node ? actionName(node, scopes.find(s => s.id === visit.scopeId)) : `${visit.scopeId} / ${visit.nodeId}（归档事件）`;
-    const button = html('button', `${prefix}${label} · ${statusLabel(visit.status)}`, 'graph-recovery-step');
+    const label = node ? actionName(node, definitionsById.get(visit.scopeId)) : `归档事件 #${visit.eventId}`;
+    const button = html('button', prefix + label, 'graph-visit-node');
     button.disabled = !panel;
-    button.style.borderColor = statusColor(visit.status);
-    button.title = `${visit.scopeId} / ${visit.nodeId} · 实际次序 #${visit.order}`;
+    button.title = `第 ${visit.order} 次节点调用 · ${statusLabel(visit.status)}`;
     button.addEventListener('click', () => {
       if (!panel) return;
-      renderExecutableGraph(container, graph, events, skills, panel.id,
-        {...callSelections, [visit.scopeId]: visit.scopeCallId ?? 'all'}, templates);
+      selectVisit(visit);
+      showScope(panel.id);
       const section = container.querySelector('.graph-scope:not([hidden])');
       section?.scrollIntoView({block: 'start', behavior: 'smooth'});
       const target = [...(section?.querySelectorAll('[data-node-id]') ?? [])].find(item => item.dataset.nodeId === visit.nodeId);
+      target?.focus({preventScroll: true});
       target?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
     });
     return button;
@@ -118,8 +206,8 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
       if (node.type === 'end') continue;
       const step = html('div');
       step.append(html('span', '→', 'graph-recovery-arrow'), visitButton(visit,
-        node.type === 'subgraph' ? '进入子图：' : node.type === 'router' ? '选择分支：' : ''));
-      if (node.type === 'router' && visit.edge) step.append(html('small', `选择 ${visit.edge.on}`));
+        node.type === 'subgraph' ? '进入 Subgraph · ' : node.type === 'router' ? '选择分支 · ' : ''));
+      if (node.type === 'router' && visit.edge) step.append(html('small', `选择${outcomeLabel(visit.edge.on)}`));
       steps.append(step);
     }
     card.append(steps);
@@ -127,138 +215,392 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
     if (episode.returnVisit?.status === 'failure') card.append(html('p', '恢复路径已执行并返回；返回后的节点失败。', 'graph-recovery-reason'));
     recoverySummary.append(card);
   }
-  if (recoveries.length || panels.some(panel => panel.category === 'recovery')) container.append(recoverySummary);
-  container.append(html('p', '每个框代表一个节点。虚线表示正常路线，灰色节点尚未执行。', 'graph-legend'));
-  const legend = html('div', '', 'graph-key');
-  for (const [title, entries] of [
-    ['最近一次节点结果', [['成功 / yes', 'success'], ['本次失败', 'failure'], ['证据不足 / 中断', 'unknown'], ['执行中', 'running'], ['判断 no', 'no'], ['未执行', 'pending']]],
-    ['路线', [['虚线：正常路线', 'pending', 'dashed'], ['×次数：实际走过', 'success', 'dashed'], ['→编号：分支 / 回跳', 'unknown']]],
-  ]) {
-    const row = html('div'); row.append(html('strong', title));
-    for (const [label, status, line] of entries) {
-      const item = html('span', label);
-      if (status) { const swatch = html('i'); swatch.style.borderColor = statusColor(status); swatch.className = line ? `graph-key-line ${line}` : 'graph-key-swatch'; item.append(swatch); }
-      row.append(item);
-    }
-    legend.append(row);
-  }
-  container.append(legend, html('p', '选择节点可查看当时的问题、参数、执行记录和出入边。', 'graph-view-note'));
+  if (recoveries.length) summary.append(recoverySummary);
+  navigation.append(summary);
+  container.append(navigation);
 
-  const navigation = html('nav', '', 'graph-scope-navigation');
-  navigation.setAttribute('aria-label', '任务图层级');
-  for (const [category, title] of [['root', '主图'], ['task', '任务子图'], ['recovery', '失败处理 / 恢复']]) {
-    const group = html('div', '', `graph-navigation-group graph-navigation-${category}`);
-    group.append(html('h4', title));
-    const matches = panels.filter(panel => panel.category === category);
-    if (category === 'recovery' && !matches.length && !runtime.length) continue;
-    const options = html('div', '', 'graph-navigation-options'); group.append(options);
-    for (const panel of matches) {
-      const button = html('button', '', 'graph-scope-button');
-      const visits = scopeVisits(evidence, panel.scopeId).filter(visit => panel.nodes.some(node => node.id === visit.nodeId));
-      button.append(html('strong', panel.title), html('span', `${panel.nodes.length} 节点 · 累计执行 ${visits.length} 次`));
-      button.title = [panel.scopeId, templates[panel.scopeId]?.template].filter(Boolean).join(' · ');
-      button.addEventListener('click', () => showScope(panel.id)); buttons.set(panel.id, button); options.append(button);
-    }
-    if (category === 'recovery') for (const item of runtime) {
-      const data = item.entry.data, button = html('button', '', 'graph-scope-button');
-      button.dataset.recoveryId = item.id;
-      const target = data.target_id == null ? '' : '物体 #' + data.target_id + ' · ';
-      button.append(html('strong', '恢复 ' + item.number + ' · ' + recoveryName(data.kind)),
-        html('span', target + skillName(data.skill) + ' · ' + recoveryResult(item, Boolean(final))),
-        html('span', (item.nested ? '嵌套调用 · ' : '') + data.reason + ' · #' + item.entry.id));
-      button.addEventListener('click', () => openRecovery(item.id)); buttons.set(item.id, button); options.append(button);
-    }
-    if (!options.childElementCount) group.append(html('p', '未编排', 'graph-view-note'));
-    navigation.append(group);
+  function createPanel(id, title, count) {
+    const section = html('section', '', 'graph-scope');
+    section.dataset.scopeId = id;
+    const heading = html('div', '', 'graph-heading');
+    const records = html('details', '', 'graph-records');
+    records.append(html('summary', `节点记录 · ${count}`));
+    heading.append(html('h3', title), records);
+    const selection = html('details', '', 'graph-node-inspector');
+    selection.setAttribute('aria-live', 'polite');
+    selection.hidden = true;
+    const selectionTitle = html('summary', '节点详情'), information = html('div');
+    selection.append(selectionTitle, information);
+    section.append(heading);
+    return {section, heading, records, selection, selectionTitle, information};
   }
-  container.insertBefore(navigation, legend);
+
+  const runId = container.dataset.runId;
+  const responses = id => evidence.responses.get(id) ?? [];
+  function appendRequests(row, invocationId, end, original = false) {
+    for (const {call, reused} of responses(invocationId)) {
+      const prefix = original ? '原请求' : call.t_s > end ? '异步 Responses' : 'Responses';
+      row.append(' · ', responseLink(document, runId, call, {prefix, reused}));
+    }
+  }
+
+  function nodeNotes(node, visit) {
+    const notes = [], {step} = node;
+    if (node.history && node.type === 'subgraph') notes.push({text: labels.get(node.subgraph_id)});
+    if (visit && ['skill', 'subgraph'].includes(node.type)) {
+      const time = visitSeconds(visit);
+      if (time !== '—') notes.push({text: time + ' 秒'});
+    } else if (Number.isFinite(step?.end?.data.duration_s)) {
+      notes.push({text: step.end.data.duration_s.toFixed(2) + ' 秒'});
+    }
+    for (const {call, reused} of responses(visit?.invocationId ?? step?.event.invocation_id)) {
+      const source = call.data.model_call?.skill === 'verify_placement' ? '复用验放' : '复用结果';
+      const label = reused ? source : node.event?.kind === 'recovery_enter' ? '原请求' : 'Responses';
+      notes.push({text: label + ' #' + call.id, color: reused ? '#c1cfe1' : '#82ece2'});
+    }
+    if (visit) {
+      if (visit.station) notes.push({text: {REMOVED: 'A 位已清空', PRESENT: 'A 位被占用', UNKNOWN: 'A 位缺证'}[visit.station.state]});
+      if (forVisits([visit]).length) notes.push({text: '含恢复', color: '#ffc575'});
+      if (['failure', 'unknown', 'interrupted', 'running'].includes(visit.status))
+        notes.push({text: statusLabel(visit.status), color: statusColor(visit.status)});
+    } else if (node.note) notes.push({text: node.note});
+    return notes;
+  }
+
+  function flowLayout(view) {
+    for (const node of view.nodes) {
+      const visits = node.history?.length ? node.history : [node.visit];
+      node.noteCount = Math.max(...visits.map(visit => nodeNotes(node, visit).length));
+    }
+    return layoutGraph(view);
+  }
+
+  function drawStack(svg, layer, frame) {
+    const {x, y, width, height, depth} = frame;
+    const count = layer.pages.length, loop = layer.kind === 'loop';
+    const stack = svgElement('g', {'data-stack': layer.kind, role: 'group', style: 'cursor:pointer'});
+    const face = svgElement('g', {class: 'graph-sheet'});
+    const accent = loop ? '#6edbc7' : '#bca6ff';
+    const edge = loop ? '#428c89' : '#7965ae';
+    for (let i = count - 1; i > 0; i--) {
+      const offset = i * depth / (count - 1);
+      stack.append(svgElement('rect', {x: x + offset, y: y + offset, width, height, rx: 11,
+        fill: loop ? '#173540' : '#282641', stroke: edge, 'stroke-width': 1.4, 'data-sheet-back': i}));
+    }
+    face.append(svgElement('rect', {x, y, width, height, rx: 11, fill: '#132639', stroke: edge, 'stroke-width': 1.5}));
+    const label = svgElement('text', {x: x + width - 82, y: y + 26, fill: accent, 'font-size': 15,
+      'font-weight': 600, 'text-anchor': 'end', 'aria-live': 'polite'});
+    stack.append(face, label);
+    for (const step of [-1, 1]) {
+      const name = loop ? (step < 0 ? '上一轮' : '下一轮') : (step < 0 ? '上一次调用' : '下一次调用');
+      const button = svgElement('g', {role: 'button', tabindex: 0, 'aria-label': name, 'data-turn': step,
+        transform: `translate(${x + width - (step < 0 ? 56 : 22)} ${y + 21})`});
+      button.append(svgElement('title', {}, name),
+        svgElement('rect', {x: -14, y: -14, width: 28, height: 28, rx: 6, stroke: edge, fill: '#102032'}),
+        svgElement('path', {d: 'M-2 -5 L3 0 L-2 5', transform: 'scale(' + step + ' 1)', fill: 'none',
+          stroke: accent, 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}));
+      stack.append(button);
+    }
+    stack.addEventListener('click', event => {
+      if (event.target.closest('[data-node-id],.graph-edge')) return;
+      turn(layer, Number(event.target.closest('[data-turn]')?.dataset.turn ?? 1));
+    });
+    stack.addEventListener('keydown', event => {
+      const step = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1
+        : ['Enter', ' '].includes(event.key) && Number(event.target.closest('[data-turn]')?.dataset.turn);
+      if (step) { event.preventDefault(); turn(layer, step); }
+    });
+    svg.append(stack);
+    function showPage(direction) {
+      const page = layer.index + 1;
+      if (stack.dataset.page === String(page)) return;
+      stack.dataset.page = page;
+      label.textContent = (loop ? '循环 ' : '调用 ') + page + ' / ' + count;
+      stack.setAttribute('aria-label', label.textContent);
+      if (!direction || stack.closest('[hidden]') || document.defaultView.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      // The outgoing sheet is visual only. The live nodes and keyboard focus stay in place.
+      const previous = face.cloneNode(true);
+      previous.setAttribute('aria-hidden', 'true');
+      previous.setAttribute('pointer-events', 'none');
+      previous.querySelectorAll('[tabindex]').forEach(item => item.removeAttribute('tabindex'));
+      face.after(previous);
+      const back = 'translate(10px, 10px) scale(.985)', raised = 'translate(-8px, -14px) scale(1.04)';
+      const timing = {duration: 340, easing: 'cubic-bezier(.2,.7,.25,1)'};
+      previous.animate([{opacity: 1}, {opacity: 0, transform: direction > 0 ? raised : back}], timing)
+        .onfinish = () => previous.remove();
+      face.animate([{opacity: .35, transform: direction > 0 ? back : raised}, {opacity: 1, transform: 'none'}], timing);
+    }
+    return {face, showPage};
+  }
+
+  function drawFlow({ui, index, view, layout, byId, nodeName, choose}) {
+    const {section, selection} = ui;
+    const {positions, width, height, routes} = layout;
+    const scroll = html('div', '', 'policy-canvas');
+    const svg = svgElement('svg', {viewBox: `0 0 ${width} ${height}`, 'data-content-width': width, width, height,
+      role: 'group', 'aria-label': ui.heading.querySelector('h3').textContent});
+    let pinnedNode = null;
+    function focusEdges(id) {
+      svg.classList.toggle('has-edge-focus', Boolean(id));
+      for (const group of svg.querySelectorAll('.graph-edge')) {
+        const related = group.dataset.source === id || group.dataset.target === id;
+        group.classList.toggle('edge-focused', related);
+      }
+    }
+    const defs = svgElement('defs');
+    svg.append(defs);
+    const arrow = color => {
+      const id = 'edge-' + index + '-' + color.slice(1);
+      if (!defs.querySelector('#' + id)) {
+        const marker = svgElement('marker', {id, markerWidth: 9, markerHeight: 9, refX: 8, refY: 4.5,
+          orient: 'auto', markerUnits: 'userSpaceOnUse'});
+        marker.append(svgElement('path', {d: 'M0 0 L9 4.5 L0 9 Z', fill: color}));
+        defs.append(marker);
+      }
+      return 'url(#' + id + ')';
+    };
+    const stacks = new Map(), updates = [];
+    for (const [layer, frame] of layout.frames) stacks.set(layer, drawStack(svg, layer, frame));
+    function surface(id, target = id) {
+      for (const [layer, {face}] of stacks) if (layer.ids.has(id) && layer.ids.has(target)) return face;
+      return svg;
+    }
+
+    const connections = html('div', '', 'graph-boundaries');
+    // Keep the path selected on this sheet above shared exits.
+    for (const edge of view.edges) {
+      const route = routes.get(edge.id), target = byId.get(edge.target);
+      if (!target) continue;
+      const condition = outcomeLabel(edge.on);
+      if (!route) {
+        const jump = html('button', `${nodeName(byId.get(edge.source))} · ${condition} → ${nodeName(target)}`, 'graph-visit-node');
+        jump.addEventListener('click', () => choose(target));
+        connections.append(jump);
+        continue;
+      }
+      const outcome = route.exit ? target.status : edge.on;
+      const group = svgElement('g', {class: 'graph-edge', 'data-source': edge.source, 'data-target': edge.target});
+      const line = svgElement('path', {d: route.d, fill: 'none', 'stroke-linejoin': 'round'});
+      const path = nodeName(byId.get(edge.source)) + ' → ' + nodeName(target);
+      if (edge.authoredId != null) line.dataset.edgeId = edge.authoredId;
+      line.append(svgElement('title', {}, edge.authoredId == null ? path + ' · 实际顺序'
+        : `${path} · ${condition} · 累计通过 ${edge.traversals} 次 · 上限 ${edge.max_traversals} 次`));
+      group.append(line);
+      if (edge.on && !route.exit && edge.on !== 'success') {
+        const label = ({yes: '是', no: '否', empty: route.long ? '无余件' : '空'})[edge.on] ?? shortLabel(condition, 8);
+        group.append(svgElement('text', {x: route.x, y: route.y, 'font-size': 14, 'text-anchor': 'middle',
+          'paint-order': 'stroke', stroke: '#101d2b', 'stroke-width': 4}, label));
+      }
+      const plane = surface(edge.source, edge.target);
+      plane.append(group);
+      updates.push(() => {
+        const used = edge.used ?? edge.traversals > 0;
+        const color = outcome === 'failure' ? (used ? '#ff808c' : '#945465')
+          : outcome === 'unknown' ? (used ? '#ffd07b' : '#92744d') : (used ? '#58d6a9' : '#73899e');
+        group.setAttribute('display', edge.hidden ? 'none' : 'inline');
+        group.setAttribute('fill', used ? color : '#b2c4d6');
+        line.setAttribute('stroke', color);
+        line.setAttribute('stroke-width', used ? 2.8 : 1.3);
+        line.setAttribute('stroke-dasharray', used ? 'none' : '5 5');
+        line.setAttribute('marker-end', arrow(color));
+        line.dataset.traversals = edge.used == null ? edge.traversals : Number(used);
+        if (used) plane.insertBefore(group, plane.querySelector(':scope > [data-node-id]'));
+      });
+    }
+    function paintNode(node, group) {
+      const p = positions.get(node.id);
+      const {x: left, y: top, height} = p;
+      const {visit} = node;
+      const notes = nodeNotes(node, visit);
+      const status = node.history ? visit?.status ?? 'pending' : node.status;
+      const active = !node.history || visit?.eventId != null;
+      const end = node.type === 'end', check = node.type === 'router' || node.type === 'checkpoint';
+      const success = node.status === 'success' || node.status === 'empty';
+      const [accent, background] = end
+        ? success ? ['#5addaa','#113932'] : node.status === 'failure' ? ['#ff8691','#402531'] : ['#ffc575','#3a3024']
+        : node.type === 'subgraph' ? ['#b79afc','#30284d'] : check ? ['#7ededc','#173939'] : ['#75baff','#162f4c'];
+      const failed = ['failure', 'unknown', 'interrupted'].includes(status);
+      const border = failed ? statusColor(status) : accent;
+      group.dataset.nodeStatus = status;
+      if (visit?.eventId != null) group.dataset.visitId = visit.eventId;
+      else delete group.dataset.visitId;
+      const detail = [nodeName(node), nodeTypes[node.type], node.skill,
+        !active && node.history.length ? '其他层已执行' : statusLabel(status),
+        node.event && '事件 #' + node.event.id, ...notes.map(note => note.text)].filter(Boolean).join(' · ');
+      group.setAttribute('aria-label', detail);
+      group.replaceChildren(svgElement('title', {}, detail));
+      const x = left + p.width / 2, y = top + height / 2;
+      const fill = failed && !end ? (status === 'failure' ? '#39262f' : '#3a3024') : background;
+      const shape = {fill: active ? fill : '#142232',
+        stroke: border, 'stroke-width': failed ? 3 : 1.8, 'stroke-opacity': active || !events ? 1 : .6,
+        'stroke-dasharray': active || !events ? 'none' : '5 3'};
+      const bottom = top + height;
+      group.append(check
+        ? svgElement('polygon', {...shape, points: `${left},${y} ${x},${top - 3} ${left + p.width},${y} ${x},${bottom + 3}`})
+        : svgElement('rect', {...shape, x: left, y: top, width: p.width, height: bottom - top, rx: end ? height / 2 : 8}));
+      const text = (value, baseline, size, fill, weight = 500) => {
+        const label = svgElement('text', {x, y: baseline, 'text-anchor': 'middle', 'font-size': size, 'font-weight': weight, fill}, value);
+        group.append(label);
+      };
+      const ink = active || !events ? '#f2f8ff' : '#b0c1d1';
+      const name = nodeName(node);
+      if (end) {
+        const prefix = success ? (active ? '✓ ' : '') : node.status === 'failure' ? '× ' : '? ';
+        text(prefix + name, y + 6, name.length > 3 ? 15 : 17, accent, 600);
+      } else if (check) {
+        const label = node.rule === 'observation_pose' ? '在位？' : name;
+        text(label, y + 5, label.length > 3 ? 15 : 16, ink, 600);
+      } else {
+        const baseline = y + 5 - 9 * notes.length;
+        text(shortLabel(name, 12), baseline, name.length > 5 ? 16 : 18, ink, 600);
+        for (const [i, note] of notes.entries())
+          text(note.text, baseline + (i + 1) * 18, 13, note.color ?? (failed ? border : accent));
+      }
+    }
+    for (const node of view.nodes) {
+      const child = node.child ?? definitionsById.get(node.subgraph_id);
+      const group = svgElement('g', {tabindex: 0, role: 'button', style: 'cursor:pointer',
+        'data-node-id': node.id, 'data-node-number': positions.get(node.id).number});
+      if (node.event) group.dataset.recoveryEvent = node.id;
+      updates.push(() => paintNode(node, group));
+      group.addEventListener('pointerenter', () => focusEdges(node.id));
+      group.addEventListener('pointerleave', () => focusEdges(pinnedNode));
+      group.addEventListener('focus', () => focusEdges(node.id));
+      group.addEventListener('blur', () => focusEdges(pinnedNode));
+      const activate = () => {
+        if (!node.visit && node.history?.length) selectVisit(node.history.at(-1));
+        const visit = node.visit;
+        if (child) { openChild(child.id, visit); return; }
+        pinnedNode = node.id;
+        focusEdges(node.id);
+        choose(byId.get(node.id), view.layers?.length ? visit : null);
+        selection.scrollTop = 0;
+        selection.scrollIntoView({block: 'nearest'});
+      };
+      group.addEventListener('click', event => { event.stopPropagation(); activate(); });
+      group.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {event.preventDefault(); activate();}
+      });
+      surface(node.id).append(group);
+    }
+    function refresh(direction) {
+      for (const stack of stacks.values()) stack.showPage(direction);
+      if (stacks.size) projectLayer(view);
+      for (const update of updates) update();
+      selection.hidden = true;
+      selection.open = false;
+      pinnedNode = null;
+      focusEdges(null);
+    }
+    for (const layer of stacks.keys()) {
+      if (!panelsByLayer.has(layer)) panelsByLayer.set(layer, []);
+      panelsByLayer.get(layer).push(refresh);
+    }
+    refresh(0);
+    if (connections.childElementCount) section.append(connections);
+    scroll.append(svg); section.append(scroll);
+    let drag = null;
+    scroll.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || event.target.closest('[data-node-id],[data-turn]')) return;
+      pinnedNode = null; focusEdges(null);
+      drag = {x: event.clientX, y: event.clientY, left: scroll.scrollLeft, top: scroll.scrollTop};
+    });
+    scroll.addEventListener('pointermove', event => {
+      if (!drag || !event.buttons) return;
+      // Leave a click on a sheet intact until the gesture becomes a pan.
+      const dx = drag.x - event.clientX, dy = drag.y - event.clientY;
+      if (!scroll.hasPointerCapture(event.pointerId)) {
+        if (Math.hypot(dx, dy) < 4) return;
+        scroll.setPointerCapture(event.pointerId);
+      }
+      scroll.scrollLeft = drag.left + dx;
+      scroll.scrollTop = drag.top + dy;
+    });
+    scroll.addEventListener('pointerup', () => { drag = null; });
+    scroll.addEventListener('pointercancel', () => { drag = null; });
+    section.append(selection);
+    container.append(section);
+  }
+
   for (const [index, panel] of panels.entries()) {
-    const scope = scopes.find(item => item.id === panel.scopeId);
+    const scope = definitionsById.get(panel.scopeId);
     const nodeName = node => actionName(node, scope);
-    const calls = evidence.calls.get(scope.id) ?? [];
-    const selectionId = callSelections[scope.id] ?? calls.at(-1)?.id;
-    const call = calls.find(item => item.id === selectionId) ?? null;
-    const fullView = policyView(scope, evidence, call);
+    const fullView = policyView(scope, evidence);
     const ids = new Set(panel.nodes.map(node => node.id));
     const view = {...fullView, entry: panel.entry, entries: panel.entries, category: panel.category,
+      layers: layers.filter(layer => layer.scopeId === scope.id),
       nodes: fullView.nodes.filter(node => ids.has(node.id)),
       edges: fullView.edges.filter(edge => ids.has(edge.source)).map(edge => ({...edge,
         normal: edge.normal || panel.category !== 'recovery' && !['failure', 'unknown'].includes(edge.on)}))};
-    const { positions, width, height, routes, bands, connections } = layoutGraph(view);
-    const visits = scopeVisits(evidence, scope.id, call).filter(visit => ids.has(visit.nodeId));
+    const layout = flowLayout(view);
+    const {positions} = layout;
+    const visits = scopeVisits(evidence, scope.id).filter(visit => ids.has(visit.nodeId));
     const byId = new Map(scope.nodes.map(node => [node.id, node]));
-    const section = html('section', '', 'graph-scope');
-    section.setAttribute('data-scope-id', panel.id);
-    section.append(html('h3', `${panel.title} · 本视图 ${view.nodes.length} 节点 · ${call ? `第 ${call.number} 次调用` : '累计记录'}`));
+    const ui = createPanel(panel.id, caption(panel), visits.length);
+    const {heading, records, selection, selectionTitle, information} = ui;
+    if (panel.id === graph.id && evidence.compile) {
+      const link = responseLink(document, runId, evidence.compile, {prefix: 'Responses'});
+      link.className = 'graph-compile';
+      heading.querySelector('h3').after(link);
+    }
     if (templateFor(scope)) {
       const detail = html('details');
-      detail.append(html('summary', '模板与输入'), html('p', templateFor(scope)));
+      detail.append(html('summary', '固定 Subgraph 与输入'), html('p', templateFor(scope)));
       if (templates[scope.id]) detail.append(html('pre', JSON.stringify(templates[scope.id].arguments, null, 2)));
-      section.append(detail);
+      records.append(detail);
     }
-    section.append(html('p', `${scope.nodes.length} 个节点 · ${scope.edges.length} 条边`
-      + (panel.category === 'recovery' ? '此归档保留了当时编排的失败处理。' : '')
-      + (panel.sharedWithRecovery ? '此子图也被恢复路径复用。' : ''), 'graph-view-note'));
-    if (calls.length > 1) {
-      const picker = html('select'); picker.setAttribute('aria-label', '子图调用记录');
-      for (const item of calls) {
-        const option = html('option', `第 ${item.number} 次调用 · ${statusLabel(item.status)}`); option.value = item.id; picker.append(option);
-      }
-      const all = html('option', '全部调用（累计）'); all.value = 'all'; picker.append(all); picker.value = call?.id ?? 'all';
-      picker.addEventListener('change', () => renderExecutableGraph(container, graph, events, skills, panel.id,
-        {...callSelections, [scope.id]: picker.value}, templates)); section.append(picker);
-    }
-    if (!visits.length) section.append(html('p', '暂无执行记录；以下保留完整编排。', 'graph-view-note'));
-    const lastOperation = visits.findLast(visit => positions.has(visit.nodeId) && byId.has(visit.nodeId) && byId.get(visit.nodeId).type !== 'end');
-    if (lastOperation) {
-      const latestNode = byId.get(lastOperation.nodeId), next = lastOperation.edge?.target;
-      section.append(html('p', `本图最近执行：${positions.get(lastOperation.nodeId).number} · ${nodeName(latestNode)} · ${statusLabel(lastOperation.status)}。`
-        + (next ? positions.has(next) ? `之后转至节点 ${positions.get(next).number}。` : '之后转入另一视图中的节点。' : '')
-        + `尚未执行 ${view.nodes.filter(node => !node.history.length).length} 个节点（包含备选分支）。`, 'graph-view-note'));
-    }
-    const toolbar = html('div', '', 'actions graph-local-controls');
-    for (const [label, factor] of [['＋', 1.2], ['−', 1 / 1.2]]) {
-      const button = html('button', label, 'button');
-      button.setAttribute('aria-label', factor > 1 ? '放大当前子图' : '缩小当前子图');
-      button.addEventListener('click', () => {
-        const canvas = section.querySelector('.policy-canvas');
-        fitGraphCanvas(canvas, Math.min(2, Math.max(.1, Number(canvas.dataset.scale ?? 1) * factor)));
-      });
-      toolbar.append(button);
-    }
-    for (const [label, scale] of [['适应宽度', null], ['100%', 1]]) {
-      const button = html('button', label, 'button');
-      button.addEventListener('click', () => fitGraphCanvas(section.querySelector('.policy-canvas'), scale)); toolbar.append(button);
-    }
-    section.append(toolbar);
     if (scope.input_id) {
       const owner = html('details', '', 'graph-owner');
       owner.append(html('summary', '物体任务与技术标识'), html('p',
-        `来源 ${displayEntityName(scope.task?.source_ref, names, '未指定')} → 目的地 ${displayEntityName(scope.task?.destination_ref, names, '未指定')}；处理 ${scope.task?.processing?.join(', ') || '搬运'}；永久 ID ${scope.input_id}`)); section.append(owner);
+        `来源 ${displayEntityName(scope.task?.source_ref, names, '未指定')} → 目的地 ${displayEntityName(scope.task?.destination_ref, names, '未指定')} · 处理 ${scope.task?.processing?.join('、') || '搬运'} · 永久编号 ${scope.input_id}`)); records.append(owner);
     }
 
-    const selection = html('details', '', 'graph-node-inspector'); selection.hidden = true;
-    const selectionTitle = html('summary', 'node 详情'); const information = html('div'); selection.append(selectionTitle, information);
     function navigateToNode(node) {
       const destination = panels.find(item => item.scopeId === scope.id && item.nodes.some(value => value.id === node.id));
       if (!destination) return;
-      renderExecutableGraph(container, graph, events, skills, destination.id,
-        {...callSelections, [scope.id]: call?.id ?? 'all'}, templates);
-      const element = [...container.querySelectorAll('[data-node-id]')].find(item => item.dataset.nodeId === node.id);
+      showScope(destination.id);
+      const element = [...container.querySelectorAll('.graph-scope:not([hidden]) [data-node-id]')].find(item => item.dataset.nodeId === node.id);
       element?.scrollIntoView({block: 'center', behavior: 'smooth'}); element?.focus({preventScroll: true});
     }
-    function choose(node) {
+    function choose(node, selectedVisit = null) {
       if (!positions.has(node.id)) { navigateToNode(node); return; }
       selection.hidden = false; selection.open = true; information.replaceChildren();
       const history = view.nodes.find(item => item.id === node.id)?.history ?? [];
+      const shown = selectedVisit ? [selectedVisit] : history;
       selectionTitle.textContent = `节点 ${positions.get(node.id).number} · ${nodeName(node)}`;
-      information.append(html('p', `类型：${node.type === 'subgraph' ? '调用 subgraph 的 node' : node.type}；实际调用 ${history.length} 次；最近结果：${statusLabel(history.at(-1)?.status ?? 'pending')}；历史失败 ${history.filter(visit => visit.status === 'failure').length} 次、缺证 ${history.filter(visit => visit.status === 'unknown').length} 次。`));
-      for (const recovery of forVisits(history)) {
-        const button = html('button', '查看恢复 ' + recovery.number + ' · ' + recoveryName(recovery.entry.data.kind), 'button');
-        button.addEventListener('click', () => openRecovery(recovery.id));
-        information.append(button);
+      const counts = ['failure', 'unknown'].map(status => history.filter(visit => visit.status === status).length);
+      information.append(html('p', [nodeTypes[node.type], node.skill, '累计调用 ' + history.length + ' 次',
+        !selectedVisit && history.length && '最近一次' + statusLabel(history.at(-1).status),
+        counts[0] && '累计失败 ' + counts[0] + ' 次', counts[1] && '累计缺证 ' + counts[1] + ' 次'].filter(Boolean).join(' · ')));
+      for (const visit of shown) {
+        const time = visitSeconds(visit);
+        const row = html('p', '第 ' + (history.indexOf(visit) + 1) + ' 次 · ' + statusLabel(visit.status)
+          + (time === '—' ? '' : ' · 节点 ' + time + ' 秒') + (forVisits([visit]).length ? '（含恢复）' : ''));
+        appendRequests(row, visit.invocationId, visit.end);
+        const source = sourceLabel(visit.census);
+        const station = stationLabel(visit.station?.id, visit.station);
+        if (source) row.append(' · ', source);
+        if (station) row.append(' · ', station);
+        information.append(row);
       }
-      const latest = history.at(-1);
+      if (scope === graph && graph.recovery_routes && ['skill', 'subgraph'].includes(node.type)) {
+        const allowed = graph.recovery_routes.filter(route => route.sources.includes(node.id));
+        information.append(html('p', '允许的恢复 · ' + (allowed.map(route => recoveryName(route.kind)).join('、') || '无')));
+      }
+      for (const recovery of forVisits(shown)) {
+        const attempt = history.indexOf(recovery.caller) + 1;
+        const result = recoveryResult(recovery);
+        const button = html('button', ['第 ' + attempt + ' 次调用', recoveryName(recovery.entry.data.kind) + ' ' + recovery.number,
+          recoveryReason(recovery), result && '恢复后' + result].filter(Boolean).join(' · '), 'graph-visit-node');
+        button.addEventListener('click', () => openRecovery(recovery.id));
+        const link = html('p');
+        link.append(button);
+        for (const step of recovery.steps) {
+          if (step.type === 'skill') appendRequests(link, step.event.invocation_id, step.end?.t_s);
+        }
+        information.append(link);
+      }
+      const latest = shown.at(-1);
       if (latest?.completion && node.type !== 'skill') {
         const proof = html('details');
         proof.append(html('summary', '完成依据'), html('pre', JSON.stringify(latest.completion, null, 2)));
@@ -266,19 +608,19 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
       }
       if (latest?.edge) {
         const target = byId.get(latest.edge.target);
-        information.append(html('p', `最近一次实际去向：${outcomeLabel(latest.edge.on)} → ${target ? nodeName(target) : latest.edge.target}${target?.type === 'end' ? '（结束 / 返回调用方）' : '（继续执行声明分支）'}。`));
+        information.append(html('p', `${selectedVisit ? '本次' : '最近一次'}去向　${outcomeLabel(latest.edge.on)} → ${target ? nodeName(target) : latest.edge.target}`));
       }
       if (node.type === 'subgraph') {
         const open = html('button', `进入：${scopeTitles.get(node.subgraph_id) ?? node.subgraph_id}`, 'button');
-        open.addEventListener('click', () => renderExecutableGraph(container, graph, events, skills, node.subgraph_id,
-          {...callSelections, [scope.id]: call?.id ?? 'all', [node.subgraph_id]: String(history.at(-1)?.eventId ?? '')}, templates)); information.append(open);
+        open.addEventListener('click', () => openChild(node.subgraph_id, latest));
+        information.append(open);
       }
       if (node.type === 'router') information.append(html('p', node.rule === 'observation_pose'
         ? '核对本次动作后的双臂关节和双爪开度反馈' : `判断问题：${node.condition}`));
       const contract = skills[node.skill];
       if (contract?.preconditions) {
-        const started = latest && events.findLast(event => event.kind === 'skill_start' && event.title === node.skill
-          && event.id > latest.eventId && (!latest.endEventId || event.id < latest.endEventId));
+        const started = latest?.invocationId && events.find(event => event.kind === 'skill_start'
+          && event.invocation_id === latest.invocationId);
         const done = started && events.find(event => ['skill_complete', 'skill_error'].includes(event.kind)
           && event.invocation_id === started.invocation_id && event.title === node.skill);
         information.append(html('p', '前置条件　' + factSummary(contract.preconditions, started?.data.preconditions)),
@@ -288,15 +630,16 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
         const end = {returned: '程序已返回', not_started: '前置检查未通过', cancelled: '执行取消',
           timeout: '执行超时', exception: '执行异常'}[done?.data.termination];
         if (trigger && end) {
-          const origin = trigger.source === 'recovery' ? recoveryName(trigger.kind) : '任务图';
-          information.append(html('p', `${origin}触发　${end}`));
+          const origin = trigger.source === 'recovery' ? recoveryName(trigger.kind) : 'Graph';
+          const stage = forVisits([latest]).length ? '恢复前的 Skill' : '触发来源';
+          information.append(html('p', `${stage} · ${origin} · ${end}`));
         }
-        detail.append(html('summary', '技能契约'), html('p', contract.call_when));
+        detail.append(html('summary', 'Skill 契约'), html('p', contract.call_when));
         const facts = done?.data.provided_facts;
         if (facts && done.data.status === 'success') {
-          detail.append(html('p', '成功返回　' + contract.outputs.join('、')));
+          detail.append(html('p', '成功返回　' + factSummary(contract.outputs)));
           const bindings = Object.entries(contract.result_bindings ?? {}).map(([name, key]) => name + ' ← ' + key);
-          if (bindings.length) detail.append(html('p', '图变量　' + bindings.join('、')));
+          if (bindings.length) detail.append(html('p', 'Graph 变量　' + bindings.join('、')));
         }
         if (facts && Object.keys(facts).length) {
           detail.append(html('p', '本次图状态　' + factSummary(Object.keys(facts), facts)));
@@ -304,175 +647,160 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
         detail.append(html('pre', JSON.stringify(contract, null, 2), 'candidate-detail'));
         information.append(detail);
       } else if (contract) {
-        for (const [label, value] of [['Description', contract.capability ?? contract.description], ['Inputs', contract.inputs], ['Outputs', contract.outputs]]) {
-          information.append(html('p', label + '. ' + (Array.isArray(value) ? value.join(', ') : value ?? '未归档')));
+        for (const [label, value] of [['用途', contract.capability ?? contract.description], ['输入', contract.inputs], ['输出', contract.outputs]]) {
+          information.append(html('p', label + '　' + (Array.isArray(value) ? value.join(', ') : value ?? '未归档')));
         }
-      } else if (node.type === 'skill') information.append(html('p', '此历史实验未单独归档 skill 契约。'));
+      } else if (node.type === 'skill') information.append(html('p', '本次实验未归档 Skill 契约。'));
       const edges = scope.edges.filter(edge => edge.target === node.id || edge.source === node.id);
-      information.append(html('p', `关联 edges：${edges.length} 条。列表列出每条边的条件和实际执行次数。`));
+      information.append(html('p', `关联路径 · ${edges.length} 条`));
       const list = html('ul', '', 'graph-edge-list');
       for (const edge of edges) {
-        const edgeKey = `${scope.id}:${edge.id}`; const count = evidence.edges.get(edgeKey)?.length ?? 0;
-        list.append(html('li', `${edge.source} → ${edge.target} · ${edge.on} · ${count ? `已走 ${count} 次` : '未走过'} · 每次进入本图最多 ${edge.max_traversals} 次 · edge ${edge.id}`));
+        const count = fullView.edges.find(item => item.authoredId === edge.id)?.traversals ?? 0;
+        list.append(html('li', `${nodeName(byId.get(edge.source))} → ${nodeName(byId.get(edge.target))} · ${outcomeLabel(edge.on)} · ${count ? `累计通过 ${count} 次` : '未走过'} · 上限 ${edge.max_traversals} 次`));
       }
       information.append(list);
-      const raw = html('details'); raw.append(html('summary', '原始 node 参数与每次执行证据'), html('pre', JSON.stringify({ node, visits: history }, null, 2), 'candidate-detail')); information.append(raw);
+      const raw = html('details'); raw.append(html('summary', '原始节点参数与每次执行证据'), html('pre', JSON.stringify({ node, edges, visits: history }, null, 2), 'candidate-detail')); information.append(raw);
     }
 
-    const scroll = html('div', '', 'policy-canvas');
-    const svg = svgElement('svg', { viewBox: `0 0 ${width} ${height}`, width, height, role: 'img', 'aria-label': `${panel.title} Responses 编排与进度` });
-    for (const band of bands) svg.append(svgElement('text', {x: 32, y: band.y, fill: '#a7becf', 'font-size': 20}, band.label));
-    let pinnedNode = null;
-    function focusEdges(id) {
-      svg.classList.toggle('has-edge-focus', Boolean(id));
-      for (const group of svg.querySelectorAll('.graph-edge')) {
-        group.classList.toggle('edge-focused', group.dataset.source === id || group.dataset.target === id);
-      }
-    }
-    const defs = svgElement('defs'); const markerId = `arrow-${graph.id}-${index}`;
-    const marker = svgElement('marker', { id: markerId, markerWidth: 10, markerHeight: 10, refX: 9, refY: 5, orient: 'auto', markerUnits: 'userSpaceOnUse' });
-    marker.append(svgElement('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill: 'context-stroke' })); defs.append(marker); svg.append(defs);
-    function destinationIsRecovery(id) {
-      return panels.some(item => item.scopeId === scope.id && item.category === 'recovery'
-        && item.nodes.some(node => node.id === id));
-    }
-    function edgeElement(edge, jump = false) {
-      const start = positions.get(edge.source); const end = positions.get(edge.target); if (!start) return null;
-      const {d, x, y} = routes.get(edge.id);
-      const count = edge.traversals;
-      const color = count ? (panel.category === 'recovery' || destinationIsRecovery(edge.target)
-        ? '#f3bf55' : edge.normal ? '#62d4ab' : statusColor(edge.on)) : '#a7becf';
-      const edgeGroup = svgElement('g', {class: `graph-edge ${jump ? 'graph-jump' : 'graph-direct'} ${count ? 'edge-taken' : edge.normal ? 'edge-normal' : 'edge-unused'}`,
-        'data-source': edge.source, 'data-target': edge.target});
-      const line = svgElement('path', {d, fill: 'none', stroke: color, 'stroke-width': count ? 3 : 1.2,
-        'data-edge-id': edge.authoredId, 'data-traversals': count,
-        'stroke-dasharray': edge.normal || !count ? '8 6' : '', 'marker-end': `url(#${markerId})`});
-      line.append(svgElement('title', {}, `${edge.id} · ${edge.source} → ${edge.target} · ${edge.on} · ${count ? `已走 ${count} 次` : '未走过'} · 每次进入本图上限 ${edge.max_traversals}`)); edgeGroup.append(line);
-      const label = svgElement('text', {x, y, fill: color, 'font-size': 20, 'text-anchor': jump ? 'start' : 'middle',
-        'paint-order': 'stroke', stroke: '#101d2b', 'stroke-width': 5});
-      const condition = outcomeLabel(edge.on);
-      const target = byId.get(edge.target);
-      if (!target) return null;
-      const destinationPanel = panels.find(item => item.scopeId === scope.id && item.nodes.some(node => node.id === edge.target));
-      const targetLabel = target.type === 'end' ? '结束' : target.type === 'router' ? '判断'
-        : target.type === 'subgraph' ? '子图' : nodeName(target);
-      const destination = end ? `${String(end.number).padStart(2, '0')} ${targetLabel}`
-        : `${destinationPanel?.category === 'recovery' ? '失败处理' : '返回主线'} ↗`;
-      label.textContent = jump ? `${condition.length > 10 ? condition.slice(0, 9) + '…' : condition} → ${destination}${count ? ` ×${count}` : ''}`
-        : `${condition}${count ? ` ×${count}` : ''}`;
-      edgeGroup.append(label);
-      if (jump) {
-        edgeGroup.setAttribute('tabindex', '0'); edgeGroup.setAttribute('role', 'button');
-        edgeGroup.setAttribute('aria-label', `节点 ${start.number} ${condition}，${destination}，${nodeName(target)}`);
-        const navigate = event => {
-          if (!end) { event.stopPropagation(); navigateToNode(target); return; }
-          event.stopPropagation(); pinnedNode = edge.target; focusEdges(edge.target); choose(byId.get(edge.target));
-          const scale = Number(scroll.dataset.scale ?? 1);
-          scroll.scrollTo({top: Math.max(0, end.y * scale - 24), left: Math.max(0, end.x * scale - 32), behavior: 'smooth'});
-          svg.querySelector(`[data-node-number="${end.number}"]`)?.focus({preventScroll: true});
-        };
-        edgeGroup.addEventListener('click', navigate);
-        edgeGroup.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') {event.preventDefault(); navigate(event);} });
-      }
-      return edgeGroup;
-    }
-    for (const edge of view.edges) if (routes.get(edge.id)?.direct) svg.append(edgeElement(edge));
-    for (const node of view.nodes) {
-      const p = positions.get(node.id);
-      const status = node.visit.status; const color = statusColor(status);
-      const group = svgElement('g', { tabindex: 0, role: 'button', style: 'cursor:pointer',
-        'data-node-id': node.authoredId, 'data-node-number': p.number, 'data-node-status': status });
-      group.append(svgElement('rect', { x: p.x, y: p.y, width: NODE_WIDTH, height: p.height, rx: 9, fill: node.type === 'subgraph' ? '#25364d' : '#192b3b', stroke: color, 'stroke-width': 2 }));
-      const name = `${String(p.number).padStart(2, '0')}  ${nodeName(node)}`;
-      group.setAttribute('aria-label', `${node.authoredId} · ${name} · ${statusLabel(status)} · 调用 ${node.history.length} 次`);
-      group.append(svgElement('title', {}, `${name}\nnode ${node.authoredId}\n调用 ${node.history.length} 次`));
-      const nameLines = labelLines(name);
-      nameLines.filter(Boolean).forEach((line, i) => group.append(svgElement('text', { x: p.x + 14, y: p.y + 29 + i * 25, fill: '#ecf5ff', 'font-size': 22 }, line)));
-      const childIsRecovery = panels.find(item => item.id === node.subgraph_id)?.category === 'recovery';
-      const type = node.type === 'subgraph' ? `${childIsRecovery ? '恢复子图' : '任务子图'}调用 · 点击进入 ↗` : node.type === 'router' ? (node.choices?.length ? '条件分支 · 选择结果' : '条件分支 · 判断事实') : node.type === 'end' ? '结束本图 / 返回调用方' : '技能调用';
-      const faults = forVisits(node.history).length;
-      group.append(svgElement('text', { x: p.x + 14, y: p.y + 81, fill: faults ? '#f3bf55' : '#b5c8d9', 'font-size': 20 },
-        faults ? type + ' · 触发恢复 ' + faults + ' 次' : type));
-      group.append(svgElement('text', { x: p.x + 14, y: p.y + 110, fill: color, 'font-size': 20 },
-        `${node.history.length > 1 ? '最近：' : ''}${statusLabel(status)}${node.history.length ? ` · ${node.history.length} 次` : ''}`));
-      if (connections.get(node.id).length) group.append(svgElement('path', {d: `M ${p.x + 12} ${p.y + 126} H ${p.x + NODE_WIDTH - 12}`, stroke: '#3e556b'}));
-      group.addEventListener('pointerenter', () => focusEdges(node.id));
-      group.addEventListener('pointerleave', () => focusEdges(pinnedNode));
-      const activate = () => {
-        pinnedNode = node.id; focusEdges(node.id);
-        if (node.type === 'subgraph' && scopes.some(scope => scope.id === node.subgraph_id))
-          renderExecutableGraph(container, graph, events, skills, node.subgraph_id,
-            {...callSelections, [scope.id]: call?.id ?? 'all', [node.subgraph_id]: String(node.history.at(-1)?.eventId ?? '')}, templates);
-        else choose(byId.get(node.authoredId));
-      };
-      group.addEventListener('click', activate); group.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activate(); } }); svg.append(group);
-      for (const edge of connections.get(node.id)) svg.append(edgeElement(edge, true));
-    }
-    scroll.append(svg); section.append(scroll);
-    let drag = null;
-    scroll.addEventListener('pointerdown', event => {
-      if (event.button !== 0 || event.target.closest('[data-node-id],.graph-jump')) return;
-      pinnedNode = null; focusEdges(null);
-      drag = {x: event.clientX, y: event.clientY, left: scroll.scrollLeft, top: scroll.scrollTop};
-      scroll.setPointerCapture(event.pointerId);
-    });
-    scroll.addEventListener('pointermove', event => { if (drag) { scroll.scrollLeft = drag.left + drag.x - event.clientX; scroll.scrollTop = drag.top + drag.y - event.clientY; } });
-    scroll.addEventListener('pointerup', () => { drag = null; });
-    scroll.addEventListener('pointercancel', () => { drag = null; });
+    drawFlow({ui, index, view, layout, byId, nodeName, choose});
     const trace = html('details', '', 'graph-execution');
-    trace.append(html('summary', `实际执行顺序 · ${visits.length} 次 node 调用`));
-    trace.append(html('p', '按开始时间编号；调用 subgraph 时会进入下方定义，再返回 root。没有开始记录的 node 不在此表。分支选择不等于技能执行成功。', 'graph-view-note'));
+    trace.append(html('summary', `实际执行顺序 · 调用 ${visits.length} 次`));
     const table = html('table', '', 'graph-visit-table'); const header = html('tr');
-    for (const label of ['调用次序 / 时间', '执行动作', '当时物体 ID', '结果', '实际下一步']) header.append(html('th', label));
+    for (const label of ['次序 / 开始时刻', '执行动作', '单次用时（秒）', '物体编号', '结果', '实际下一步']) header.append(html('th', label));
     const head = html('thead'); head.append(header); const body = html('tbody'); table.append(head, body);
     for (const visit of visits) {
       const node = byId.get(visit.nodeId); const row = html('tr'); row.setAttribute('data-visit-order', String(visit.order));
-      row.append(html('td', `#${visit.order} · ${Number(visit.start ?? 0).toFixed(2)}s`));
+      row.append(html('td', `#${visit.order} · ${Number(visit.start ?? 0).toFixed(2)} 秒`));
       const cell = html('td'); const button = html('button', node ? nodeName(node) : visit.nodeId, 'graph-visit-node');
-      button.addEventListener('click', () => { if (node) { choose(node); selection.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } }); cell.append(button); row.append(cell);
-      row.append(html('td', visit.targetId ?? visit.inputId ?? '未绑定'));
+      button.addEventListener('click', () => { if (node) { selectVisit(visit); choose(node, visit); selection.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } }); cell.append(button); row.append(cell);
+      row.append(html('td', visitSeconds(visit)), html('td', visit.targetId ?? visit.inputId ?? '未绑定'));
       const result = html('td', statusLabel(visit.status)); result.style.color = statusColor(visit.status);
       if (visit.reason || visit.outcome) { const detail = html('details'); detail.append(html('summary', '来源 / 原因'), html('p', visit.reason ?? '')); if (visit.outcome) detail.append(html('pre', JSON.stringify(visit.outcome, null, 2))); result.append(detail); }
       row.append(result, html('td', visit.edge ? `${outcomeLabel(visit.edge.on)} → ${byId.has(visit.edge.target) ? nodeName(byId.get(visit.edge.target)) : visit.edge.target}` : visit.status === 'running' ? '等待结果' : node?.type === 'end' ? '结束 / 返回调用方' : '未记录转移')); body.append(row);
     }
-    const tableScroll = html('div', '', 'graph-table-scroll'); tableScroll.append(table); trace.append(tableScroll); section.append(trace);
-    const complete = html('details', '', 'graph-complete'); complete.append(html('summary', `完整 graph 检查 · ${scope.nodes.length} node / ${scope.edges.length} edge`));
-    complete.append(html('p', '开局 Responses 编排任务图。选择节点可查看分支条件、实际走过的边和执行证据。视觉请求按实际接口归入对应观测。', 'graph-view-note'));
-    const picker = html('select'); picker.setAttribute('aria-label', `${scope.id} 完整节点列表`); picker.append(html('option', '选择节点…'));
-    for (const node of scope.nodes) { const option = html('option', `${nodeName(node)} · ${node.id}`); option.value = node.id; picker.append(option); }
-    picker.addEventListener('change', () => { if (byId.has(picker.value)) choose(byId.get(picker.value)); }); complete.append(picker); section.append(complete, selection); container.append(section);
+    const tableScroll = html('div', '', 'graph-table-scroll'); tableScroll.append(table); trace.append(tableScroll); records.append(trace);
+    const complete = html('details', '', 'graph-complete');
+    complete.append(html('summary', `完整 Graph · ${scope.nodes.length} 个节点 · ${scope.edges.length} 条路径`));
+    const picker = html('select'); picker.setAttribute('aria-label', caption(panel) + '完整节点列表'); picker.append(html('option', '选择节点…'));
+    for (const [order, node] of scope.nodes.entries()) {
+      const option = html('option', `${order + 1} · ${nodeName(node)}`); option.value = node.id; picker.append(option);
+    }
+    picker.addEventListener('change', () => { if (byId.has(picker.value)) choose(byId.get(picker.value)); });
+    complete.append(picker); records.append(complete);
   }
-  for (const item of runtime) container.append(renderRecoveryScope(item, {episodes: runtime, ended: Boolean(final),
-    html, svgElement, labelLines, visitButton, openScope: openRecovery}));
+
+  for (const item of runtime) {
+    const {entry, exit, caller, next} = item;
+    const view = recoveryView(item, runtime, Boolean(final));
+    const layout = flowLayout(view);
+    const byId = new Map(view.nodes.map(node => [node.id, node]));
+    const elapsed = exit?.t_s - entry.t_s;
+    const duration = Number.isFinite(elapsed) && elapsed >= 0 ? elapsed.toFixed(2) + ' 秒' : '';
+    const reason = recoveryReason(item);
+    const title = [recoveryName(entry.data.kind) + ' ' + item.number, duration, reason].filter(Boolean).join(' · ');
+    const ui = createPanel(item.id, title, view.nodes.length);
+    const {records, selection, selectionTitle, information} = ui;
+    const stamp = event => '事件 #' + event.id + (Number.isFinite(event.t_s) ? ' · ' + event.t_s.toFixed(2) + ' 秒' : '');
+    const parent = runtime.find(episode => episode.id === item.parentId);
+    const reference = html('div', '', 'actions');
+    if (parent) {
+      const button = html('button', '上级恢复 ' + parent.number, 'graph-visit-node');
+      button.addEventListener('click', () => openRecovery(parent.id));
+      reference.append(button);
+    }
+    if (caller) reference.append(visitButton(caller, '触发节点 · '));
+    if (next) reference.append(visitButton(next, '后续节点 · '));
+    records.append(reference);
+    function choose(node) {
+      const {event, step} = node;
+      selection.hidden = false; selection.open = true;
+      selectionTitle.textContent = [`节点 ${layout.positions.get(node.id).number}`, node.title, node.skill,
+        stamp(step?.event ?? event)].filter(Boolean).join(' · ');
+      information.replaceChildren();
+      if (event === entry && reason) information.append(html('p', reason));
+      if (event === exit && next) information.append(visitButton(next, '查看后续节点 · '));
+      if (node.type === 'checkpoint') information.append(html('p', event.title));
+      if (step?.end) {
+        const row = html('p', [statusLabel(node.status), '结束于 ' + stamp(step.end),
+          Number.isFinite(step.end.data.duration_s) && 'Skill 用时 ' + step.end.data.duration_s.toFixed(2) + ' 秒'].filter(Boolean).join(' · '));
+        information.append(row);
+      }
+      if (event === entry && step) information.append(html('p', '进入恢复 · ' + stamp(entry)));
+      if (responses(step?.event.invocation_id).length) {
+        const row = html('p', '视觉证据');
+        appendRequests(row, step.event.invocation_id, step.end?.t_s, event === entry);
+        information.append(row);
+      }
+      if (step?.reused) information.append(html('p', '复用已有观测 · ' + stamp(step.reused)));
+      for (const capture of step?.captures ?? []) information.append(html('p', '重新采集三路图像 · ' + stamp(capture)));
+      const source = sourceLabel(step?.census?.data);
+      const target = entry.data.target_id;
+      const station = stationLabel(target, step?.stationReview?.[target]);
+      if (source) information.append(html('p', source + ' · ' + stamp(step.census)));
+      if (station) information.append(html('p', station));
+      if (event === entry && caller) {
+        const back = html('p'); back.append(visitButton(caller, '查看触发节点 · ')); information.append(back);
+      }
+      const raw = html('details');
+      raw.append(html('summary', '原始事件与执行证据'),
+        html('pre', JSON.stringify({event, step}, null, 2), 'candidate-detail'));
+      information.append(raw);
+    }
+    const log = html('ol', '', 'graph-edge-list');
+    for (const node of view.nodes) {
+      const row = html('li');
+      const link = html('button', [node.title, statusLabel(node.status), stamp(node.event)].join(' · '), 'graph-visit-node');
+      link.addEventListener('click', () => {
+        if (node.child) { openRecovery(node.child.id); return; }
+        choose(node);
+        selection.scrollIntoView({block: 'nearest'});
+      });
+      row.append(link);
+      log.append(row);
+    }
+    records.append(log);
+    drawFlow({ui, index: panels.length + item.number, view, layout, byId, nodeName: node => node.title, choose});
+  }
   showScope(selectedScope);
 }
 
 // SVG/PNG exports the selected presentation view, including its boundary connectors.
 export function executableGraphSvg(container) {
   const svgs = [...container.querySelectorAll('.graph-scope:not([hidden]) .policy-canvas > svg')];
-  if (!svgs.length) throw new Error('当前实验没有可导出的显式 graph');
+  if (!svgs.length) throw new Error('当前实验没有可导出的 Graph');
   const document = container.ownerDocument;
   const root = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
   const sizes = svgs.map(svg => svg.getAttribute('viewBox').split(' ').map(Number));
-  const width = Math.max(1200, ...sizes.map(size => size[2])); const height = sizes.reduce((sum, size) => sum + size[3] + 78, 110);
+  const width = Math.max(...sizes.map(size => size[2])); const height = sizes.reduce((sum, size) => sum + size[3] + 58, 46);
+  root.setAttribute('font-family', 'Segoe UI, Microsoft YaHei, sans-serif');
   root.setAttribute('width', width); root.setAttribute('height', height); root.setAttribute('viewBox', `0 0 ${width} ${height}`);
   const background = document.createElementNS(root.namespaceURI, 'rect');
   for (const [key, value] of Object.entries({ width: '100%', height: '100%', fill: '#101d2b' })) background.setAttribute(key, value); root.append(background);
   function label(text, y, color = '#ecf5ff') {
     const item = document.createElementNS(root.namespaceURI, 'text');
-    for (const [key, value] of Object.entries({ x: 32, y, fill: color, 'font-size': 20 })) item.setAttribute(key, value);
+    for (const [key, value] of Object.entries({ x: 16, y, fill: color, 'font-size': 18, 'font-weight': 600 })) item.setAttribute(key, value);
     item.textContent = text; root.append(item);
   }
-  label('完整 graph 与执行结果；每行从左到右，编号用于定位节点。灰色节点尚未执行。', 28);
-  label('node：绿=成功，红=本次失败，黄=证据不足/中断，蓝=执行中。节点失败不等于任务终止。', 54);
-  label('edge：虚线=正常路线；→编号=转至该节点；×次数=实际走过。每次调用另见回放。', 80);
-  let y = 110;
+  const legend = container.querySelector('.graph-key').cloneNode(true);
+  legend.setAttribute('x', 16);
+  legend.setAttribute('y', 8);
+  legend.setAttribute('width', legend.viewBox.baseVal.width * 1.25);
+  legend.setAttribute('height', 32.5);
+  root.append(legend);
+  let y = 46;
   svgs.forEach((svg, index) => {
-    const scope = svg.closest('.graph-scope'); label(scope.querySelector('h3').textContent, y + 22);
-    const copy = svg.cloneNode(true); copy.setAttribute('y', y + 64); copy.setAttribute('width', sizes[index][2]); copy.setAttribute('height', sizes[index][3]);
+    const scope = svg.closest('.graph-scope');
+    const border = document.createElementNS(root.namespaceURI, 'rect');
+    for (const [key, value] of Object.entries({x: 3, y, width: sizes[index][2] - 6,
+      height: sizes[index][3] + 39, rx: 10, stroke: '#40566c', fill: 'none'})) border.setAttribute(key, value);
+    root.append(border);
+    const compile = scope.querySelector('.graph-compile')?.textContent;
+    label([scope.querySelector('h3').textContent, compile].filter(Boolean).join(' · '), y + 27);
+    const copy = svg.cloneNode(true); copy.setAttribute('y', y + 36); copy.setAttribute('width', sizes[index][2]); copy.setAttribute('height', sizes[index][3]);
     copy.classList.remove('has-edge-focus');
-    for (const edge of copy.querySelectorAll('.graph-edge')) edge.setAttribute('opacity', '1');
-    root.append(copy); y += sizes[index][3] + 78;
+    for (const element of copy.querySelectorAll('[data-turn],.graph-sheet[aria-hidden]')) element.remove();
+    for (const edge of copy.querySelectorAll('.edge-focused')) edge.classList.remove('edge-focused');
+    root.append(copy); y += sizes[index][3] + 58;
   });
   return root.outerHTML;
 }

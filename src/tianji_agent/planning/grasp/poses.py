@@ -7,76 +7,12 @@ import numpy as np
 
 from ...robot.frames import front_tcp_pose, jaw_roll_variants, rigid_matrix
 from ...robot.kinematics import link_poses, zero_configuration
+from ...robot.gripper_geometry import (
+    MEASUREMENT_RESERVE_M, RAG_PAD_HALF_Y, RAG_PAD_X, RAG_PAD_Z, cad_pad_contact,
+)
 from ..settings import PlanningSettings
 
-MEASUREMENT_RESERVE_M = .005
-GEOMETRY_PADDING_M = .000001
-
-
-# Open Link3 inner surfaces in the RAG100-050 front TCP frame, metres.
-# The left/right meshes are slightly asymmetric. Both arms use this pair.
-RAG_PAD_X = (-.050105, .049481)
-RAG_PAD_HALF_Y = .008
-RAG_PAD_Z = (-.0466, -.0041)
-
-
-# Horizontal and axial offsets from the driver pivot to Link3, from the
-# RAG100 URDF (Joint2 + Joint3), in the same right/left order as RAG_PAD_X.
-RAG_PAD_PIVOTS_M = np.array([[.054434, .0437389], [.054571, .0441124]])
-PAD_SAMPLE_M = .001
-MIN_CAD_ENGAGEMENT_M = 2 * RAG_PAD_HALF_Y
-
-
-def obb_pad_alignment(tcp, box, half_size):
-    """Estimate available pad depth, not actual contact, from the measured OBB."""
-    tcp = np.asarray(tcp)
-    delta = tcp[:3, 3] - box[:3, 3]
-    # Y is the narrow axis of the two pads. Clip their midline along Z to the box.
-    offset = abs(float(delta @ tcp[:3, 1]))
-    origin = delta @ box[:3, :3]
-    direction = tcp[:3, 2] @ box[:3, :3]
-    lo, hi = RAG_PAD_Z
-    for x, slope, radius in zip(origin, direction, half_size):
-        if abs(slope) < 1.e-12:
-            if abs(x) > radius:
-                return {'pad_center_offset_m': offset, 'pad_overlap_m': 0.}
-            continue
-        entry, exit_at = sorted(((-radius - x) / slope, (radius - x) / slope))
-        lo, hi = max(lo, entry), min(hi, exit_at)
-    return {'pad_center_offset_m': offset, 'pad_overlap_m': max(0., float(hi - lo))}
-
-
-def cad_pad_engagement(mesh, object_from_tcp, tip_limit_m):
-    """Bound opposing pad engagement on real CAD sections, including the forward closing arc."""
-    axis = object_from_tcp[:3, 0]
-    z = np.arange(RAG_PAD_Z[0], tip_limit_m, PAD_SAMPLE_M) + PAD_SAMPLE_M / 2
-    rows = np.repeat(z, 3)
-    origins = np.column_stack((np.full(len(rows), RAG_PAD_X[0] - mesh.scale),
-                               np.tile([-RAG_PAD_HALF_Y / 2, 0., RAG_PAD_HALF_Y / 2], len(z)), rows))
-    origins = origins @ object_from_tcp[:3, :3].T + object_from_tcp[:3, 3]
-    hits, rays, _ = mesh.ray.intersects_location(origins, np.tile(axis, (len(rows), 1)))
-    if not len(hits):
-        return 0.
-    x = (hits - object_from_tcp[:3, 3]) @ axis
-    sides = np.full((len(rows), 2), -np.inf)
-    np.maximum.at(sides, rays, np.column_stack((-x, x)))
-    spans = np.all(sides > 0, axis=1)
-    travel = np.abs(RAG_PAD_X) - np.where(spans[:, None], sides, 0.)
-    if np.any(spans & (rows >= RAG_PAD_Z[0]) & (rows <= RAG_PAD_Z[1]) & (travel.min(axis=1) < 0)):
-        return 0.
-    # The two Link3 pads remain parallel. At each surface sample, compute
-    # how far forward each pad has moved when it reaches that sample's X.
-    horizontal, axial = RAG_PAD_PIVOTS_M.T
-    advance = np.sqrt(np.maximum(0., axial**2 + travel * (2 * horizontal - travel))) - axial
-    relative = rows[:, None] - advance
-    fits = spans & np.all((travel >= 0) & (relative >= RAG_PAD_Z[0]) & (relative <= RAG_PAD_Z[1]), axis=1)
-    if not fits.any():
-        return 0.
-    # A narrow projection behind an outside edge cannot extend the contact patch.
-    contact = fits & np.all(travel <= travel[fits].min(axis=0) + MEASUREMENT_RESERVE_M, axis=1)
-    supported = contact.reshape(-1, 3).sum(axis=1) >= 2
-    breaks = np.flatnonzero(~np.r_[False, supported, False])
-    return float((np.diff(breaks).max() - 1) * PAD_SAMPLE_M)
+OBSTACLE_SEARCH_PADDING_M = .010 + 1e-6  # Search margin around the candidate pool, in metres.
 
 
 def cad_contact(mesh, target, candidate, tcp, observation):
@@ -89,7 +25,7 @@ def cad_contact(mesh, target, candidate, tcp, observation):
         raise CadGraspError(INVALID_CERTIFICATE)
     nominal = candidate.get('nominal_T_world_tcp', candidate['T_world_tcp'])
     support = observation['object_memory_snapshot']['entities'][target['id']].get('observed_support') or {}
-    result = {'minimum_engagement_m': MIN_CAD_ENGAGEMENT_M}
+    result = {}
     if support.get('source_kind') == 'table':
         table = current_table_surface(observation, support['support_entity_id'])
         if not table:
@@ -99,11 +35,8 @@ def cad_contact(mesh, target, candidate, tcp, observation):
         result['sweep_clearance_m'] = clearance['clearance_m']
         if clearance['clearance_m'] <= MEASUREMENT_RESERVE_M:
             return {**result, 'accepted': False, 'reason': 'gripper_sweep_table_collision'}
-    local = np.linalg.solve(rigid_matrix(cad['T_world_object']), tcp)
-    depth = cad_pad_engagement(mesh, local, certificate['tip_max_z_m'])
-    accepted = depth >= MIN_CAD_ENGAGEMENT_M
-    return {**result, 'accepted': accepted, 'engagement_m': depth,
-            'reason': 'cad_pad_engagement' if accepted else 'cad_pad_engagement_insufficient'}
+    local = np.linalg.solve(cad['T_world_object'], tcp)
+    return {**result, **cad_pad_contact(mesh, local, certificate['tip_max_z_m'])}
 
 
 def rag_contact_geometry(pose, points, uncertainty_m):
@@ -209,12 +142,12 @@ def open_finger_dimensions():
             'outer_span_m': float(spans[0]), 'width_m': float(spans[1]), 'length_m': float(spans[2])}
 
 
-def measured_finger_obstacles(observation, target_id, arm, poses, *, endpoint_tolerance=0.):
+def measured_finger_obstacles(observation, target_id, arm, poses):
     from scipy.spatial import cKDTree
     from ...perception.geometry.cameras import deproject_view
 
     _, radius = open_finger_geometry(arm)
-    radius += endpoint_tolerance + GEOMETRY_PADDING_M
+    radius += OBSTACLE_SEARCH_PADDING_M
     centers = np.asarray(poses)[:, :3, 3]
     lower, upper = centers.min(axis=0) - radius, centers.max(axis=0) + radius
     obstacles = []

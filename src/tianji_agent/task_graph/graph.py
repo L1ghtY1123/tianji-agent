@@ -154,8 +154,8 @@ class TaskSpec(StrictModel):
         'Apply processing/delivery milestones to the selected inputs and their product lineages. '
         'Final robot posture is specified separately by completion_pose.'))
     completion_pose: Literal['observation'] | None = Field(default=None, description=(
-        'Use observation for the configured observation posture when requested by the operator '
-        'or workcell. Otherwise use null. Verify the posture with actual joint feedback.'))
+        'Required observation pose at completion of every supported root task. '
+        'Use null only for an object subgraph or unsupported task. Verify actual joint feedback.'))
     constraints: tuple[str, ...]
 
     @model_validator(mode='before')
@@ -239,7 +239,7 @@ class RouterNode(StrictModel):
     type: Literal['router']
     id: Identifier
     rule: Literal['visual', 'observation_pose'] = 'visual'
-    condition: str = Field(min_length=1, description='Exact clause from the task instruction specifying an independent visual condition for this branch.')
+    condition: str = Field(min_length=1, description='Quoted visual condition, or observation_pose_ready inside the fixed return template.')
     choices: tuple[str, ...] = Field(default=(), max_length=64, description=(
         'For branch selection, list the exact outgoing edge.on values, including unknown. '
         'Use meaningful alternatives for the quoted condition. Responses selects one on the current observation. '
@@ -310,6 +310,42 @@ class Subgraph(StrictModel):
         return self
 
 
+# Each entry lists the skills that may originate this fault. The caller must
+# also cover failures in the fixed recovery's own preparation steps.
+RECOVERY_TRIGGERS = {
+    'observation': {
+        'observe_scene', 'ground_task', 'select_target', 'check_remaining_inputs', 'identify_target',
+        'identify_destination', 'global_map', 'perceive_placement_zone', 'choose_arm', 'generate_grasps',
+        'filter_grasp_poses', 'plan_grasp', 'verify_task_completion', 'verify_placement', 'verify_unpack',
+    },
+    'planning': {'filter_grasp_poses', 'plan_grasp'},
+    'empty_grasp': {'verify_grasp'},
+    'place_planning': {'plan_place'},
+    'placement': {'verify_placement'},
+}
+
+
+def required_recoveries(skill, arguments, *, demo):
+    if skill == 'observe_scene' and arguments.get('analysis_scope') == 'return_motion':
+        return set()
+    kinds = {kind for kind, skills in RECOVERY_TRIGGERS.items() if skill in skills}
+    if demo:
+        kinds -= {'place_planning', 'placement'}
+    if kinds & {'empty_grasp', 'placement'}:
+        kinds.update(('observation', 'planning'))
+    if 'placement' in kinds:
+        kinds.add('place_planning')
+    return kinds
+
+
+class RecoveryRoute(StrictModel):
+    """Authorize a fixed, bounded recovery at named root calls, including their callees."""
+    kind: Literal['observation', 'planning', 'empty_grasp', 'place_planning', 'placement']
+    sources: tuple[Identifier, ...] = Field(min_length=1, max_length=512, description=(
+        'Root skill or subgraph CALL node IDs. Applies within this call only, including nested '
+        'subgraph and recovery calls. A declaration grants no permission to bypass skill checks.'))
+
+
 class Graph(StrictModel):
     """Executable task policy. Only edges determine control order."""
     version: Literal[2]
@@ -325,8 +361,24 @@ class Graph(StrictModel):
         'Separately owned scopes, each containing its own body nodes and edges exactly once. '
         'Node IDs are globally unique across all scopes, but node arrays are scope-local.'))
 
+    recovery_routes: tuple[RecoveryRoute, ...] = Field(default_factory=tuple, max_length=5, description=(
+        'Declare every applicable fixed recovery at each ROOT call including its nested steps. '
+        'Group all source IDs once per kind. Ordinary transfer: observation, planning, empty_grasp, '
+        'place_planning. Demo transfer: observation, planning, empty_grasp. Ordinary verify_placement: '
+        'observation, placement, planning, place_planning. Demo review and verify_unpack: observation. '
+        'Include grounding, surveys, selection, global maps and task verification in observation.'))
+
     @model_validator(mode='after')
     def coherent_topology(self):
         from .topology import validate_topology
         validate_topology(self.model_dump())
+        callers = {n.id for n in self.nodes if n.type in {'skill', 'subgraph'}}
+        kinds = set()
+        for route in self.recovery_routes:
+            if route.kind in kinds or len(set(route.sources)) != len(route.sources):
+                raise ValueError('duplicate_recovery_route:' + route.kind)
+            kinds.add(route.kind)
+            invalid = set(route.sources) - callers
+            if invalid:
+                raise ValueError('invalid_recovery_call_site:' + ','.join(sorted(invalid)))
         return self

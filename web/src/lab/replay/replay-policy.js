@@ -1,4 +1,4 @@
-import { modelResult } from './replay-story.js';
+import { modelResult, responseLink } from './replay-story.js';
 import { renderTaskBindings } from '../../task/task-ledger.js';
 import { renderExecutableGraph, executableGraphSvg, fitGraphCanvas } from '../graph/replay-graph.js';
 
@@ -12,20 +12,37 @@ function element(container, tag, text = '', className = '') {
 // Display the archived control structure. Never infer a plan from executed skills.
 export function renderPolicyGraph(container, graph, executionEvents = null, skills = {}, view = {}) {
   container.replaceChildren();
-  if (graph?.version === 2 && Array.isArray(graph.nodes) && Array.isArray(graph.edges)) {
-    renderExecutableGraph(container, graph, executionEvents, skills, view.scopeId, {}, view.templates);
+  if (graph?.version === 2 && Array.isArray(graph.subgraphs) && [graph, ...graph.subgraphs].every(scope =>
+      Array.isArray(scope?.nodes) && Array.isArray(scope.edges) && scope.edges.every(edge => edge.source))) {
+    renderExecutableGraph(container, graph, executionEvents, skills, view.scopeId, view.templates);
     return;
   }
   container.append(element(container, 'p',
-    '未归档当前任务图格式；请查看原始编排数据。', 'muted'));
+    '本次实验未保存当前格式的 Graph，请查看原始编排数据。', 'muted'));
 }
 
-export function archivedTemplateDeclarations(archive, previous = {}) {
+export function modelDeclaration(archive) {
   const text = (archive?.response?.output ?? []).filter(item => item.type === 'message')
     .flatMap(item => item.content ?? []).filter(part => part.type === 'output_text').map(part => part.text).join('');
   let raw;
   try { raw = JSON.parse(text); } catch { return {}; }
-  raw = raw.result ?? raw;
+  return raw?.result ?? raw ?? {};
+}
+
+// Read the actual response. graph_proposal may already include expanded nodes and edges.
+export function appendModelGraph(container, graph, open = false) {
+  if (!graph) return;
+  const details = element(container, 'details');
+  const label = graph.template ? '根模板 ' + graph.template
+    : Array.isArray(graph.nodes) && Array.isArray(graph.edges)
+      ? graph.nodes.length + ' 个主图节点 · ' + graph.edges.length + ' 组路由' : '原始数据';
+  details.open = open;
+  details.append(element(container, 'summary', 'Responses 原始 Graph · ' + label),
+    element(container, 'pre', JSON.stringify(graph, null, 2), 'candidate-detail'));
+  container.append(details);
+}
+
+function archivedTemplateDeclarations(raw, previous = {}) {
   const templates = raw.root !== undefined || raw.remove_subgraph_ids !== undefined ? {...previous} : {};
   for (const id of raw.remove_subgraph_ids ?? []) delete templates[id];
   for (const scope of raw.graph?.subgraphs ?? raw.subgraphs ?? []) {
@@ -86,10 +103,6 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
       && event.data?.details?.rejected_proposal);
     const responses = events.filter(event => event.kind === 'vision_model_call'
       && event.data?.endpoint?.endsWith('/responses'));
-    const evidenceLabels = {current_camera_boxes: '三相机框选', scene_identity_and_roles: '实例或初始数量核验',
-      locate_and_assign_instances: '当前实例、任务角色及空间证据', update_object_memory: '物体记忆更新',
-      evaluate_graph_condition: '当前分支条件', verify_task_visual_conditions: '额外视觉验收', propose_object_poses: '物体放置位姿', verify_placement_conditions: '放置与附加视觉条件', verify_unpack_input: '放置与拆包输入核验', verify_placement_location: '放置位置验收', verify_unpacking: '加工结果核验', unpack_return_hands: '回位前夹爪状态'};
-    const evidenceCalls = responses.filter(event => Object.hasOwn(evidenceLabels, event.data.purpose));
     const proposals = responses.filter(event => event.data.purpose === 'compile_task');
     const sources = [...(proposals.length ? proposals : rejected.slice(0, 1)), ...accepted];
     container.replaceChildren(element(container, 'p', sources.length ? '正在读取归档编排…' : '此实验尚未归档 Responses 编排。', 'muted'));
@@ -100,7 +113,7 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
       let bindings;
       let error;
       let original;
-      let templateArchive;
+      let declaration = {};
       let templates = {};
       let validationErrors = event.data?.validation_errors;
       try {
@@ -124,47 +137,46 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
           }
         }
         original = proposed ? output : value;
-        templateArchive = value;
-        templates = archivedTemplateDeclarations(value);
+        if (proposed) declaration = modelDeclaration(value);
         graph = proposed ? output?.policy_graph ?? output?.graph : value?.policy_graph ?? value?.graph ?? (value?.nodes ? value : null);
         bindings = proposed ? output?.task_bindings : value?.task_bindings;
         validationErrors ??= value?.validation_errors ?? value?.details?.validation_errors;
       } catch (failure) { error = failure.message; }
       const end = index + 1 < sources.length ? events.indexOf(sources[index + 1]) : events.length;
       const execution = proposed ? null : events.slice(events.indexOf(event), end);
+      // The request that created this Graph predates its first executable node.
+      if (event.kind === 'skill_program') {
+        const compile = proposals.findLast(call => call.id < event.id);
+        if (compile) execution.unshift(compile);
+      }
       if (execution && runEnd && end < events.length && !execution.includes(runEnd)) {
         // The final task outcome applies to all executed versions. Its active node belongs to the last version.
         execution.push({...runEnd, data: {...runEnd.data, active_policy_node: null}});
       }
-      const result = validationErrors ? '校验未通过' : event.data?.error ? '编排失败' : '已校验编排';
-      return { event, path, graph, bindings, original, error, proposed, validationErrors, templates, templateArchive,
+      const result = validationErrors ? '编排校验失败' : event.data?.error ? '编排失败' : '编排已校验';
+      return { event, path, graph, bindings, original, error, proposed, validationErrors, templates, declaration,
         execution,
-        title: `${event.kind === 'terminal_recovery_started' ? '失败回位流程' : proposed ? `开局 Responses · ${result}` : '任务图'} · 事件 #${event.id}` };
+        title: `${event.kind === 'terminal_recovery_started' ? '失败回位流程' : proposed ? result : 'Agent 执行'} · #${event.id}` };
     }));
     if (operation !== revision || !versions.length) return;
     // Execution graphs retain the declaration labels from their archived model
     // version. Never expand historical templates using today's library.
     let declarations = {};
+    let authored;
     for (const version of versions) {
       if (version.proposed) {
-        declarations = archivedTemplateDeclarations(version.templateArchive, declarations);
+        authored = version.declaration.graph;
+        declarations = archivedTemplateDeclarations(version.declaration, declarations);
         version.templates = declarations;
       } else if (version.event.kind === 'skill_program') version.templates = declarations;
+      if (version.proposed || version.event.kind === 'skill_program') version.authored = authored;
     }
     container.replaceChildren();
-    const executionStart = events.findIndex(event => event.kind === 'policy_node_started');
-    const start = executionStart < 0 ? '' : ` · 首个执行节点在事件 #${events[executionStart].id}`;
-    container.append(element(container, 'p',
-      `开局编排 ${proposals.length} 次 · 独立视觉取证 ${evidenceCalls.length} 次${start}`, 'graph-view-note'));
-    for (const call of evidenceCalls) {
-      const params = new URLSearchParams({view: 'observations', run: runId,
-        observation: call.data.observation_id ?? `request-${call.id}`, call: String(call.id)});
-      const link = element(container, 'a', `查看 Responses ${evidenceLabels[call.data.purpose]} · 事件 #${call.id}`);
-      link.href = '#replay?' + params;
-      container.append(link);
-    }
-    const select = element(container, 'select');
-    select.setAttribute('aria-label', '任务图版本');
+    const modelCalls = element(container, 'details', '', 'graph-model-calls');
+    modelCalls.append(element(container, 'summary', `Responses · 初始编排 ${proposals.length} 次 · 执行期间 ${responses.length - proposals.length} 次`));
+    for (const call of responses) modelCalls.append(responseLink(container.ownerDocument, runId, call));
+    const select = element(container, 'select', '', 'graph-version');
+    select.setAttribute('aria-label', 'Graph 版本');
     for (const version of versions) {
       const option = element(container, 'option', version.title);
       option.value = String(version.event.id);
@@ -188,31 +200,33 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
       if (version.error) content.append(element(container, 'p', `编排读取失败：${version.error}`, 'inline-warning'));
       if (version.validationErrors) {
         const validation = element(container, 'details');
-        validation.append(element(container, 'summary', '图校验错误'),
+        validation.append(element(container, 'summary', 'Graph 校验错误'),
           element(container, 'pre', JSON.stringify(version.validationErrors, null, 2), 'candidate-detail'));
         content.append(validation);
       }
+      appendModelGraph(content, version.authored, version.proposed);
       const tree = element(container, 'div', '', 'policy-tree');
-      content.append(tree);
+      tree.dataset.runId = runId;
+      content.prepend(tree);
       if (version.proposed && versions.some(item => item.event.kind === 'terminal_recovery_started'))
-        content.prepend(element(container, 'p', '任务未进入这份编排的执行；以下保留归档的完整任务图。失败回位流程可在版本列表单独查看。', 'graph-view-note'));
+        content.prepend(element(container, 'p', '本次任务未执行这份编排。以下为归档的完整 Graph。失败回位流程可在版本列表单独查看。', 'graph-view-note'));
       renderPolicyGraph(tree, version.graph, version.execution, skills, {
-        templates:version.templates, scopeId:selection().scope ?? (version.graph?.id === previousGraphId ? previousScope : undefined)});
+        templates:version.templates, scopeId:selection().scope ?? (version.graph?.id === previousGraphId ? previousScope : null) ?? 'all'});
       if (version.original) {
         const raw = element(container, 'details');
-        raw.append(element(container, 'summary', '原始编排 JSON'),
+        raw.append(element(container, 'summary', version.proposed ? '编译记录 JSON' : 'Agent 执行记录 · JSON'),
           element(container, 'pre', JSON.stringify(version.original, null, 2), 'candidate-detail'));
         content.append(raw);
       }
     }
     select.addEventListener('change', () => { explicitVersionSelection = true; onVersion(select.value); render(); });
-    container.append(select, content);
+    container.append(select, content, modelCalls);
     render();
   }
   function resize(mode) {
     if (displayedGraph?.version !== 2) return;
     for (const canvas of container.querySelectorAll('.graph-scope:not([hidden]) .policy-canvas'))
-      fitGraphCanvas(canvas, mode === 'fit' ? null : scale);
+      fitGraphCanvas(canvas, mode === 'fit' ? 'fit' : scale);
   }
   return { show, clear, graph: () => displayedGraph, svg: () => executableGraphSvg(container),
     zoom(factor) {

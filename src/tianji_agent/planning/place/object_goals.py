@@ -6,9 +6,9 @@ from ...perception.geometry.measured_regions import region_contains_xy
 from ..carrying import held_geometry_points, selected_grasp_pose
 from .release_pose import RELEASE_MARGIN_M, release_tcp_z, sphere_array
 from .containers import container_release_reference, release_mode
-from .surfaces import held_object_height, measured_object_height, visible_reference_tool_m
+from .surfaces import PlacementError, held_object_height, measured_object_height, visible_reference_tool_m
 from .zone import placement_constraint_mask
-from . import DEMO_POLICY, OBJECT_POLICY
+from . import DEMO_POLICY, HEIGHT_OFFSETS_M, OBJECT_POLICY
 from ...perception.geometry.object_obb import current_object_obb
 from ...perception.geometry.support_geometry import registered_cad_bounds
 from ...perception.geometry.observation_geometry import observed_object
@@ -17,7 +17,7 @@ from ...task_graph.evidence_versions import digest
 from ...workcell.named_positions import TABLE_POSITION
 
 
-DEMO_OBJECT_HEIGHT_M = 0.110
+DEMO_MIN_HEIGHT_M = .110
 
 
 def support_plane(observation, destination, zone):
@@ -49,46 +49,31 @@ def object_pose(observation, obj):
         return rigid_matrix(current_object_obb(observation, obj)['T_world_obb'])
     if not registered_cad_bounds(cad, obj['id'], observation):
         raise ValueError('current_cad_bounds_missing')
-    return rigid_matrix(cad['T_world_object'])
+    return np.asarray(cad['T_world_object'])
 
 
 def demo_tcp_position(reference):
     return [*reference['target_reference_world_xy_m'],
-            release_tcp_z(reference['release_surface_z_m'], DEMO_OBJECT_HEIGHT_M, RELEASE_MARGIN_M)]
+            release_tcp_z(reference['release_surface_z_m'], DEMO_MIN_HEIGHT_M, reference['height_offset_m'])]
 
 
-def demo_release_candidate(observation, target, destination, zone):
+def demo_release_candidates(observation, target, destination, zone):
     station = zone.get('station_a_region') or {}
     if (destination['id'] != TABLE_POSITION or station.get('configured_marker_id') != TABLE_POSITION
             or station['table_id'] != zone['support_entity_id'] or release_mode(zone['intent']) != 'surface_setdown'):
         raise ValueError('registered_placement_point_unresolved')
     normal, offset = support_plane(observation, destination, zone)
     xy = station['center_world_xy_m']
-    candidate = {'candidate_index': 0, 'target_reference_world_xy_m': list(xy),
-                 'demo_object_height_m': DEMO_OBJECT_HEIGHT_M,
-                 'release_surface_z_m': float(-(offset + normal[:2] @ xy) / normal[2]),
-                 'support_plane_world': [*normal.tolist(), offset], 'release_margin_m': RELEASE_MARGIN_M,
-                 'object_height_measurement': measured_object_height(observation, target)}
-    candidate['position_world_m'] = demo_tcp_position(candidate)
-    return candidate
-
-
-def demo_release_rotation(rotation):
-    """Rotate the whole tool by the shortest arc from its +Z to its projection in base XZ."""
-    axis = rotation[:, 2] / np.linalg.norm(rotation[:, 2])
-    projected = axis.copy()
-    projected[1] = 0.
-    length = np.linalg.norm(projected)
-    if length < 1.e-9:
-        raise ValueError('release_z_projection_undefined')
-    projected /= length
-    x, y, z = np.cross(axis, projected)
-    skew = np.array([[0., -z, y], [z, 0., -x], [-y, x, 0.]])
-    turn = np.eye(3) + skew + skew @ skew / (1. + axis @ projected)
-    # Re-orthogonalize the measured frame without a residual lateral component.
-    y_axis = np.cross(projected, turn @ rotation[:, 0])
-    y_axis /= np.linalg.norm(y_axis)
-    return np.column_stack((np.cross(y_axis, projected), y_axis, projected))
+    common = {'target_reference_world_xy_m': list(xy),
+              'release_surface_z_m': float(-(offset + normal[:2] @ xy) / normal[2]),
+              'support_plane_world': [*normal.tolist(), offset], 'release_margin_m': RELEASE_MARGIN_M,
+              'object_height_measurement': measured_object_height(observation, target)}
+    candidates = []
+    for i, height in enumerate(HEIGHT_OFFSETS_M):
+        candidate = {**common, 'candidate_index': i, 'height_offset_m': height}
+        candidate['position_world_m'] = demo_tcp_position(candidate)
+        candidates.append(candidate)
+    return candidates
 
 
 def verified_pose(reference, grasp):
@@ -99,7 +84,6 @@ def verified_pose(reference, grasp):
     policy = reference['orientation_policy']
     if policy == DEMO_POLICY:
         pose = grasp.copy()
-        pose[:3, :3] = demo_release_rotation(grasp[:3, :3])
         pose[:3, 3] = demo_tcp_position(reference)
         return pose
     if policy != OBJECT_POLICY:
@@ -119,10 +103,11 @@ def release_references(observation, target, destination, zone, scene):
     common = {'orientation_policy': policy, 'height_source': policy, 'position_source': policy,
               'object_id': target, 'scene_token': scene['scene_token'], 'release_mode': release_mode(zone['intent'])}
     if policy == DEMO_POLICY:
-        candidate = demo_release_candidate(observation, target, destination, zone)
-        if zone['release_candidates'] != [candidate]:
+        candidates = demo_release_candidates(observation, target, destination, zone)
+        if zone['release_candidates'] != candidates:
             raise ValueError('object_release_reference_changed')
-        yield {**common, **candidate}
+        for candidate in candidates:
+            yield {**common, **candidate}
         return
     if policy != OBJECT_POLICY:
         raise ValueError('invalid_release_policy')
@@ -153,7 +138,7 @@ def release_geometry(observation, destination, holding, request, zone, scene, gr
         spheres = np.vstack([hand, held])
         reach = float(np.max(np.linalg.norm(spheres[:, :3], axis=1) + spheres[:, 3])) + clearance
         depth = BinDepthClearance(observation, zone, rim['rim_z_m'], reach)
-    return hand, held, rim, depth
+    return hand, held, rim, depth, held_geometry_points(holding)
 
 
 def release_goal(observation, destination, holding, request, zone, geometry, clearance, reference):
@@ -168,17 +153,23 @@ def release_goal(observation, destination, holding, request, zone, geometry, cle
         raise ValueError('release_binding_changed')
     normal, offset = support_plane(observation, destination, zone)
     xy, surface_z = reference['target_reference_world_xy_m'], reference['release_surface_z_m']
-    hand, held, rim, depth = geometry
+    hand, held, rim, depth, points = geometry
     ref = {**reference, 'region_id': request['region_id'], 'layout_revision': request['layout_revision'],
            'T_world_tcp_at_grasp': grasp.tolist()}
     if rim is not None:
         ref.update(rim_z_m=rim['rim_z_m'], rim_provenance=rim['rim_provenance'])
     pose = verified_pose(ref, grasp)
     centers, fingers = transform_spheres(pose, held), transform_spheres(pose, hand)
-    object_gap = float((centers @ normal + offset - held[:, 3]).min())
+    gaps = centers @ normal + offset - held[:, 3]
+    sphere_gap = float(gaps.min())
     hand_gap = float((fingers @ normal + offset - hand[:, 3]).min())
+    # Report both representations. Only ordinary placement also gates on the measured model.
+    model_gap = float((points @ (pose[:3, :3].T @ normal)).min() + pose[:3, 3] @ normal + offset)
+    object_gap = min(sphere_gap, model_gap) if zone['policy'] == OBJECT_POLICY else sphere_gap
     if min(object_gap, hand_gap) < clearance - 1.e-8:
-        raise ValueError('release_support_clearance')
+        raise PlacementError('release_support_clearance', {
+            'attachment_gap_m': sphere_gap, 'model_gap_m': model_gap, 'gripper_gap_m': hand_gap,
+            'required_m': clearance, 'sphere_count': len(held), 'closest_sphere_index': int(gaps.argmin())})
     obj = pose[:3, :3] @ visible_reference_tool_m(holding) + pose[:3, 3]
     if rim is not None:
         # The rim supplies a height, not a solid plane across the open container.
@@ -200,7 +191,6 @@ def release_goal(observation, destination, holding, request, zone, geometry, cle
                 or support.get('observation_id') != zone['observation_id']
                 or support.get('generation') != zone['generation']):
             raise ValueError('placement_support_geometry_stale:' + destination['id'])
-        points = held_geometry_points(holding)
         projected = points @ pose[:2, :3].T + pose[:2, 3]
         if not len(projected) or not region_contains_xy(projected, support.get('region_polygon_world_xy_m')).all():
             raise ValueError('release_outside_measured_support')

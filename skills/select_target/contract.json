@@ -4,8 +4,8 @@
   "expected_effects": ["selection_known"],
   "visual_needs": ["next_target"],
   "call_when": "从 all/count 或按当前顺序待选的输入中领取一件。使用当帧排序和账本，已选未完成时不得再选。已指定单件或已核验的产物直接交给 identify_target。",
-  "description": "按同一帧 Responses 排名领取一个未完成的实例。指定左右顺序时复核水平位置，只能领取排在首位的余件。",
-  "capability": "Select one current eligible root input by the requested order. On success bind $selected and retire previous skill bindings. Never select a product as another source input. An unfinished input blocks selection.",
+  "description": "按同一帧 Responses 排名领取一个未完成的实例。逐件复用 A 位前核对上件移除记录。此处不采图、不调用模型。指定左右顺序时复核水平位置，只能领取排在首位的余件。",
+  "capability": "Select one current eligible root input by the requested order. On success bind $selected and retire previous skill bindings. Never select a product as another source input. An unfinished input blocks selection. Check measured depth for the ranked pickup before claiming the item or retiring the previous delivery.",
   "requires": {
     "observed": true,
     "grasp_view_ready": true,
@@ -44,11 +44,15 @@
   "invalidates_observation": false,
   "repeatable": true,
   "errors": [
+    "grasp_view_has_insufficient_mask_points",
     "selected_input_unfinished",
     "target_identity_unresolved",
     "target_selection_unknown",
     "ranked_target_not_measured",
     "target_spatial_order_unconfirmed",
+    "delivery_station_occupied",
+    "delivery_station_clearance_unconfirmed",
+    "source_inventory_changed",
     "remaining_input_unlocalized",
     "source_objects_unknown"
   ],

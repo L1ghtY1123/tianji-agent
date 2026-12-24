@@ -2,8 +2,8 @@
   "id": "local_map",
   "preconditions": ["no_held_target", "collision_parent", "return_depth"],
   "expected_effects": ["collision_scene", "local_map_published"],
-  "call_when": "已核实释放或已验收拆包，确需空手回位且避障图需更新。仅为回位避障时，即使有三路图也只更新头部深度。",
-  "description": "Use a bound return depth exposure and the current parent scene from the same world. Integrate robot-filtered head depth into anonymous occupancy, recompute ESDF and retain unseen obstacles and the global anchor. Confirm the parent token, depth frame, complete coverage and return authorization.",
+  "call_when": "空手、同实验完整全局底图和当前父图有效，已有绑定本次上撤或 VLA 停机的 return_motion 头部深度时，在回位前执行。",
+  "description": "Require the same run, world, generation and global anchor. Integrate only robot-filtered head depth into the parent TSDF, retain unseen obstacles and recompute ESDF. Verify the parent token, depth frame, complete coverage and enabled workspace_environment before return motion. The map cannot confirm a delivery or a product.",
   "inputs": ["parent_scene", "return_motion_depth", "action_receipt", "mapping_settings", "reason"],
   "requires": {
     "observed": true,
@@ -11,7 +11,7 @@
     "grasp_view_ready": false,
     "grasp_held": false
   },
-  "requires_any": ["release_verified", "unpack_verified"],
+  "requires_any": ["release_verified", "unpack_pending", "unpack_verified"],
   "provides": ["scene_available"],
   "capability": "Refresh empty-hand motion clearance only. No instance identity, selection or grasp authorization.",
   "outputs": ["scene_token", "observation_id", "global_observation_id"],

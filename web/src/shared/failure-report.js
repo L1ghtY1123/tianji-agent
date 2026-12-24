@@ -1,6 +1,6 @@
 import { failureSourceLabel } from './api.js';
 const FAILURE_EVENTS = new Set(['task_failure', 'skill_error']);
-const SUCCESS_STATUSES = new Set(['success', 'succeeded', 'complete', 'completed']);
+export const SUCCESS_STATUSES = new Set(['success', 'succeeded', 'complete', 'completed']);
 const REPORT_LISTS = ['checks', 'failure_counts', 'known_facts', 'unknowns', 'evidence_refs'];
 
 function reportItems(value) {
@@ -25,7 +25,9 @@ function recordedFailure(run, events) {
   const end = events.findLast(event => event.kind === 'run_end')?.data ?? {};
   const report = run.failure_report ?? end.failure_report
     ?? events.findLast(event => event.data?.failure_report)?.data.failure_report;
-  const failures = events.filter(event => FAILURE_EVENTS.has(event.kind));
+  // An intermediate skill error belongs to its recovery, not the task conclusion.
+  const failures = events.filter(event => FAILURE_EVENTS.has(event.kind)
+    && (run.status !== 'running' || event.kind === 'task_failure'));
   const succeeded = SUCCESS_STATUSES.has(run.status ?? end.status);
   return { report: succeeded ? null : report, end, failures, succeeded };
 }
@@ -62,7 +64,7 @@ function failureDescription(run, events) {
         idle ? '已停止并确认空闲' : '停止状态待确认'].filter(Boolean).join(' · ');
     }
     if (code === 'place_tcp_axis_limit') {
-      return [skill, code, '放置候选或实际指端姿态超限'].filter(Boolean).join(' · ');
+      return [skill, code, '放置候选姿态超限'].filter(Boolean).join(' · ');
     }
     if (code === 'place_no_valid_candidate') {
       const search = original?.details?.placement_search ?? details?.placement_search;

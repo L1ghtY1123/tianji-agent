@@ -9,13 +9,37 @@ from ..task_graph.evidence_versions import digest
 from .diagnostics import DiagnosticError
 
 
+def _bound_groups(evidence):
+    grounding = evidence.get('grounding') or {}
+    names = grounding.get('scene', {}).get('group_names') or {}
+    committed = evidence.get('committed_group_ids') or {}
+    rows = {row['group']: row for row in (grounding.get('assignments') or {}).get('groups', ())}
+    ids = {g: committed.get(names.get(g)) for g, row in rows.items() if row.get('history') != 'NO_BIND'}
+    return rows, ids
+
+
+def measurement_roles(grounded, entities, progress):
+    """Use the current support link and the bound leg, including before entering a demo."""
+    rows, ids = _bound_groups(grounded['visual_result']['evidence'])
+    roles = {}
+    for group, identifier in ids.items():
+        if identifier not in entities:
+            continue
+        link = rows[group].get('support') or {}
+        source = ids.get(link.get('group'))
+        kind = entities.get(source, {}).get('kind')
+        if (kind == 'bin' and link.get('relation') == 'in' and entities[identifier].get('color') == 'pink'
+              and progress.membership.get(identifier) == 'required' and progress.uses_demo(identifier)
+              and not progress.records[identifier].get('transfers')
+              and progress.object_tasks.get(identifier, progress.task_spec).source_ref == source):
+            roles[identifier] = 'demo_pickup'
+    return roles
+
+
 def visual_support(observation, identifier, entities):
     """Resolve only current-frame references that survived the existing identity registrar."""
     evidence = observation.get('visual_identity', {}).get('evidence') or {}
-    grounding = evidence.get('grounding') or {}
-    assignment = grounding.get('assignments') or {}
-    names = grounding.get('scene', {}).get('group_names') or {}
-    committed = evidence.get('committed_group_ids') or {}
+    assignment = (evidence.get('grounding') or {}).get('assignments') or {}
     request = evidence.get('request_hash')
     frame = {key: observation.get(key) for key in ('observation_id', 'generation')}
 
@@ -32,8 +56,7 @@ def visual_support(observation, identifier, entities):
     accepted = coverage.get('accepted_entity_ids', ())
     if identifier not in accepted or not bound_identity_coverage_source(observation):
         unknown('target_identity_unconfirmed')
-    rows = {row['group']: row for row in assignment.get('groups', ())}
-    ids = {g: committed.get(names.get(g)) for g, row in rows.items() if row.get('history') != 'NO_BIND'}
+    rows, ids = _bound_groups(evidence)
     targets = [g for g, key in ids.items() if key == identifier]
     if len(targets) != 1 or identifier not in entities:
         unknown('target_group_unconfirmed')
@@ -166,9 +189,8 @@ def task_source_proofs(context, identifier, task, entities, *, observed=None, in
 
 
 def recovery_table_observation(observation, identifier):
-    """Confirm a retained head-camera table from the current head view before pickup."""
-    from ..perception.geometry.surfaces import fit_objects_table, table_height_at
-    from ..perception.workspace import TABLE_MEASUREMENT_UNCERTAINTY_M
+    """Measure current support for recovery without comparing it to the parent map."""
+    from ..perception.geometry.surfaces import fit_objects_table
     from ..perception.errors import PerceptionError
     from ..perception.geometry.support_geometry import current_table_surface
     from ..perception.instances.image_masks import mask_box
@@ -194,15 +216,10 @@ def recovery_table_observation(observation, identifier):
             excluded |= pixels
     try:
         fresh = fit_objects_table(view, mask_box(mask), excluded)
-        polygon = np.asarray(fresh['surface_polygon_world_xy_m'])
-        error = np.abs(table_height_at(prior, polygon) - table_height_at(fresh, polygon))
     except (KeyError, ValueError, PerceptionError):
         return observation
-    if np.isfinite(error).all() and error.max() <= TABLE_MEASUREMENT_UNCERTAINTY_M:
-        # The visible footprint is measured; the published collision layer retains its owner.
-        fresh.update(measurement_observation_id=frame, measurement_generation=generation, surface_height_camera_id=camera)
-        return {**observation, 'demo_tables': {**observation['demo_tables'], 'tables': {**tables, identifier: fresh}}}
-    return observation
+    fresh.update(measurement_observation_id=frame, measurement_generation=generation, surface_height_camera_id=camera)
+    return {**observation, 'demo_tables': {**observation['demo_tables'], 'tables': {**tables, identifier: fresh}}}
 
 
 def check_task_source(controller, context, identifier, task, entities):
@@ -211,6 +228,10 @@ def check_task_source(controller, context, identifier, task, entities):
         raise DiagnosticError('observed_support_current_geometry_required', {'status': 'unknown', 'target_id': identifier})
     record = controller.task_progress.records.get(identifier)
     observed = visual_support(observation, identifier, entities)
+    demo = (controller.state.get('active_policy_node') or {}).get('template_id') == 'demo'
+    if demo and (entities[identifier].get('color') != 'pink' or not task or not task.source_ref
+                 or entities.get(task.source_ref, {}).get('kind') != 'bin'):
+        raise DiagnosticError('pink_demo_scope_mismatch', observed)
     recovery = context.get('recovery_pickup_id') == identifier
     initial_selection = not record or not (record.get('transfers') or record.get('input_entity_id'))
     if (initial_selection and task and 'vla_unpack' in task.processing and not task.work_area_ref):
@@ -247,8 +268,8 @@ def check_task_source(controller, context, identifier, task, entities):
             raise DiagnosticError('pickup_event_unknown' if not match else 'pickup_event_conflict', proof)
         record['pending_pickup_event'] = proof
     # Recheck the current support on every pickup. The initial selector applies only at first selection.
-    if recovery or (not initial_selection and (task is None or task is not controller.active_object_task
-                                               or identifier not in task.target_refs)):
+    if not demo and (recovery or (not initial_selection and (
+            task is None or task is not controller.active_object_task or identifier not in task.target_refs))):
         task = None
     expected = task.source_ref if task else None
     status, proofs = task_source_proofs(context, identifier, task, entities, observed=observed,
@@ -261,6 +282,15 @@ def check_task_source(controller, context, identifier, task, entities):
         raise DiagnosticError('task_source_conflict' if status == 'no' else 'observed_support_unknown',
                               {**evidence, 'visual_status': status, 'status': 'unknown'})
 
+    if demo:
+        from ..perception.geometry.observation_geometry import observed_object
+
+        selection = observed_object(observation, identifier)['measurement_camera_selection']
+        if selection['selected_camera_id'] != '2':
+            raise DiagnosticError('grasp_view_has_insufficient_mask_points', {
+                'target_id': identifier, 'status': 'unknown', 'observation_id': observation['observation_id'],
+                'required_camera_id': '2', 'camera_selection': selection,
+                'message': '演示取件只能使用左腕相机 2 测得的粉件几何。'})
     if recovery and primary.get('source_kind') == 'table':
         fresh = recovery_table_observation(observation, primary['source_id'])
         if fresh is not observation:

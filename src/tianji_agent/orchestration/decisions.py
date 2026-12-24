@@ -1,10 +1,18 @@
-"""Single-question visual evidence for grasping and placement."""
-import json
+"""Single-question visual evidence for a lifted grasp below 300 counts."""
 
-from ..task_graph.decisions import choice_value
-from ..perception.instances.visual_input import capture_content, gripper_detail_content, reference_content
-from ..robot_skills.grasp_verification import WRIST_CAMERAS, gripper_feedback_state, object_held_question
+from ..task_graph.decisions import ChoiceRequest, choice_value
+from ..perception.instances.visual_input import capture_content, gripper_detail_content
+from ..robot.contracts import WRIST_CAMERAS
+from ..robot.gripper import gripper_feedback_state
 from .visual_api import VisualAPI, VisualDecisionError
+
+
+def object_held_question(arm):
+    return ChoiceRequest(name='object_held', choices=('held', 'empty'),
+        instructions=(f'用执行臂 {arm} 的同一张腕图全景和指尖局部，判断指腹之间是否实际夹着物体。'
+                      '沿夹指辨认指垫边界，注意薄边、露出指尖的部分和被压缩的材料。'
+                      '夹持区以外的背景物体不算持物。开度不能单独决定结果。选择最符合画面的一个答案。'),
+        descriptions={'held': '指腹之间夹有物体或其部分材料。', 'empty': '夹爪没有夹持物体。'})
 
 
 class DecisionsJudgments(VisualAPI):
@@ -38,31 +46,3 @@ class DecisionsJudgments(VisualAPI):
                     'evidence': {**evidence, 'answers': answers}}
         return self.request(payload, capture, 'verify_grasp_held', parse, model_call={
             'skill': 'verify_grasp', 'trigger': '抬升后开度无法判定持物，核对执行臂腕图', 'needs': needs})
-
-    def judge_predicate(self, capture, *, question, subject, reference, trigger):
-        content = [{'type': 'input_text', 'text': json.dumps(subject, ensure_ascii=False)}]
-        content.extend(capture_content(capture, modalities=('rgb',)))
-        content.extend(reference_content(reference, current_capture=capture, labelled_only=True))
-        yes, no = 'supported', 'contradicted'
-        options = {yes: 'The current views establish the requested condition.',
-                   no: 'The current views clearly contradict the requested condition.',
-                   'insufficient_evidence': 'Identity, visibility or the relevant relation is inconclusive.'}
-        instructions = ('Judge on CURRENT views only. Dated references identify the subjects. The task and '
-                        'prior actions do not prove the result. Select insufficient_evidence if unclear. '
-                        + question.instructions)
-        prompt = {'type': 'choice', 'name': question.name, 'instructions': instructions,
-                  'choices': [{'value': key, 'description': meaning} for key, meaning in options.items()]}
-        payload = {'model': 'gpt-6-luna', 'input': [{'role': 'user', 'content': content}], 'questions': [prompt]}
-
-        def parse(body, evidence):
-            answers = body.get('answers')
-            if not isinstance(answers, list) or len(answers) != 1 or answers[0].get('name') != question.name:
-                raise VisualDecisionError('decisions_invalid_answer', evidence=evidence)
-            try:
-                selected = choice_value(answers[0], options)
-            except ValueError as error:
-                raise VisualDecisionError(str(error), evidence=evidence) from error
-            status = {yes: 'yes', no: 'no', 'insufficient_evidence': 'unknown'}[selected]
-            return {'judgments': {question.name: {'status': status}}, 'evidence': {**evidence, 'answers': answers}}
-
-        return self.request(payload, capture, 'judge_predicate', parse, model_call=trigger)

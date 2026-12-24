@@ -1,0 +1,343 @@
+{
+  "run_id": "673ee44d926a48a78b781094b423a8c3",
+  "instruction": "先把桌面上的所有积木逐个放进右侧蓝盒，再把第一个成功放进右侧蓝盒的积木放回它在桌面上的原位。",
+  "video": "ready",
+  "recording_complete": true,
+  "status": "needs_attention",
+  "error": "execution_collision",
+  "failed_skill": "plan_place",
+  "metrics": {
+    "run_duration_s": 102.51520684291609,
+    "responses_call_count": 7,
+    "compile_responses_call_count": 1,
+    "decisions_call_count": 0
+  },
+  "rgbd": {
+    "calls": 3,
+    "wall_s": 2.5873097570147365
+  },
+  "phases": [
+    {
+      "phase": 1,
+      "scope": "all",
+      "source_empty": true,
+      "placements": [
+        {
+          "entity_id": "4",
+          "sequence": 29,
+          "receipt_id": "a11d7678f1f3724c82da032d084beaa36d742cd6a6934e97fa80382a3e8b5a4b",
+          "destination_ref": "2",
+          "observation_id": "5ff4bb4caf07499b97275d6caeb09a59"
+        },
+        {
+          "entity_id": "3",
+          "sequence": 60,
+          "receipt_id": "446c93864444c0f687df6feba2d0190b99f115b843b791f0527e60c1ba220361",
+          "destination_ref": "2",
+          "observation_id": "794e120fe15745d7a3f8f51b7faf4262"
+        }
+      ],
+      "clause": "逐个放进右侧蓝盒",
+      "event": {
+        "phase": 1,
+        "ordinal": 1,
+        "entity_id": "4",
+        "sequence": 29,
+        "receipt_id": "a11d7678f1f3724c82da032d084beaa36d742cd6a6934e97fa80382a3e8b5a4b",
+        "destination_ref": "2",
+        "observation_id": "5ff4bb4caf07499b97275d6caeb09a59"
+      },
+      "next_id": "4"
+    }
+  ],
+  "timeline": [
+    {
+      "event_id": 161,
+      "t_s": 31.617520160973072,
+      "target_id": "4",
+      "skill": "verify_grasp",
+      "status": "success",
+      "selected_id": null,
+      "candidate_index": null
+    },
+    {
+      "event_id": 176,
+      "t_s": 32.46263473900035,
+      "target_id": "4",
+      "skill": "plan_place",
+      "status": "success",
+      "selected_id": null,
+      "candidate_index": 1
+    },
+    {
+      "event_id": 230,
+      "t_s": 49.099577124929056,
+      "target_id": "4",
+      "skill": "verify_placement",
+      "status": "success",
+      "selected_id": null,
+      "candidate_index": null
+    },
+    {
+      "event_id": 382,
+      "t_s": 64.81445676507428,
+      "target_id": "3",
+      "skill": "verify_grasp",
+      "status": "success",
+      "selected_id": null,
+      "candidate_index": null
+    },
+    {
+      "event_id": 397,
+      "t_s": 65.37588905892335,
+      "target_id": "3",
+      "skill": "plan_place",
+      "status": "success",
+      "selected_id": null,
+      "candidate_index": 0
+    },
+    {
+      "event_id": 451,
+      "t_s": 82.00508736399934,
+      "target_id": "3",
+      "skill": "verify_placement",
+      "status": "success",
+      "selected_id": null,
+      "candidate_index": null
+    },
+    {
+      "event_id": 465,
+      "t_s": 82.22686940804124,
+      "target_id": null,
+      "skill": "bind_next_transfer",
+      "status": "success",
+      "selected_id": "4",
+      "candidate_index": null
+    },
+    {
+      "event_id": 596,
+      "t_s": 101.75342414202169,
+      "target_id": "4",
+      "skill": "verify_grasp",
+      "status": "success",
+      "selected_id": null,
+      "candidate_index": null
+    }
+  ],
+  "calls": [
+    {
+      "purpose": "compile_task",
+      "observation_id": "041d4ec206c6463cbecda747e1ebac5b",
+      "elapsed_s": 13.477,
+      "request_hash": "120c57a5501c859af934022172bdc56d3fcab7a46c9bf1c58ac27fba666a633b",
+      "error": null,
+      "model": "gpt-6.2-sol",
+      "input_tokens": 36375,
+      "output_tokens": 800
+    },
+    {
+      "purpose": "propose_object_poses",
+      "observation_id": "041d4ec206c6463cbecda747e1ebac5b",
+      "elapsed_s": 5.325,
+      "request_hash": "16fd8e57fd70addbbd59f8081484cecd9944d3fd98bf536d15e06c43d3a7b4a4",
+      "error": null,
+      "model": "gpt-6.2-sol",
+      "input_tokens": 3056,
+      "output_tokens": 219,
+      "target_id": "4",
+      "destination_id": "2",
+      "current_pose": {
+        "xyz_m": [
+          0.47973581971602874,
+          -0.07355997026434925,
+          0.5879687070846558
+        ],
+        "quaternion_xyzw": [
+          0.0,
+          0.0,
+          0.0006679932186008302,
+          0.9999997768925052
+        ]
+      },
+      "placement_goal": {
+        "position": "盒内",
+        "quote": "逐个放进右侧蓝盒",
+        "conditions": []
+      }
+    },
+    {
+      "purpose": "locate_and_assign_instances",
+      "observation_id": "5ff4bb4caf07499b97275d6caeb09a59",
+      "elapsed_s": 5.695,
+      "request_hash": "72a2981d496e719564367db7de8c06fda7e2d22a3d6e7a046d5c4e886cbece41",
+      "error": null,
+      "model": "gpt-6.2-sol",
+      "input_tokens": 3751,
+      "output_tokens": 244
+    },
+    {
+      "purpose": "propose_object_poses",
+      "observation_id": "5ff4bb4caf07499b97275d6caeb09a59",
+      "elapsed_s": 4.778,
+      "request_hash": "64cf1386ba2f81ded73c1fb63752984bcbeeb253c873c7241957f8367eef43cd",
+      "error": null,
+      "model": "gpt-6.2-sol",
+      "input_tokens": 2969,
+      "output_tokens": 240,
+      "target_id": "3",
+      "destination_id": "2",
+      "current_pose": {
+        "xyz_m": [
+          0.5714438175836872,
+          -0.2505368836905843,
+          0.5869614481925964
+        ],
+        "quaternion_xyzw": [
+          0.0,
+          0.0,
+          0.46398696186874394,
+          0.8858420283638685
+        ]
+      },
+      "placement_goal": {
+        "position": "盒内",
+        "quote": "逐个放进右侧蓝盒",
+        "conditions": []
+      }
+    },
+    {
+      "purpose": "locate_and_assign_instances",
+      "observation_id": "794e120fe15745d7a3f8f51b7faf4262",
+      "elapsed_s": 6.191,
+      "request_hash": "00793e74d48d6cda718227127580e61d774d438e7e54d5ced5fafa5d00ed8ed8",
+      "error": null,
+      "model": "gpt-6.2-sol",
+      "input_tokens": 3856,
+      "output_tokens": 245
+    },
+    {
+      "purpose": "scene_identity_and_roles",
+      "observation_id": "794e120fe15745d7a3f8f51b7faf4262",
+      "elapsed_s": 3.793,
+      "request_hash": "033fb6320ca8195d1ae4829643d78bf57082bfdf2722f57bf1a8edee6dc102a0",
+      "error": null,
+      "model": "gpt-6.2-sol",
+      "input_tokens": 3733,
+      "output_tokens": 113
+    },
+    {
+      "purpose": "propose_object_poses",
+      "observation_id": "794e120fe15745d7a3f8f51b7faf4262",
+      "elapsed_s": 5.027,
+      "request_hash": "1b110a405e5b516157b8da3f31131dba7476c6db923f8cbba7f041d9f452f6cc",
+      "error": null,
+      "model": "gpt-6.2-sol",
+      "input_tokens": 4304,
+      "output_tokens": 249,
+      "target_id": "4",
+      "destination_id": "table-region:1",
+      "current_pose": {
+        "xyz_m": [
+          0.44667019670235314,
+          -0.5623533989659226,
+          0.5260740220546722
+        ],
+        "quaternion_xyzw": [
+          0.0,
+          0.0,
+          0.017358832940103767,
+          0.9998493241078665
+        ]
+      },
+      "placement_goal": {
+        "position": "空间关系",
+        "quote": "放回它在桌面上的原位",
+        "conditions": [
+          {
+            "relation": "same_position",
+            "at": "initial",
+            "reference_ref": "4",
+            "frame": "base",
+            "historical_reference": {
+              "observation_id": "041d4ec206c6463cbecda747e1ebac5b",
+              "generation": 2,
+              "bounds_world_m": [
+                [
+                  0.4535087582649173,
+                  -0.09513892681473099,
+                  0.5599886775016785
+                ],
+                [
+                  0.5059628811671402,
+                  -0.05198101371396751,
+                  0.6159487366676331
+                ]
+              ],
+              "center_world_m": [
+                0.47973581971602874,
+                -0.07355997026434925,
+                0.5879687070846558
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "proposals": [
+    {
+      "event_id": 169,
+      "t_s": 31.654748786939308,
+      "target_id": "4",
+      "count": 4,
+      "wait_s": 3.54694202542305e-06,
+      "request_hash": "16fd8e57fd70addbbd59f8081484cecd9944d3fd98bf536d15e06c43d3a7b4a4"
+    },
+    {
+      "event_id": 390,
+      "t_s": 64.86380014102906,
+      "target_id": "3",
+      "count": 4,
+      "wait_s": 3.9781443774700165e-06,
+      "request_hash": "64cf1386ba2f81ded73c1fb63752984bcbeeb253c873c7241957f8367eef43cd"
+    },
+    {
+      "event_id": 604,
+      "t_s": 101.81046455889009,
+      "target_id": "4",
+      "count": 4,
+      "wait_s": 3.1960662454366684e-06,
+      "request_hash": "1b110a405e5b516157b8da3f31131dba7476c6db923f8cbba7f041d9f452f6cc"
+    }
+  ],
+  "algorithm_errors": [
+    {
+      "event_id": 609,
+      "t_s": 102.20575498393737,
+      "target_id": "4",
+      "algorithm": "plan_place",
+      "message": "command collides",
+      "phase": "approach",
+      "first_invalid_index": 54,
+      "first_world_collision": {
+        "checked_sample_index": 106,
+        "public_collision_cost": 0.0003349483013153076,
+        "required_clearance_m": 0.0,
+        "cost_is_physical_penetration_depth": false,
+        "sphere_index": 370,
+        "link": "jev_carried_object_B",
+        "sphere_world_m": [
+          0.5450863242149353,
+          -0.4194240868091583,
+          0.6586313247680664,
+          0.03460240736603737
+        ]
+      }
+    }
+  ],
+  "sha256": {
+    "result.json": "ba376c364d7e7d2b7f7144da33a4be00d74ae61075e2141a7553f97dd3cd7696",
+    "events.jsonl": "4d363094f5595f601d7d6b37bd2379231d098ff9f52c70da1162c9e6d5ef85d1",
+    "model_calls/calls.jsonl": "f54976ccce597e7db1830e17a7c143d584129c147ddbf4320c924b64b8668abc"
+  }
+}

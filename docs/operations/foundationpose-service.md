@@ -1,6 +1,14 @@
-2026-11-02：当前资产、直接位姿、分层XY与观测复用规则以[本轮策略](../architecture/cad-runtime-policy-20261102.md)为准，覆盖下文历史检查链路。
-
 # FoundationPose + SAM3
+
+## 当前位姿处理
+
+蓝盒、黑色 CAD 工件按实例调用 FoundationPose。按头部、左腕、右腕选第一路合格输入。相机、帧和 CAD 资产标识用于绑定数据。Agent 保留原生 `T_camera_object`，以 `T_world_camera @ T_camera_object` 得到世界位姿，按模型坐标系换算原 CAD 抓姿。注册和跟踪都直接使用返回值，不按掩码轮廓、深度残差、盒底、盒沿或桌高校正位姿，也不按这些指标拒绝结果或切换相机。
+
+盒内底与开口边界取自 CAD 目录。固定衬垫若未建模，盒底与真实承托面会有高度差。位姿输出本身不包含衬垫厚度。运动规划仍需检查接触、可达性和碰撞。见[观测技能](../../skills/observe_scene/SKILL.md)和[配准实现](../../src/tianji_agent/cad/registration.py)。
+
+## 历史部署与实验记录
+
+以下内容按当时的版本保留。此前的[位姿策略](../architecture/cad-runtime-policy-20261102.md)及命令仅供回溯。
 
 2026-11-02 项目服务适配器：`services/run_foundationpose.py` 调用镜像内原HTTP接口和官方SDK，`services/luna_foundationpose/backend.py` 按源模型/网格哈希缓存至多4个估计器及GPU资源。每次请求仍运行官方register（252方向、5次refinement），不复用pose、不执行track、不在每次请求后empty_cache。原模型登记与源坐标系保持；派生配准网格位于`assets/cad-library/registration_meshes`，蓝盒2000面、黑件1999面，记录原文件哈希、派生哈希、单位及恒等坐标变换。原CAD碰撞与离线抓姿不变，当前全部数值校验仍针对原CAD。
 
@@ -39,9 +47,5 @@ FOUNDATIONPOSE_SEARCH_PROFILE=default docker compose -p tianji-algorithms-guangy
 新增刚体 CAD 可动态注册，不需重建镜像或离线渲染模板。完整命令见统一仓库 `docs/foundationpose-integration.md`。支持 STEP/STP/STL/PLY，必须声明单位和 `rigid_reference`；变更几何使用新模型 ID。
 
 粉色等未知物体的包围盒不能充当精确刚体 CAD。蓝盒与黑色工件使用配准 CAD，黑件使用左右臂分别对应的离线抓姿。无 CAD 物体使用当前掩码深度建立实例 TSDF/ESDF 层，由 GraspGen 生成抓姿。CAD 配准失败时保留失败原因。
-
-服务返回 `pose_hypothesis_only`；调用方用当前实测点及可见深度轮廓验证后才发布 CAD。Decisions 先关联掩码与永久 ID，再为未绑定模型的 ID 从目录提出 CAD 候选。两个同款实例可以共用 CAD，但各自独立估计位姿。
-
-三相机按同 ID 的有效深度数量排序，先从一个视角估计，再用所有已关联视角验证；数值拒绝才换剩余视角，每相机最多一次，服务/来源错误立即失败。不平均独立姿态。模型对应可缓存，当前世界位姿不可用旧值代替。详见[身份、三相机和放置边界](../architecture/cad-identity-placement-convergence.md)。
 
 旧版本 hybrid-15 在 MuJoCo 已完整通过 B 臂 CAD 黑件入盒、A 臂未知 OBB 桌面任务；A 臂 CAD 完整任务尚未通过。多视角备用估计等本轮改动须单独验收。见[实际验证](../reports/2026-10/cad-obb-validation-20261030.md)。

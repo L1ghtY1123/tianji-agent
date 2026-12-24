@@ -146,14 +146,11 @@ class SpatialMemory:
         if invalid or refresh_anonymous:
             self.invalidate(invalid)
 
-    def accept_attachment(self, identifier, evidence):
-        if (evidence.get('attached') is not True or evidence.get('instance_id') != identifier
-                or evidence.get('scene_token') != self._scene.get('scene_token')):
-            raise ValueError('collision_attachment_source_mismatch')
+    def mark_carried(self, identifier):
+        """The verified pick invalidates the object's former static location."""
         record = self._scene.get('object_layers', {}).get('entities', {}).get(identifier)
         if record is not None:
-            record.update(status='carried', source='visually_verified_attachment',
-                          database_revision=self._database_revision)
+            record.update(status='carried', database_revision=self._database_revision)
         self._lifecycle = CollisionLifecycle.model_validate(self._lifecycle.model_dump() | {
             'invalidated_entity_ids': [key for key in self._lifecycle.invalidated_entity_ids if key != identifier]})
         self._object_geometry_revision += 1

@@ -11,7 +11,8 @@ from copy import deepcopy
 from jsonschema import Draft202012Validator
 from pydantic import Field
 
-from ..task_graph.graph import StrictModel
+from .graph import StrictModel
+from .registry import argument_contract, missing_alternatives, required_facts
 
 LIBRARY_PATH = PROJECT_ROOT / 'config/task-graphs/subgraphs.json'
 
@@ -23,21 +24,15 @@ class TemplateDeclaration(StrictModel):
 
 
 def _library():
-    templates = json.loads(LIBRARY_PATH.read_text(encoding='utf-8'))['templates']
-    # The fixed demo owns its original body. Resolve its two call sites before cataloging or expansion.
-    demo = {node['id']: node for node in templates['demo']['body']['nodes']}
-    demo['map_selected']['skill'] = 'global_map'
-    demo['map_here']['skill'] = 'local_map'
-    return templates
+    return json.loads(LIBRARY_PATH.read_text(encoding='utf-8'))['templates']
 
 
-def library_catalog(catalog=None):
+def library_catalog(catalog):
     """Publish interfaces and allowed skills; exclude unavailable capabilities."""
     templates = _library()
     for name, template in templates.items():
         if not template['call_when'].strip():
             raise ValueError('missing_subgraph_invocation_condition:' + name)
-    fingerprint = hashlib.sha256(json.dumps(templates, sort_keys=True).encode()).hexdigest()
 
     def skills(name):
         template = templates[name]
@@ -51,11 +46,65 @@ def library_catalog(catalog=None):
         return [node['skill'] if node['type'] == 'skill' else dependencies[node['subgraph_id']]
                 for node in template['body']['nodes'] if node['type'] in {'skill', 'subgraph'}]
 
-    return {name: {key: deepcopy(template[key]) for key in (
-                'call_when', 'description', 'arguments', 'requires', 'success', 'failure', 'unknown')}
-            | {'steps': steps(template), 'allowed_skills': sorted(skills(name)),
-               'fingerprint': fingerprint}
-            for name, template in templates.items() if catalog is None or skills(name) <= catalog.keys()}
+    result = {}
+    for name, template in templates.items():
+        members = skills(name)
+        if not members <= catalog.keys():
+            continue
+        body = template['body']
+        entry = next(node for node in body['nodes'] if node['id'] == body['entry'])
+        # Fixed inputs resolve here. Parameterised conditions resolve after expansion.
+        inputs = entry.get('arguments', {})
+        # A pose router has no skill prerequisites. The moving branch checks its own map inputs.
+        first = argument_contract(catalog[entry['skill']], inputs) if entry['type'] == 'skill' else {'requires': {}}
+        interface = {k: v for k, v in template.items() if k not in ('body', 'dependencies', 'failure', 'unknown')}
+        interface['outcomes'] = [node['status'] for node in body['nodes'] if node['type'] == 'end']
+        interface['outcome_contract'] = {
+            'success': 'Return with planning_effects established. The caller must resolve effects in verify_by.',
+            'failure': template['failure'], 'unknown': template['unknown']}
+        for key in ('preconditions', 'requires_any', 'requires_after'):
+            if first.get(key):
+                interface[key] = first[key]
+        if any(key in first['requires'] and first['requires'][key] != value
+               for key, value in template['requires'].items()):
+            raise ValueError('conflicting_subgraph_requirement:' + name)
+        interface['requires'] = first['requires'] | template['requires']
+        rules = [rule for rule in first.get('argument_rules', ())
+                 if any(inputs.get(k) == {'$parameter': k} for k in rule['when_arguments'])]
+        if rules:
+            interface['argument_rules'] = rules
+        # Export only effects that survive the last step, with the original verifier.
+        owners = {effect: catalog[skill] for skill in sorted(members)
+                  for effect in catalog[skill]['expected_effects'] if effect in interface['expected_effects']}
+        if set(owners) != set(interface['expected_effects']):
+            raise ValueError('missing_subgraph_effect_producer:' + name)
+        checks = {effect: contract['verify_by'][effect] for effect, contract in owners.items()
+                  if effect in contract.get('verify_by', {})}
+        if checks:
+            interface['verify_by'] = checks
+        result[name] = dict(interface, steps=steps(template), allowed_skills=sorted(members))
+    fingerprint = hashlib.sha256(json.dumps([templates, result], sort_keys=True).encode()).hexdigest()
+    for interface in result.values():
+        interface['fingerprint'] = fingerprint
+    return result
+
+
+def bound_template(scope, templates):
+    """Resolve the same input-dependent contract for graph validation and execution."""
+    if not scope.get('template_id'):
+        return None
+    entry = next(node for node in scope['nodes'] if node['id'] == scope['entry'])
+    return argument_contract(templates[scope['template_id']], entry.get('arguments', {}))
+
+
+def template_checks(contract, phase, facts):
+    if contract is None:
+        return {}
+    required = required_facts(contract, facts) if phase == 'requires' else contract['planning_effects']
+    checks = {key: facts.get(key, False) == expected for key, expected in required.items()}
+    if phase == 'requires' and missing_alternatives(contract, facts):
+        checks['requires_any'] = False
+    return checks
 
 
 def template_schemas(catalog):
@@ -67,9 +116,9 @@ def template_schemas(catalog):
         for name, template in library_catalog(catalog).items()]
 
 
-def expand_templates(scopes, *, catalog=None, single_transfer=False):
+def expand_templates(scopes, *, catalog=None):
     templates = _library()
-    available = library_catalog(catalog)
+    available = library_catalog(catalog) if catalog is not None else templates
 
     def instantiate(declaration):
         declaration = TemplateDeclaration.model_validate(declaration)
@@ -95,10 +144,6 @@ def expand_templates(scopes, *, catalog=None, single_transfer=False):
 
         scope = bind(template['body'])
         dependencies = template['dependencies']
-        if single_transfer and declaration.template == 'observe_map_v1':
-            for node in scope['nodes']:
-                if node.get('skill') == 'observe_scene':
-                    node['arguments'] = {**node['arguments'], 'capture_mode': 'reuse_current'}
         prefix = declaration.id + '__'
         ids = {node['id']: prefix + node['id'] for node in scope['nodes']}
         dependency_ids = {row['id']: declaration.id + '_' + row['id'] for row in dependencies}

@@ -1,4 +1,6 @@
 import { Euler, Quaternion } from 'three';
+import { request as apiRequest } from '../shared/api.js';
+import { tabletopCases, tabletopScene } from './tabletop-presets.js';
 import './simulation-scene.css';
 
 export function mountSimulationScene(root) {
@@ -9,14 +11,7 @@ export function mountSimulationScene(root) {
   let snapshot;
   let busy = false;
 
-  async function request(path, body) {
-    const response = await fetch('/api/simulation-scene' + path, body === undefined ? {} : {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : JSON.stringify(result.detail));
-    return result;
-  }
+  const request = (path, body) => apiRequest('/api/simulation-scene' + path, body);
 
   function status(message, error = false) {
     byId('scene-status').textContent = message;
@@ -130,9 +125,73 @@ export function mountSimulationScene(root) {
     render(); status('物体已添加，可逐个调整颜色、位姿和重力，尚未应用');
   }
 
+  let originalLayout;
+  const preset = byId('preset');
+  const variant = byId('layout');
+  for (const [id, title] of tabletopCases) preset.add(new Option(id + ' · ' + title, id));
+
+  function previewPreset() {
+    const show = Boolean(preset.value);
+    for (const key of ['layout-field', 'apply-preset', 'preset-preview']) byId(key).hidden = !show;
+    if (!show) return;
+    const scene = tabletopScene(preset.value, variant.value);
+    byId('preset-instruction').textContent = scene.instruction;
+    const canvas = byId('preset-map');
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = '22px system-ui';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const mapX = y => 330 - y * 800;
+    const mapY = x => (0.705 - x) * 800;
+    for (const object of scene.configuration.objects.slice(1)) {
+      const [x, y] = object.pose_wxyz;
+      const [depth, width] = object.size_m;
+      ctx.fillStyle = 'rgb(' + object.color_rgba.slice(0, 3).map(c => Math.round(c * 255)).join(',') + ')';
+      ctx.fillRect(mapX(y) - width * 400, mapY(x) - depth * 400, width * 800, depth * 800);
+      ctx.fillStyle = object.fixed || object.id === 'red_block' ? '#fff' : '#1a2332';
+      ctx.fillText(object.fixed ? object.label : object.label[0], mapX(y), mapY(x));
+    }
+  }
+
+  preset.addEventListener('change', previewPreset);
+  variant.addEventListener('change', previewPreset);
+  async function currentLayout() {
+    const current = await request('');
+    if (!current.editable || current.instance_id !== snapshot.instance_id ||
+        (current.config_revision !== snapshot.config_revision &&
+         JSON.stringify(current.configuration) !== JSON.stringify(snapshot.configuration))) {
+      throw new Error('场景已变更，请重新读取');
+    }
+    return current;
+  }
+
+  byId('apply-preset').addEventListener('click', () => perform(async () => {
+    const scene = tabletopScene(preset.value, variant.value);
+    const before = await currentLayout();
+    originalLayout ??= before;
+    await apply(false, scene.configuration, before.config_revision);
+    byId('restore-layout').hidden = false;
+    root.dispatchEvent(new CustomEvent('scene-task', {bubbles: true,
+      detail: {instruction: scene.instruction, name: scene.name}}));
+  }));
+  byId('restore-layout').addEventListener('click', () => perform(async () => {
+    const current = await currentLayout();
+    await apply(false, originalLayout.configuration, current.config_revision);
+    originalLayout = undefined;
+    byId('restore-layout').hidden = true;
+    preset.value = '';
+    previewPreset();
+  }));
+
   async function load() {
     snapshot = undefined; controls();
     const result = await request(''); snapshot = result;
+    if (originalLayout && result.instance_id && originalLayout.instance_id !== result.instance_id) {
+      originalLayout = undefined;
+    }
+    byId('restore-layout').hidden = !originalLayout;
+    byId('presets').hidden = true;
     if (!result.editable) {
       byId('connection-mode').textContent = result.runtime_mode === 'real' ? '当前连接：真机' : '当前设备不支持仿真场景';
       byId('revision').textContent = '场景编辑已禁用'; render(); status(result.message); return;
@@ -143,6 +202,10 @@ export function mountSimulationScene(root) {
       const option = document.createElement('option'); option.value = asset.id; option.textContent = asset.label; byId('cad-asset').append(option);
     }
     render(); status(result.apply_error || '场景已读取', Boolean(result.apply_error));
+    if (result.configuration.objects.some(item => item.id === 'table_main')) {
+      byId('presets').hidden = false;
+      previewPreset();
+    }
   }
 
   byId('load-scene').addEventListener('click', () => perform(load));
@@ -158,18 +221,20 @@ export function mountSimulationScene(root) {
   byId('add-cad').addEventListener('click', () => perform(async () => {
     const item = await request('/cad-assets', { asset_id: byId('cad-asset').value }); addCopies(item);
   }));
-  async function apply(resetRobot) {
+  async function apply(resetRobot, configuration, revision = snapshot.config_revision) {
+    const instance = snapshot.instance_id;
     if (resetRobot) {
       snapshot = await request('/reset', { expected_revision: snapshot.config_revision });
     } else {
-    if ([...root.querySelectorAll('input')].some(input => !input.checkValidity())) throw new Error('请修正无效输入');
-    snapshot = await request('', { configuration: snapshot.configuration, expected_revision: snapshot.config_revision });
+      if (!configuration && [...root.querySelectorAll('input')].some(input => !input.checkValidity())) throw new Error('请修正无效输入');
+      snapshot = await request('', { configuration: configuration ?? snapshot.configuration,
+        expected_revision: revision });
     }
     snapshot.editable = true; render(); status('已提交，等待物理线程应用');
     for (let attempt = 0; attempt < 60; attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, 500));
       const current = await request('');
-      if (!current.editable || current.config_revision !== snapshot.config_revision) throw new Error('设备或场景已变化，请重新读取');
+      if (!current.editable || current.instance_id !== instance || current.config_revision !== snapshot.config_revision) throw new Error('设备或场景已变化，请重新读取');
       if (current.apply_error) throw new Error(current.apply_error);
       if (current.applied_revision === current.config_revision && current.ready === true) {
         snapshot = current; render(); status(resetRobot ? '仿真已复位，双臂与物体布局已恢复' : '场景已应用到仿真'); return;

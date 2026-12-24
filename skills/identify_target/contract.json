@@ -3,7 +3,7 @@
   "preconditions": ["scene_observed", "no_pending_release"],
   "expected_effects": ["target_measured", "source_matched"],
   "call_when": "本次取件或原地加工前，在有效抓取视图上确认指定 ID、$selected 或 $product 及当前来源。同一绑定和支撑证据仍有效时沿用 $current。",
-  "description": "Bind the selected ID to a registered group in the current observation. Resolve in/on solely from the current Responses assignment and compare it with the requested source. Unknown required evidence uses bounded observation recovery. A conflict prevents pickup. Check explicit XY regions locally. Height measurements belong to planning and cannot override in/on. An in-place unpack input requires current direct table support for this ID. Other unconstrained pickups need no extra support identity. Preserve the first pickup receipt on later transfers. Recovery confirms the original item and its current visual support. Then identify_destination uses the original arguments to rebuild the destination from this observation.按本次实验的事件顺序和指定观测核对 ID，取件仍要求本帧支撑和几何。",
+  "description": "Bind the selected ID to a registered group in the current observation. Resolve in/on solely from the current Responses assignment and compare it with the requested source. Unknown required evidence uses bounded observation recovery. A conflict prevents pickup. Check explicit XY regions locally. Height measurements belong to planning and cannot override in/on. An in-place unpack input requires current direct table support for this ID. Other unconstrained pickups need no extra support identity. Preserve the first pickup receipt on later transfers. Recovery confirms the original item and its current visual support. Then identify_destination uses the original arguments to rebuild the destination from this observation.按本次实验的事件顺序和指定观测核对 ID，取件仍要求本帧支撑和几何。演示取件及空抓后的补抓均须核对粉件身份、本帧左盒归属和左腕相机 2 的取件几何。补抓需要更新支撑时，直接采用本帧头部测得的有效桌面，不比较前后桌高或可见边缘。当前支撑范围仍用于放置和碰撞检查。CAD 工件沿用 observe_scene 绑定的原生配准位姿。抓取和放置使用当前 CAD 位姿或实测 OBB。指尖净距、轨迹和碰撞检查由规划层执行。",
   "requires": {
     "source_support_current": false,
     "observed": true,
@@ -28,11 +28,12 @@
     "current_observation",
     "task_bindings"
   ],
-  "capability": "Bind $current to the selected ID on current measured evidence. Check its current Responses support. A processed child uses $product and its own current support, independent of the original source. Check dated selection and pickup event identity before acting.",
+  "capability": "Bind $current to the selected ID on current measured evidence. Check its current Responses support. A processed child uses $product and its own current support, independent of the original source. Check dated selection and pickup event identity before acting. For non-CAD pickups require sufficient measured mask depth regardless of image cropping or camera angle. This check does not apply to unpack in place.",
   "outputs": [
     "target_id"
   ],
   "errors": [
+    "grasp_view_has_insufficient_mask_points",
     "transfer_first_target_conflict",
     "transfer_event_target_conflict",
     "transfer_target_not_required",
@@ -51,6 +52,7 @@
     "unpack_input_not_on_table",
     "task_source_conflict",
     "observed_support_current_geometry_required",
+    "source_support_measurement_stale",
     "observed_instance_missing_or_ambiguous"
   ],
   "invalidates_observation": false,

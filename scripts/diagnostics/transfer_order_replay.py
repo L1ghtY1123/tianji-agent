@@ -8,14 +8,10 @@ from hashlib import sha256
 from pathlib import Path
 
 from tianji_agent.memory.database import ObjectDatabase
-from tianji_agent.orchestration.graph_authoring import expand_graph_routes, expand_transfer_root
-from tianji_agent.orchestration.responses import BOOTSTRAP_FACTS, _validate_control_flow
 from tianji_agent.orchestration.schema import InitialPlan
 from tianji_agent.runtime.compiled_task import bind_compiled_task
-from tianji_agent.runtime.controller import SKILL_ARGUMENTS
 from tianji_agent.runtime.task_ledger import PolicyTaskProgress
 from tianji_agent.task_graph.graph import TaskSpec
-from tianji_agent.task_graph.registry import Registry
 from tianji_agent.workcell.named_positions import validate_placement_language
 
 
@@ -50,8 +46,8 @@ def rejected(call):
     return None
 
 
-def compile_followup(run, ordinal, catalog):
-    # Replay the archived parsed first phase with one authored follow-up. No model inference.
+def followup_binding(run, ordinal):
+    # Vary only the ledger query. Retain the archived first-phase graph, never synthesize a plan.
     entries = (run / 'model_calls/calls.jsonl').read_text().splitlines()
     call = next(row for row in map(json.loads, entries) if row['purpose'] == 'compile_task')
     proposal = json.loads((run / call['artifact']).read_bytes())['graph_proposal']
@@ -66,13 +62,8 @@ def compile_followup(run, ordinal, catalog):
                                   'reference_ref': '$item', 'frame': 'base'}],
         'placement_pose_requests': [],
     }]
-    facts = {**BOOTSTRAP_FACTS, 'observation_pose_ready': True}
-    root = expand_transfer_root({'template': 'from_task'}, task, selectors=proposal['task_selectors'],
-                                initial_facts=facts)
-    proposal['graph'] = expand_graph_routes(root, catalog=catalog)
     plan = InitialPlan.model_validate(proposal)
     validate_placement_language(plan)
-    _validate_control_flow(plan, catalog, facts)
     # Keep the operator words and the entire graph fixed, corrupt only the compiled ordinal.
     wrong = deepcopy(proposal)
     wrong['task']['then_transfers'][0]['target']['ordinal'] = -ordinal
@@ -144,8 +135,6 @@ if __name__ == '__main__':
     parser.add_argument('runs', type=Path, nargs='+', help='Archived directories, current symbolic plan first')
     parser.add_argument('--data', type=Path, default=Path('data'))
     options = parser.parse_args()
-    registry = Registry()
-    registry.argument_models.update(SKILL_ARGUMENTS)
-    plans = {rank: compile_followup(options.runs[0], rank, registry.describe()) for rank in (1, -1)}
+    plans = {rank: followup_binding(options.runs[0], rank) for rank in (1, -1)}
     print(json.dumps([compare(p, options.data, plans) for p in options.runs],
                      ensure_ascii=False, indent=2))

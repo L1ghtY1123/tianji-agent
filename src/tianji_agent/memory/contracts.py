@@ -51,14 +51,15 @@ def valid_timed_unpack(receipt, *, archived=False):
             and type(receipt.get('stop_epoch')) is int and receipt['stop_epoch'] >= 0)
 
 
-def valid_unpack_input(binding, target, generation, frame):
+def valid_unpack_input(binding, target, generation, frame, *, archived=False):
     proof = binding.get('observed_input')
     if (not isinstance(proof, dict) or not frame or proof.get('status') != 'yes'
             or proof.get('target_id') != target or proof.get('generation') != generation
             or proof.get('observation_id') != frame or not proof.get('request_hash')):
         return False
     if 'table_release_feedback_id' in binding:
-        return (proof.get('source') == 'verify_unpack_input' and bool(binding['table_release_feedback_id'])
+        return ((proof.get('source') == 'verify_placement' or archived and proof.get('source') == 'verify_unpack_input')
+                and bool(binding['table_release_feedback_id'])
                 and proof.get('release_feedback_id') == binding['table_release_feedback_id'])
     return (proof.get('source') == 'responses_visual_support' and proof.get('relation') == 'on'
             and proof.get('source_kind') == 'table' and bool(proof.get('source_id')))
@@ -75,7 +76,7 @@ def valid_product_creation(evidence, input_id, process_id, *, archived=False):
     receipt = evidence.get('timed_receipt') or {}
     source = evidence.get('verification_source')
     if source == 'openai_responses':
-        if (evidence.get('verdict') != 'UNPACKED' or not evidence.get('request_hash')
+        if (evidence.get('verdict') != 'PASS' or not evidence.get('request_hash')
                 or not evidence.get('observation_id') or not evidence.get('before_observation_id')
                 or evidence['before_observation_id'] == evidence['observation_id']
                 or not evidence.get('product_group') or not evidence.get('boxes')):
@@ -83,7 +84,7 @@ def valid_product_creation(evidence, input_id, process_id, *, archived=False):
     elif not (archived and source == 'tianji_base_vla'):
         return False
     if not (archived and 'observed_input' not in evidence and evidence.get('table_release_feedback_id')):
-        if not valid_unpack_input(evidence, input_id, evidence.get('generation'), evidence.get('before_observation_id')):
+        if not valid_unpack_input(evidence, input_id, evidence.get('generation'), evidence.get('before_observation_id'), archived=archived):
             return False
     return (evidence.get('processing_skill') == 'vla_unpack' and bool(evidence.get('owner_id'))
             and type(evidence.get('generation')) is int

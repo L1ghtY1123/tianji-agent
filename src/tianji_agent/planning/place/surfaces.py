@@ -109,8 +109,7 @@ def visible_reference_tool_m(holding):
 
 def measured_grasp_support(observation, target_id, *, source_reference=None, scene_token=None):
     """Measure only the registered support selected in the current visual assignment."""
-    from ...perception.geometry.support_geometry import bin_floor_coordinates, current_bin_interior, current_table_surface
-    from ...perception.geometry.surfaces import table_height_at
+    from ...perception.geometry.support_geometry import bin_floor_coordinates, current_bin_interior
 
     target = observed_object(observation, target_id)
     points = measured_object_geometry(target, observation=observation)
@@ -140,42 +139,36 @@ def measured_grasp_support(observation, target_id, *, source_reference=None, sce
             raise PlacementError('source_support_evidence_invalid', {
                 'target_id': target_id, 'confirmed_source_id': support_id, 'source_reference': deepcopy(source_reference)})
 
-    if unspecified:
-        floors = float(observation.get('table', {}).get('surface_height_m', np.nan))
-        source = 'measured_workspace_reference_only'
-    elif kind == 'table':
-        table = current_table_surface(observation, support_id)
-        if not table:
-            raise ValueError('source_support_measurement_stale')
-        floors = table_height_at(table, points[:, :2])
-        source = 'rgbd_table_and_joint_feedback'
-    else:
-        support = observed_object(observation, support_id)
-        if any(support.get('observation_provenance', {}).get(k) != observation[k]
-               for k in ('observation_id', 'generation')):
-            raise ValueError('source_support_measurement_stale')
-        if kind == 'bin':
-            interior = current_bin_interior(observation, support)
-            if interior is not None:
-                _, floors = bin_floor_coordinates(points, interior[0])
-                source = 'registered_cad_floor_and_joint_feedback'
-            else:
-                reference = support.get('placement_reference') or {}
-                if reference.get('observation_id') != observation['observation_id'] or 'floor_z_m' not in reference:
-                    raise ValueError('source_support_measurement_stale')
-                floors = float(reference['floor_z_m'])
-                source = 'rgbd_measured_bin_floor_and_joint_feedback'
+    binding = {'support_container_id': container,
+               **({'source_binding': deepcopy(source_reference)} if source_reference is not None else {}),
+               'visible_source_lowest_z_m': float(points[:, 2].min())}
+    if unspecified or kind == 'table':
+        # Grasp and lift poses are bound to the selected object and TCP.
+        return {**binding, 'source': 'registered_cad' if target.get('cad') else 'single_view_depth_obb'}
+
+    support = observed_object(observation, support_id)
+    if any(support.get('observation_provenance', {}).get(k) != observation[k]
+           for k in ('observation_id', 'generation')):
+        raise ValueError('source_support_measurement_stale')
+    if kind == 'bin':
+        interior = current_bin_interior(observation, support)
+        if interior is not None:
+            _, floors = bin_floor_coordinates(points, interior[0])
+            source = 'registered_cad_floor_and_joint_feedback'
         else:
-            from ...perception.geometry.measured_regions import measured_object_region
-            floors = measured_object_region(observation, support_id)['placement_reference']['floor_z_m']
-            source = 'measured_object_top_and_joint_feedback'
+            reference = support.get('placement_reference') or {}
+            if reference.get('observation_id') != observation['observation_id'] or 'floor_z_m' not in reference:
+                raise ValueError('source_support_measurement_stale')
+            floors = float(reference['floor_z_m'])
+            source = 'rgbd_measured_bin_floor_and_joint_feedback'
+    else:
+        from ...perception.geometry.measured_regions import measured_object_region
+        floors = measured_object_region(observation, support_id)['placement_reference']['floor_z_m']
+        source = 'measured_object_top_and_joint_feedback'
     height = float(np.median(floors))
     if not np.isfinite(height):
         raise ValueError('source_support_unobservable')
-    return {'support_height_m': height, 'table_height_m': height, 'source': source,
-            'support_container_id': container,
-            **({'source_binding': deepcopy(source_reference)} if source_reference is not None else {}),
-            'visible_source_lowest_z_m': float(points[:, 2].min()),
+    return {**binding, 'support_height_m': height, 'source': source,
             'assumptions': ['container_floor_is_a_lift_reference' if container else 'measured_support_surface',
                             'visible_minimum_is_not_object_bottom']}
 

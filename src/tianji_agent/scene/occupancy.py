@@ -42,7 +42,7 @@ def record_release_opening(runner, context, events, release_check):
     """Persist the actual gripper event even if withdrawing the arm then fails."""
     from ..planning.place.release_pose import release_endpoint_evidence
     from ..memory.contracts import ObjectMotionReceipt, ObjectOperation
-    from ..robot_skills.grasp_verification import gripper_feedback_state
+    from ..robot.gripper import gripper_feedback_state
     from ..robot_skills.transfer_receipts import delivery_site
 
     plan = context['place_plan']
@@ -156,22 +156,18 @@ def _bind_opening(runner, context, feedback, opening, endpoint, release_check):
     runner.state['facts'].update(released=True, grasp_held=False, attached=True, place_verification_completed=False,
                                  place_evidence_pending=True, table_release_verified=False)
     runner.emit('release_verification_binding', '本次开爪的执行链与目标 ID', binding)
-    from ..robot_skills.transfer_receipts import demo_endpoint, opening_receipt
+    from ..robot_skills.transfer_receipts import opening_receipt
 
     receipt = opening_receipt(binding, reference, capture, evidence)
     context['release_receipt'] = receipt
     context['pending_transfer']['verified'] = True
     context['place_verification'] = {**physical, 'execution_key': execution['sha256'],
         'verification_basis': 'opening_feedback', 'visual_evidence': evidence, 'placement_outcome': 'pending'}
-    if demo_endpoint(receipt):
-        # The demo has met its placement goal now. A later retreat fault must still stop motion.
-        confirm_placement(runner, context, review=None)
-    else:
-        runner.emit('placement_pending', '已开爪，放置效果待核验', receipt)
+    runner.emit('placement_pending', '已开爪，完成上撤后在当前位置验放', receipt)
 
 
 def confirm_placement(runner, context, review):
-    """Commit the bound visual review or the dedicated A-point demo opening."""
+    """Commit one delivery from its release and matching post-retreat visual review."""
     from ..memory.contracts import ObjectOperation
     from ..memory.release import release_memory_changes
     from ..robot_skills.transfer_receipts import delivery_receipt
@@ -200,9 +196,8 @@ def confirm_placement(runner, context, review):
     for transfer in changes.get('transfers', ()):
         transfer['release_motion_time_s'] = binding['release_feedback_time']
     runner.record_object_operation(context, ObjectOperation(entity_id=target, event_key=capture['observation_id'] + ':delivery',
-        kind='demo_release_confirmed' if review is None else 'placement_confirmed',
-        observation_id=review['observation_id'] if review is not None else None,
-        evidence={**(review or {}), 'receipt_id': receipt['receipt_id'],
+        kind='placement_confirmed', observation_id=review['observation_id'],
+        evidence={**review, 'receipt_id': receipt['receipt_id'],
                   'verification_basis': receipt['verification_basis']}, **changes))
     context['place_verification'] = result
     product = context.get('pending_unpack_product') or {}
@@ -213,5 +208,5 @@ def confirm_placement(runner, context, review):
     runner.state['facts'].update(place_evidence_pending=False,
                                 table_release_verified=not box and destination == runner.task_bindings.get('work_area_id'))
     runner.emit('container_entry_confirmed' if box else 'surface_release_confirmed',
-                '演示已到 A 点并张爪，物体落点未观测' if review is None else '视觉确认放置效果，已登记交付', receipt)
+                '视觉确认放置效果，已登记交付', receipt)
     return result

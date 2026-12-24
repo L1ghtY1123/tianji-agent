@@ -8,11 +8,9 @@ export function runSeconds(events) {
   return Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
 }
 
-export function modelTotal(calls, provider) {
-  const selected = calls.filter(call => call.type === provider);
-  const count = selected.length;
-  if (!count || selected.some(call => !Number.isFinite(call.elapsed))) return count + ' 次';
-  return count + ' 次 · ' + seconds(selected.reduce((sum, call) => sum + call.elapsed, 0)) + ' 秒';
+export function modelTimes(calls, provider) {
+  const times = calls.filter(call => call.type === provider).map(call => Number.isFinite(call.elapsed) ? seconds(call.elapsed) : '—');
+  return times.length ? times.length + ' 次 · ' + times.join(' / ') + ' 秒' : '0 次';
 }
 
 // Count foreground time once. Concurrent model work belongs to the critical path only while it blocks it.
@@ -20,37 +18,36 @@ export function renderTimings(panel, events, el) {
   const total = runSeconds(events);
   const start = events.find(e => e.kind === 'run_start')?.t_s;
   const first = events.find(e => e.kind === 'skill_start')?.t_s;
-  const rows = new Map(), active = new Map();
-  function add(label, seconds) {
-    if (!Number.isFinite(seconds) || seconds < 0) return;
-    const row = rows.get(label) ?? { label, calls: 0, time: 0 };
-    row.calls++;
-    row.time += seconds;
-    rows.set(label, row);
+  const stages = [], counts = new Map(), active = new Map();
+  function add(label, time) {
+    if (!Number.isFinite(time) || time < 0) return;
+    const number = (counts.get(label) ?? 0) + 1;
+    counts.set(label, number);
+    stages.push({label, number, time});
   }
-  if (Number.isFinite(start) && Number.isFinite(first)) add(skillName('compile_task'), first - start);
+  if (Number.isFinite(start) && Number.isFinite(first)) add('启动与编排', first - start);
   for (const event of events) {
     const {kind, title, invocation_id: id, data = {}} = event;
     if (kind === 'skill_start' && id) active.set(id, event);
     if (kind !== 'skill_complete' && kind !== 'skill_error') continue;
     const entry = active.get(id);
     if (!entry || (title !== entry.title && !Number.isFinite(data.duration_s))) continue;
-    add(skillName(entry.title, entry.data), data.duration_s ?? event.t_s - entry.t_s);
+    const label = skillName(entry.title, entry.data);
+    add(entry.data.trigger?.source === 'recovery' ? label + '（恢复）' : label, data.duration_s ?? event.t_s - entry.t_s);
     active.delete(id);
   }
-  if (!rows.size) {
-    panel.replaceChildren(el('p', 'muted', '没有完整的技能计时记录。'));
+  if (!stages.length) {
+    panel.replaceChildren(el('p', 'muted', '没有完整的 Skill 耗时记录。'));
     return;
   }
-  const stages = [...rows.values()];
   const rest = total - stages.reduce((sum, row) => sum + row.time, 0);
   if (rest >= 0.01) stages.push({label: '其余时间', time: rest});
   stages.sort((a, b) => b.time - a.time);
   const table = el('table', 'timing-stages');
   const header = table.createTHead().insertRow();
-  for (const title of ['环节', '次数', '累计用时（秒）', '占比']) header.append(el('th', '', title));
+  for (const title of ['环节', '第几次', '单次用时（秒）', '占比']) header.append(el('th', '', title));
   const body = table.createTBody();
-  for (const {label, calls, time} of stages) {
+  for (const {label, number, time} of stages) {
     const row = body.insertRow();
     const heading = el('th', '', label);
     heading.scope = 'row';
@@ -63,7 +60,7 @@ export function renderTimings(panel, events, el) {
     track.append(bar);
     duration.append(track, el('span', '', seconds(time)));
     cell.append(duration);
-    row.append(heading, el('td', '', calls ?? '—'), cell,
+    row.append(heading, el('td', '', number ?? '—'), cell,
       el('td', '', total > 0 ? (100 * time / total).toFixed(1) + '%' : '—'));
   }
   panel.replaceChildren(table);

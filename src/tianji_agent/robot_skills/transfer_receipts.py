@@ -7,11 +7,11 @@ from copy import deepcopy
 import numpy as np
 
 from ..task_graph.placement import ReleaseLedgerSnapshot
-from ..robot.frames import tcp_position_within_tolerance
-from ..planning.place import DEMO_POLICY
-from ..planning.place.release_pose import JOINT_RELEASE_SOURCE, release_tcp_z
+from ..planning.place import DEMO_POLICY, OBJECT_POLICY
+from ..planning.place.release_pose import JOINT_RELEASE_SOURCE
 from ..robot.errors import joint_endpoint_evidence
-from ..robot.gripper import position_state
+from ..robot.contracts import WRIST_CAMERAS
+from ..robot.gripper import gripper_feedback_state, position_state
 from ..perception.instances.identity import valid_placement_region
 
 
@@ -61,10 +61,9 @@ def _confirmed_joint_arrival(endpoint, opening, target_joints):
 
 def _measured_opening(opening, endpoint, target, destination, mode):
     """Verify that arrival and gripper opening refer to the same Base sample."""
-    if 'joints_rad' in opening or endpoint.get('source') == JOINT_RELEASE_SOURCE:
-        arrival = endpoint.get('joint_arrival') or {}
-        if not _confirmed_joint_arrival(endpoint, opening, arrival.get('target_joints_rad')):
-            return False
+    arrival = endpoint.get('joint_arrival') or {}
+    if not _confirmed_joint_arrival(endpoint, opening, arrival.get('target_joints_rad')):
+        return False
     sample = opening.get('opening') or {}
     tcp = opening.get('actual_tcp_world')
     return bool(target and destination and opening.get('target_id') == target
@@ -98,7 +97,7 @@ def delivery_site(destination_id, release_mode):
 def placement_review_matches(proof, receipt, *, status):
     """Require an independent, later three-camera observation of this release."""
     opening = receipt.get('opening_feedback') or (receipt.get('evidence') or {}).get('opening_feedback') or {}
-    return (proof.get('status') == status and proof.get('source') in {'openai_responses', 'openai_decisions'}
+    return (proof.get('status') == status and proof.get('source') == 'openai_responses'
             and proof.get('request_hash') and proof.get('observation_id')
             and proof['observation_id'] not in (opening.get('event_id'), (receipt.get('visual_evidence') or {}).get('observation_id'))
             and proof.get('session_id') == opening.get('session_id') and proof.get('session_id')
@@ -118,13 +117,9 @@ def demo_endpoint(evidence):
 
 
 def valid_delivery_receipt(evidence, target_id, destination_id, feedback_id):
-    if evidence.get('verification_basis') == 'demo_opening':
-        confirmed = (demo_endpoint(evidence) and evidence.get('placement_outcome') == 'unmeasured'
-                     and 'placement_observation' not in evidence)
-    else:
-        confirmed = (evidence.get('verification_basis') == 'visual'
-                     and evidence.get('placement_outcome') == 'visually_confirmed'
-                     and placement_review_matches(evidence.get('placement_observation') or {}, evidence, status='yes'))
+    confirmed = (evidence.get('verification_basis') == 'visual'
+                 and evidence.get('placement_outcome') == 'visually_confirmed'
+                 and placement_review_matches(evidence.get('placement_observation') or {}, evidence, status='yes'))
     return confirmed and _valid_receipt(evidence, target_id, destination_id, feedback_id)
 
 
@@ -190,7 +185,7 @@ def opening_receipt(binding, release_reference, capture, visual):
              and position_state(opening.get('opening', {}).get('position_counts')) == 'fully_open'
              and np.array_equal(opening.get('actual_tcp_world'), binding['release_tcp']),
              'container_opening_feedback_missing')
-    if binding['evidence']['release_endpoint'].get('source') == JOINT_RELEASE_SOURCE and capture.get('source') == 'gripper_opening_event':
+    if capture.get('source') == 'gripper_opening_event':
         _require(np.array_equal(capture['arms'][binding['arm']].get('joints_rad'), opening.get('joints_rad')),
                  'opening_joint_feedback_changed')
     position = release_position_check(binding)
@@ -216,18 +211,11 @@ def opening_receipt(binding, release_reference, capture, visual):
 
 
 def delivery_receipt(opening, review):
-    if review is None:
-        _require(demo_endpoint(opening) and valid_release_receipt(
-            opening, opening['target_id'], opening['destination_id'], opening['release_feedback_id']),
-            'demo_opening_not_bound')
-        receipt = {**opening, 'verification_basis': 'demo_opening', 'placement_outcome': 'unmeasured',
-                   'status': 'delivered'}
-    else:
-        _require(valid_release_receipt(opening, review['target_id'], review['destination_id'], review['release_feedback_id'])
-                 and placement_review_matches(review, opening, status='yes'), 'placement_observation_not_bound')
-        receipt = {**opening, 'verification_basis': 'visual', 'placement_outcome': 'visually_confirmed',
-                   'status': 'inside' if opening['source'] == 'bound_container_release' else 'delivered',
-                   'placement_observation': deepcopy(review)}
+    _require(valid_release_receipt(opening, review['target_id'], review['destination_id'], review['release_feedback_id'])
+             and placement_review_matches(review, opening, status='yes'), 'placement_observation_not_bound')
+    receipt = {**opening, 'verification_basis': 'visual', 'placement_outcome': 'visually_confirmed',
+               'status': 'inside' if opening['source'] == 'bound_container_release' else 'delivered',
+               'placement_observation': deepcopy(review)}
     receipt['receipt_id'] = _execution_key({k: v for k, v in receipt.items() if k not in ('observation_id', 'receipt_id')})
     return receipt
 
@@ -253,8 +241,7 @@ def freeze_release_execution(state, context, run_id, *, scene):
         **{key: deepcopy(context[key]) for key in (
             'pending_transfer', 'release_tcp', 'release_endpoint_evidence')},
         'completed_feedback': deepcopy(execution['completed_feedback'])}
-    if context['release_endpoint_evidence'].get('source') == JOINT_RELEASE_SOURCE:
-        evidence['place']['release_joints_rad'] = deepcopy(plan['phases']['place']['positions_rad'][-1])
+    evidence['place']['release_joints_rad'] = deepcopy(plan['phases']['place']['positions_rad'][-1])
     if 'placement_zone' in plan:
         evidence['place']['placement_zone'] = deepcopy(plan['placement_zone'])
     evidence['execution']['stages'] = {
@@ -339,9 +326,8 @@ def build_release_binding(state, context, ledger: ReleaseLedgerSnapshot, run_id,
                      "release_endpoint": deepcopy(context["release_endpoint_evidence"]),
                      "opening_feedback": deepcopy(pending.get("opening_feedback")),
                      "release_collision_check": deepcopy(check), "physical_release": deepcopy(release)}}
-    if context['release_endpoint_evidence'].get('source') == JOINT_RELEASE_SOURCE:
-        binding['planned_release_joints_rad'] = deepcopy(
-            plan['release_joints_rad'] if 'release_joints_rad' in plan else plan['phases']['place']['positions_rad'][-1])
+    binding['planned_release_joints_rad'] = deepcopy(
+        plan['release_joints_rad'] if 'release_joints_rad' in plan else plan['phases']['place']['positions_rad'][-1])
     if 'verified_perf_counter_ns' in release:
         binding["release_verified_perf_counter_ns"] = release["verified_perf_counter_ns"]
     if 'placement_zone' in plan:
@@ -373,7 +359,6 @@ def validate_release_capture(capture, binding):
     _require(type(timestamp) in (int, float) and math.isfinite(timestamp)
              and timestamp >= binding["release_feedback_time"], "capture_not_after_release")
     if capture.get('source') == 'gripper_opening_event':
-        from .grasp_verification import gripper_feedback_state
 
         opening = binding['evidence']['opening_feedback']
         arm = binding['arm']
@@ -398,7 +383,6 @@ def validate_release_capture(capture, binding):
         # Historical captures can prove ordering with strictly increasing
         # simulation time; equal ticks require the real acquisition timestamp.
         _require(timestamp > binding["release_feedback_time"], "capture_not_after_release")
-    from .grasp_verification import WRIST_CAMERAS
     cameras = set(capture.get('views', {}))
     if capture.get('source') in {'gripper_feedback', 'gripper_wrist_rgbd', 'gripper_scene_rgbd'}:
         expected = {'gripper_feedback': set(), 'gripper_wrist_rgbd': {WRIST_CAMERAS[binding['arm']]},
@@ -434,83 +418,38 @@ def release_identity_confirmed(binding):
 
 
 def release_position_check(binding):
-    """Check opening-time joints and the destination binding, with support for archived TCP receipts."""
-    endpoint = binding.get('evidence', {}).get('release_endpoint', {})
-    try:
-        actual = np.asarray(binding['release_tcp'], float)
-        reference = np.asarray(endpoint['tool_reference_point_m'], float)
-        target = np.asarray(binding['planned_release_world_m'], float)
-        center = np.asarray(binding['placement_region']['center_world_xy_m'], float)
-        from ..planning.place import DEMO_POLICY, OBJECT_POLICY
-        from ..planning.place.object_goals import verified_pose
-        policy = endpoint.get('height_policy')
-        displacement = policy in (DEMO_POLICY, OBJECT_POLICY)
-        _require(actual.shape == (4, 4) and reference.shape == (3,) and target.shape == (3,)
-                 and center.shape == (2,) and np.isfinite(actual).all() and np.isfinite(reference).all()
-                 and np.isfinite(target).all() and (displacement or np.allclose(center, target[:2], atol=1e-9, rtol=0)),
-                 'numeric_position_invalid')
-        point = actual[:3, :3] @ reference + actual[:3, 3]
-        if displacement:
-            proof = binding['object_release_reference']
-            commanded = verified_pose(proof, proof['T_world_tcp_at_grasp'])
-            zone = binding['placement_zone']
-            index = proof['candidate_index']
-            _require(policy == proof['orientation_policy'] == zone['policy']
-                     and index == endpoint['placement_index'] and 0 <= index < len(zone['release_candidates'])
-                     and all(proof.get(k) == v for k, v in zone['release_candidates'][index].items())
-                     and np.allclose(endpoint['target_tcp_world'], commanded, atol=1.e-8, rtol=0)
-                     and proof['input_sha256'] == endpoint['candidate_input_sha256']
-                     and np.allclose(target, commanded[:3, 3], atol=1e-8, rtol=0)
-                     and np.allclose(endpoint['target_tcp_z_world'], commanded[:3, 2], atol=1e-8, rtol=0),
-                     'object_release_reference_changed')
-        # Fixed placements and archived receipts bind their original surface measurements.
-        height, margin, surface = binding['object_height_measurement'], binding['release_margin_m'], binding['release_surface_z_m']
-        if displacement:
-            minimum_gap = binding.get('minimum_support_clearance_m', margin)
-            _require(endpoint.get('minimum_support_clearance_m', margin) == minimum_gap
-                     and endpoint['gripper_support_clearance_m'] >= minimum_gap - 1e-8
-                     and endpoint['object_support_clearance_m'] >= minimum_gap - 1e-8, 'object_release_reference_changed')
-            _require(np.allclose(target[:2], commanded[:2, 3], atol=1.e-9, rtol=0), 'object_release_reference_changed')
-        requested_z = commanded[2, 3] if displacement else release_tcp_z(surface, height['height_m'], margin)
-        _require(height['instance_id'] == binding['target_id'] and endpoint['object_height_m'] == height['height_m']
-                 and endpoint['release_margin_m'] == margin
-                 and np.isclose(binding['tcp_relative_z_m'], requested_z - surface, atol=1e-9, rtol=0)
-                 and np.isclose(target[2], requested_z, atol=1e-9, rtol=0), 'numeric_position_invalid')
-        elevation = {'release_surface_z_m': surface, 'target_tcp_relative_z_m': binding['tcp_relative_z_m'],
-                     'object_height_m': height['height_m'], 'release_margin_m': margin, 'actual_tcp_relative_z_m': float(point[2] - surface)}
-        container = binding.get('placement_zone', {}).get('intent', {}).get('release_mode') == 'container_release'
-        _require(endpoint['at_release_goal'] is True
-                 and np.allclose(endpoint['target_reference_world_m'], target, atol=1e-9, rtol=0)
-                 and (endpoint.get('release_mode') == 'container_release') == container
-                 and np.allclose(endpoint['actual_tcp_world'], actual, atol=1e-9, rtol=0)
-                 and np.allclose(endpoint['actual_reference_world_m'], point, atol=1e-9, rtol=0),
-                 'numeric_position_invalid')
-        if endpoint.get('source') == JOINT_RELEASE_SOURCE or 'planned_release_joints_rad' in binding:
-            opening = binding['evidence']['opening_feedback']
-            _require(_confirmed_joint_arrival(endpoint, opening, binding['planned_release_joints_rad']),
-                     'opening_joint_endpoint_unconfirmed')
-            arrival = {'joint_arrival': deepcopy(endpoint['joint_arrival'])}
-        else:
-            # Stored receipts predate encoder-based arrival and retain their original evidence.
-            error = float(np.linalg.norm(point - target))
-            _require(endpoint.get('source') == 'configured_front_tcp_and_actual_tcp'
-                     and tcp_position_within_tolerance(error)
-                     and np.isclose(endpoint['position_error_m'], error, atol=1e-9, rtol=0), 'numeric_position_invalid')
-            arrival = {'position_error_m': error}
-    except (KeyError, TypeError, IndexError) as error:
-        raise ValueError('release_verification_numeric_position_missing') from error
+    """Bind opening to the selected candidate and seven encoders. TCP is replay data."""
+    evidence = binding['evidence']
+    endpoint, opening = evidence['release_endpoint'], evidence['opening_feedback']
+    proof, zone = binding['object_release_reference'], binding['placement_zone']
+    index = proof['candidate_index']
+    policy = zone['policy']
+    _require(policy in (DEMO_POLICY, OBJECT_POLICY)
+             and policy == proof['orientation_policy'] == endpoint['height_policy']
+             and proof['object_id'] == binding['target_id']
+             and proof['release_mode'] == zone['intent']['release_mode'] == endpoint['release_mode']
+             and index == endpoint['placement_index'] and 0 <= index < len(zone['release_candidates'])
+             and all(proof.get(k) == v for k, v in zone['release_candidates'][index].items())
+             and proof['input_sha256'] == endpoint['candidate_input_sha256'],
+             'object_release_reference_changed')
+    _require(endpoint['at_release_goal'] is True
+             and _confirmed_joint_arrival(endpoint, opening, binding['planned_release_joints_rad']),
+             'opening_joint_endpoint_unconfirmed')
+    point = endpoint['actual_reference_world_m']
     return {'source': endpoint['source'], 'time_scope': 'at_gripper_opening_before_current_images',
-        'reference_xy_m': point[:2].tolist(), 'reference_world_m': point.tolist(),
-        'target_reference_world_m': target.tolist(), **arrival, 'endpoint_source': 'completed_motion_phase',
-        **elevation,
-        'reference_kind': policy if displacement else 'configured_front_tcp',
+        'reference_xy_m': point[:2], 'reference_world_m': point,
+        'target_reference_world_m': binding['planned_release_world_m'],
+        'joint_arrival': deepcopy(endpoint['joint_arrival']), 'endpoint_source': 'completed_motion_phase',
+        'release_surface_z_m': endpoint['release_surface_z_m'],
+        'target_tcp_relative_z_m': endpoint['target_tcp_relative_z_m'],
+        'object_height_m': endpoint['object_height_m'], 'release_margin_m': endpoint['release_margin_m'],
+        'actual_tcp_relative_z_m': endpoint['actual_tcp_relative_z_m'], 'reference_kind': policy,
         'meaning': 'Opening-time TCP feedback from the completed release phase; landing pose is unmeasured.'}
 
 
 def verify_release_result(capture, binding):
     """Read measured opening on the bound arm and release event."""
     from ..perception.observation_requirements import assessment
-    from .grasp_verification import gripper_feedback_state
 
     validate_release_capture(capture, binding)
     feedback = gripper_feedback_state(capture, binding['arm'], opening=True)

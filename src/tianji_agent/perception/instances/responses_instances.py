@@ -3,7 +3,7 @@ import hashlib
 
 import numpy as np
 
-from ..geometry.cameras import ranked_mask_views
+from ..geometry.cameras import MASK_CAMERA_ORDER
 from ...task_graph.grounding import CurrentGroup, GroundingResult, HistoryMatch, with_declared_color
 
 
@@ -41,8 +41,7 @@ def ground_assigned_instances(capture, observation, assignments, entities, propo
                     'visual_camera_ids': list(image_boxes), 'status': 'measured' if measured else 'insufficient',
                     'correspondence_status': 'confirmed'}
         if measured:
-            counts = {rows[i]['camera_id']: rows[i]['count'] for i in measured}
-            camera = '3' if subject.kind == 'table' and '3' in counts else ranked_mask_views(counts)[0]
+            camera = next(c for c in MASK_CAMERA_ORDER if c in geometry['metric_camera_ids'])
             evidence = next(rows[i]['depth_evidence'] for i in measured if rows[i]['camera_id'] == camera)
             geometry.update(primary_camera_id=camera,
                 full_visible_bounds_world_m=evidence['full_visible_bounds_world_m'],

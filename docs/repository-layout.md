@@ -91,7 +91,7 @@ Ubuntu 原有历史材料保存在 ~/.local/share/tianji-agent/archives/layout-2
 | `assets/vla/` | 发送给 Base 的拆包程序压缩包。 |
 | `config/` | 随源码版本管理的任务配置与标定。 |
 | `config/robot/` | 碰撞球配置和由机器人模型校验的观测关节预设。 |
-| `config/task-graphs/` | 子图定义与合法任务根图。 |
+| `config/task-graphs/` | 由主图显式引用的固定子图定义。 |
 | `config/workcell/` | 工位区域、当前观测位、场景假设、CAD 绑定和拆包能力描述。 |
 
 ## 技能契约
@@ -106,7 +106,6 @@ Ubuntu 原有历史材料保存在 ~/.local/share/tianji-agent/archives/layout-2
 | `skills/execute_grasp/` | 执行已规划的进抓、闭爪和上提，记录 Base 回执。 |
 | `skills/execute_place/` | 执行持物搬运、目标位开爪和撤退，记录运动与夹爪反馈。 |
 | `skills/filter_grasp_poses/` | 按所选臂筛查张开夹爪与可见环境的干涉，保留候选索引与拒绝原因。 |
-抬升、验握并挂载成功后，从最新实测关节规划单一指端目标。左右盒取当前配准盒体包围范围的 XY 中心和上沿最高 Z，桌面 A 取登记 XY 和该点实测桌面 Z。指端高度为相应 Z 加本件实测物高再加 10 mm。以选中抓取指端姿态为起点，沿最短旋转将工具 +Z 对齐至其在基座 XZ 平面的投影。目标、规划终点 FK 和开爪前反馈都须符合本臂姿态限制。单次调用放置求解器。求解或校验失败即停止。全程核对机械臂、手指和挂载碰撞，开爪后保留挂载上撤，完成后脱附。
 | `skills/ground_task/` | 将已编排的任务角色与当前观测中的实例绑定。 |
 | `skills/identify_destination/` | 解析任务所指的目的地，绑定当前支撑面、容器或配置区域。 |
 | `skills/identify_target/` | 核对当前工件身份、几何和来源支撑，供规划使用。 |
@@ -114,7 +113,7 @@ Ubuntu 原有历史材料保存在 ~/.local/share/tianji-agent/archives/layout-2
 | `skills/observe_scene/` | 获取任务需要的相机观测，并将视觉证据绑定到对应实例。 |
 | `skills/perceive_placement_zone/` | 测量目标放置区的可用空间和支撑几何。 |
 | `skills/plan_grasp/` | 调用 cuRoboV2-Fast 规划到预抓位、进抓及上提的轨迹。 |
-| `skills/plan_place/` | 按持物几何及已绑定的目标位规划搬运、释放和撤退。 |
+| `skills/plan_place/` | 按实际挂载和物体候选规划搬运、释放和上撤。左盒粉件到桌面 A 点的演示使用固定 XY 和该点实测桌高加 115 mm 的指端释放位。 |
 | `skills/prepare_unpack/` | 用当前碰撞场景规划并移动双臂到 VLA 拆包初始位。 |
 | `skills/select_target/` | 从当前已观测、尚待处理的实例中选择下一件。 |
 | `skills/verify_grasp/` | 按夹爪实测计数核验持物，近闭合时结合执行臂腕图。 |

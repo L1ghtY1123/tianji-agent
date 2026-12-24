@@ -1,7 +1,6 @@
 """Known simulation geometry, object-local surface cache and explicit tool frames."""
 
 import hashlib
-import math
 from copy import deepcopy
 
 import numpy as np
@@ -25,19 +24,6 @@ TOOL_PROFILE = {
 }
 
 TCP_FRAMES = {'A': 'gripper_front_A', 'B': 'gripper_front_B'}
-TCP_POSITION_TOLERANCE_M = .010
-
-
-def tcp_position_within_tolerance(error_m, tolerance_m=TCP_POSITION_TOLERANCE_M):
-    return 0 <= error_m <= tolerance_m or math.isclose(error_m, tolerance_m, rel_tol=1e-12)
-
-
-def tcp_position_evidence(actual_tcp, target_tcp):
-    actual = rigid_matrix(actual_tcp)[:3, 3]
-    target = rigid_matrix(target_tcp)[:3, 3]
-    error = float(np.linalg.norm(actual - target))
-    return {'position_error_m': error, 'position_threshold_m': TCP_POSITION_TOLERANCE_M,
-            'position_within_tolerance': tcp_position_within_tolerance(error)}
 
 
 def front_tool_robot_config(robot, arms):

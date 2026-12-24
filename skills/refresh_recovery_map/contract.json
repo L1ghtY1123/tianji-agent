@@ -1,0 +1,29 @@
+{
+  "id": "refresh_recovery_map",
+  "description": "固定恢复专用。按本次故障后的空手反馈采集新深度，基于同实验父图更新头部避障层，保留未受影响的碰撞层。禁止提供身份或抓取视图。",
+  "call_when": "抓空已核实、空手缺少观测信息或有让位证据，且需要新的回位图。存在释放或加工回执时必须使用其专有回位流程。",
+  "preconditions": [
+    "recovery_bound",
+    "no_held_target",
+    "collision_parent"
+  ],
+  "expected_effects": [
+    "current_measurement",
+    "collision_scene",
+    "local_map_published"
+  ],
+  "requires": {
+    "collision_map_initialized": true,
+    "grasp_held": false
+  },
+  "provides": [
+    "scene_available"
+  ],
+  "outputs": [
+    "scene_token",
+    "observation_id"
+  ],
+  "invalidates_observation": false,
+  "captures_observation": true,
+  "repeatable": true
+}

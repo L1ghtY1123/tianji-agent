@@ -1,21 +1,22 @@
 {
   "id": "prepare_unpack",
   "preconditions": ["no_held_target", "unpack_input_bound"],
-  "expected_effects": ["target_at_destination", "pink_on_table", "unpack_ready"],
-  "visual_needs": ["placement", "unpack_input"],
-  "call_when": "任务要求拆包且本件尚未准备。原地加工复用当前同帧的目标、桌面支撑证据和全局图。搬运后合并核验中间放置与桌面支撑。两条路径都从实测关节直接规划到 VLA 专用起始位。",
+  "expected_effects": ["pink_on_table", "unpack_ready"],
+  "visual_needs": [],
+  "call_when": "本件尚未加工。observed 使用原地同帧目标、直接桌面支撑和全局图。released 复用调用方在前一搬运子图返回后经 verify_placement 核实的交付和同帧桌面支撑。两种入口都必须空手且已建图。",
   "processing_for": "vla_unpack",
-  "description": "Confirm this pink package on the table. Use current bound on-table evidence for direct processing or ask Responses on post-retreat RGB after a requested transfer. Unknown permits one observation recovery before motion. A contradiction bound to this release invokes placement recovery. Retain the three views, plan collision-free motion from measured joints to the dedicated VLA start joints and verify both arms there and disabled.",
+  "description": "核对本件和同次三图。released 用该帧头部深度更新局部图。从实测关节按双爪全开模型联合规划双臂到 VLA 初始位，按原始 q、v、a 和 dt 做一次五次 Hermite 插值，完整检查后原样下发。仅求解耗尽且原图两端通过硬检查时，以独立双臂规划器复核一次。Base 先 A 后 B 连续提交。核实两臂静止、关节逐轴误差不超过 1° 且下使能。保留加工前三图与本件框。",
   "inputs": [
     "input_mode",
-    "current_identification_or_verified_release",
-    "current_table_evidence_or_post_retreat_rgb",
+    "current_identification_or_verified_delivery",
+    "current_table_evidence_and_rgbd",
     "current_robot_feedback",
     "latest_collision_scene",
     "planning_settings"
   ],
   "requires": {
     "grasp_held": false,
+    "collision_map_initialized": true,
     "unpack_pending": false,
     "unpack_verified": false
   },
@@ -23,7 +24,7 @@
     "pink_on_table",
     "vla_pose_ready"
   ],
-  "capability": "observed unpacks an identified input in place. released follows a requested transfer. Verify placement and on-table presence in one request before preparation. No fixed input XY.",
+  "capability": "Consume the already verified table input and its current triplet. Never capture or call a model. Prepare and confirm both arms at the VLA start together. No fixed input XY.",
   "outputs": [
     "input_evidence",
     "goal_joints_deg",
@@ -47,9 +48,11 @@
     "observation_map_ready": false,
     "observed": false,
     "views_ready": false,
-    "scene_ready": false
+    "scene_ready": false,
+    "scene_available": false,
+    "observation_motion_scene_ready": false
   },
-  "captures_observation": true,
+  "captures_observation": false,
   "argument_rules": [
     {
       "when_arguments": {
@@ -57,6 +60,7 @@
       },
       "requires": {
         "observed": true,
+        "grasp_view_ready": true,
         "target_selected": true,
         "source_support_current": true,
         "observation_map_ready": true,
@@ -69,7 +73,9 @@
         "input_mode": "released"
       },
       "requires": {
-        "release_verified": true
+        "release_verified": true,
+        "place_verification_completed": true,
+        "capture_ready": true
       },
       "effects": {}
     }

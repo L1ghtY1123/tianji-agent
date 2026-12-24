@@ -2,21 +2,21 @@ import { createEventTitleResolver } from '../../task/model.js';
 import { memoryTransformations } from '../../task/task-ledger.js';
 
 const SKILL_EVENTS = new Set(['skill_start', 'skill_complete', 'skill_error']);
-const CATEGORY_NAMES = { jev: '历史模型记录', skill: '技能程序', algorithm: '算法调用', system: '系统记录', subgraph: '技能阶段' };
+const CATEGORY_NAMES = { jev: '历史模型记录', skill: 'Skill', algorithm: '算法调用', system: '系统记录', subgraph: 'Skill 阶段' };
 const STATUS_NAMES = { failed: '失败', complete: '完成', warning: '需关注', recorded: '已记录', incomplete: '未记录结束', cancelled: '已取消' };
 const COLORS = { jev: '#7ec3ff', skill: '#8ed2a2', algorithm: '#7ec3ff', system: '#b7c6d5', subgraph: '#c3a6f0' };
 const STATUS_COLORS = { failed: '#f07e73', complete: '#80d59b', warning: '#edc778', recorded: '#9aaebe', incomplete: '#edc778', cancelled: '#b7c6d5' };
 const PHASES = {
-  observe: ['Observe', 'observe', 'observe_scene', 'observe_geometry', 'observe_result', 'move_to_observe'],
-  global_map: ['Global Map', 'global_map'],
-  local_map: ['Local Map', 'local_map'],
-  perceive: ['Map', 'inspect_scene', 'check_scene_changes', 'build_scene', 'update_scene'],
-  source: ['Target', 'identify_target', 'assess_task'],
-  container: ['Place Poses', 'identify_destination', 'perceive_placement_zone'],
-  grasp: ['Grasp', 'generate_grasps', 'filter_grasp_poses', 'evaluate_arms', 'choose_arm', 'plan_grasp', 'plan_grasp_and_place', 'execute_approach', 'execute_grasp', 'close_gripper', 'execute_lift', 'verify_grasp'],
-  transport: ['Place', 'plan_place', 'execute_place', 'verify_release', 'verify_placement', 'verify_place'],
-  unpack: ['Unpack', 'prepare_unpack', 'vla_unpack', 'verify_unpack'],
-  drop: ['Drop', 'plan_transport', 'execute_transport', 'drop', 'verify_drop'],
+  observe: ['观测', 'observe', 'observe_scene', 'observe_geometry', 'observe_result', 'move_to_observe'],
+  global_map: ['全局建图', 'global_map'],
+  local_map: ['局部建图', 'local_map'],
+  perceive: ['建图', 'inspect_scene', 'check_scene_changes', 'build_scene', 'update_scene'],
+  source: ['目标', 'identify_target', 'assess_task'],
+  container: ['放置位姿', 'identify_destination', 'perceive_placement_zone'],
+  grasp: ['抓取', 'generate_grasps', 'filter_grasp_poses', 'evaluate_arms', 'choose_arm', 'plan_grasp', 'plan_grasp_and_place', 'execute_approach', 'execute_grasp', 'close_gripper', 'execute_lift', 'verify_grasp'],
+  transport: ['放置', 'plan_place', 'execute_place', 'verify_release', 'verify_placement', 'verify_place'],
+  unpack: ['拆包', 'prepare_unpack', 'vla_unpack', 'verify_unpack'],
+  drop: ['投放', 'plan_transport', 'execute_transport', 'drop', 'verify_drop'],
   system: ['任务 / 决策'],
 };
 
@@ -99,7 +99,7 @@ export function buildExecutionGraph(events = []) {
       });
     }
     grouped.get(id).events.push(event);
-    if (!invocationId && category(event) === 'skill') warnings.add('部分 skill 事件缺少可关联的调用 ID，已按独立事件显示。');
+    if (!invocationId && category(event) === 'skill') warnings.add('部分 Skill 没有可关联的调用编号，已单独显示。');
     if (!Number.isFinite(event.t_s)) warnings.add('部分事件缺少任务时间，无法准确定位其视频位置。');
   }
   const nodes = [...grouped.values()].map(summarize);
@@ -123,25 +123,25 @@ export function buildExecutionGraph(events = []) {
 }
 
 const OBJECT_PHASES = {
-  observe: ['Scan', 'observe_scene', 'observe', 'bind_objects'],
-  target: ['Bind', 'identify_target', 'identify_destination'],
-  arm: ['Select Arm', 'choose_arm'],
-  global_map: ['Global Map', 'global_map'],
-  local_map: ['Local Map', 'local_map'],
-  map: ['Map', 'build_scene'],
-  return: ['Return to View', 'move_to_observe'],
-  generate: ['Generate Grasps', 'generate_grasps'],
-  filter_poses: ['Filter Grasps', 'filter_grasp_poses'],
-  ik: ['Batched IK', 'evaluate_arms'],
-  plan: ['Plan Grasp', 'plan_grasp', 'plan_grasp_and_place'],
-  grasp: ['Grasp', 'execute_approach', 'execute_grasp', 'close_gripper', 'execute_lift', 'verify_grasp'],
-  place: ['Place', 'plan_place', 'execute_place'],
-  release: ['Check Release', 'verify_release'],
-  verify: ['Check Placement', 'verify_placement', 'verify_place', 'observe_result'],
-  unpack: ['Unpack', 'prepare_unpack', 'vla_unpack', 'verify_unpack'],
-  transport: ['Carry', 'plan_transport', 'execute_transport'],
-  drop: ['Deliver', 'drop', 'verify_drop'],
-  system: ['Task'],
+  observe: ['观测', 'observe_scene', 'observe', 'bind_objects'],
+  target: ['绑定物体', 'identify_target', 'identify_destination'],
+  arm: ['选择执行臂', 'choose_arm'],
+  global_map: ['全局建图', 'global_map'],
+  local_map: ['局部建图', 'local_map'],
+  map: ['建图', 'build_scene'],
+  return: ['回观测位', 'move_to_observe'],
+  generate: ['生成抓姿', 'generate_grasps'],
+  filter_poses: ['筛选抓姿', 'filter_grasp_poses'],
+  ik: ['批量 IK', 'evaluate_arms'],
+  plan: ['规划抓取', 'plan_grasp', 'plan_grasp_and_place'],
+  grasp: ['抓取', 'execute_approach', 'execute_grasp', 'close_gripper', 'execute_lift', 'verify_grasp'],
+  place: ['放置', 'plan_place', 'execute_place'],
+  release: ['核验松爪', 'verify_release'],
+  verify: ['验放', 'verify_placement', 'verify_place', 'observe_result'],
+  unpack: ['拆包', 'prepare_unpack', 'vla_unpack', 'verify_unpack'],
+  transport: ['搬运', 'plan_transport', 'execute_transport'],
+  drop: ['交付', 'drop', 'verify_drop'],
+  system: ['任务'],
 };
 
 export function buildObjectTimeline(graph) {
@@ -196,7 +196,7 @@ export function renderObjectTimeline(container, graph, onSelect) {
     const section = element('section', '', 'object-route');
     section.append(element('h3', group.targetId
       ? `物体 ${group.targetId}`
-      : '共享观测 / 未记录目标 ID'));
+      : '共享观测 / 未记录目标编号'));
     for (const transformation of group.transformations) section.append(element('p',
       `${transformation.input_entity_id} → ${transformation.output_entity_id} · ${transformation.skill}`, 'muted'));
     const route = element('div', '', 'object-route-stages');
@@ -337,17 +337,17 @@ function route(edge) {
 
 function drawing(graph, options = {}) {
   const layout = layoutExecutionGraph(graph, options);
-  const title = options.title ?? '任务图';
+  const title = options.title ?? 'Graph';
   const content = [label(28, 38, wrapText(title, 72)[0], { 'font-size': 26 }),
     label(28, 72, '从左到右，换行继续 · 实际调用开始顺序 · 分组含完整决策证据'),
-    label(28, 107, '蓝：模型 / 算法调用   绿：技能程序   紫：技能阶段'),
+    label(28, 107, '蓝色为模型或算法调用　绿色为 Skill　紫色为 Skill 阶段'),
     label(28, 136, '路线颜色表示前一调用结果：绿 = 完成，红 = 失败，灰 = 其他', { fill: '#b3c6d5' })];
   for (const group of layout.groups) {
     content.push(shape('rect', { x: group.x, y: group.y, width: group.width, height: group.height, rx: 14, fill: '#121f2d', stroke: '#716587', 'stroke-width': 2 }));
     content.push(shape('g', { 'data-node-id': group.summary.id, role: 'button', tabindex: 0,
       'aria-label': `${group.title}，${group.summary.events.length} 条事件，查看全部证据`, cursor: 'pointer' }, [
       label(group.x + 18, group.y + 31, group.title, { fill: COLORS.subgraph }),
-      label(group.x + 18, group.y + 59, `skill ${group.callCount} · ${group.summary.events.length} 条事件`, { fill: '#b4c6d4' }),
+      label(group.x + 18, group.y + 59, `${group.callCount} 次 Skill 调用 · ${group.summary.events.length} 条事件`, { fill: '#b4c6d4' }),
     ]));
     content.push(shape('g', { 'data-toggle-group': group.id, role: 'button', tabindex: 0,
       'aria-expanded': String(group.expanded), 'aria-label': `${group.expanded ? '收起' : '展开'} ${group.title}`, cursor: 'pointer' }, [

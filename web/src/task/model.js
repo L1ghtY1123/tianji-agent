@@ -1,4 +1,4 @@
-import { skillName } from './action-names.js';
+import { eventName, skillName } from './action-names.js';
 const ACTIVE_STATUSES = new Set(['running', 'starting', 'planning', 'executing', 'stopping']);
 
 function finiteVector(values, label, positive = false) {
@@ -206,7 +206,7 @@ export function createEventTitleResolver(events = []) {
     const algorithm = ['algorithm_start', 'algorithm_complete', 'algorithm_error'].includes(event.kind);
     if (['skill_start', 'skill_complete', 'skill_error'].includes(event.kind))
       return actions.get(event.invocation_id) ?? skillName(event.title, event.data);
-    if (!batch && !algorithm) return title;
+    if (!batch && !algorithm) return eventName(title);
     let stage = ['grasp', 'place'].includes(event.data?.planning_stage) ? event.data.planning_stage
       : stages[event.data?.skill] ?? stages[event.data?.function];
     let id = event.invocation_id ?? event.parent_invocation_id;
@@ -219,9 +219,8 @@ export function createEventTitleResolver(events = []) {
     // Older recordings identify placement through measured release metadata or their original title.
     if (!stage && batch && (event.data?.batch_scope === 'generated_positions' || event.data?.release_reference
       || event.title?.includes('放置') || event.title?.includes('plan_place_batch'))) stage = 'place';
-    if (batch && stage) return `plan_${stage}_batch ${event.kind === 'planning_batch_start' ? '开始' : '完成'}`;
-    if (algorithm && stage === 'place') return title.replace('plan_grasp_batch', 'plan_place_batch');
-    return title;
+    if (batch && stage) return eventName(`plan_${stage}_batch`) + (event.kind === 'planning_batch_start' ? '开始' : '完成');
+    return eventName(algorithm && stage === 'place' ? title.replace('plan_grasp_batch', 'plan_place_batch') : title);
   };
 }
 

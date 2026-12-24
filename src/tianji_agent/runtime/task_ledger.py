@@ -16,6 +16,7 @@ class PolicyTaskProgress(TaskProgress):
         self.input_ids = []
         self.task_spec = None
         self.pink_demo = False
+        self.demo_input_ids = set()
         self.object_tasks = {}
         self.phase_history = []
         self.sequence_task = None
@@ -25,6 +26,46 @@ class PolicyTaskProgress(TaskProgress):
         self.selection_order = task_spec.selection_order
         self.object_tasks = dict(object_tasks or {})
         self.input_ids = list(selected_ids)
+
+    def review_context(self, target=None, *, destination=None, processing=None):
+        """Separate committed history from the active and still-requested goals."""
+        phase = len(self.phase_history) + 1
+        sequence = self.sequence_task or self.task_spec
+        settled = self.completed_input_ids()
+        confirmed = {
+            'earlier_phases': [{'phase': p['phase'], 'clause': p['clause'],
+                'placed_in_order': [item['entity_id'] for item in p['placements']]} for p in self.phase_history],
+            'completed_inputs': [i for i in self.input_ids if i in settled],
+            'completed_in_order': list(self.completed_ids),
+            'destinations_by_id': {i: [t['destination_id'] for t in r['transfers']]
+                                   for i, r in self.records.items() if r.get('transfers')},
+            'products_by_input': {i: r['output_entity_id'] for i, r in self.records.items() if r.get('output_entity_id')},
+        }
+        fields = {'target_selector', 'source_ref', 'work_area_ref', 'processing', 'destination_ref',
+                  'placement_quote', 'placement_conditions', 'allowed_intermediate_refs', 'completion_conditions'}
+        result = {'phase': phase, 'confirmed': {k: v for k, v in confirmed.items() if v}}
+        input_id = None
+        if target:
+            record = self.records[target]
+            input_id = record.get('root_input_id') or target
+            goal = self.object_tasks.get(input_id, self.task_spec)
+            remaining = Counter(goal.processing) - Counter(record.get('processing_history', ()))
+            if processing:
+                remaining -= Counter([processing])
+            pending = {}
+            if remaining:
+                pending['processing'] = list(remaining.elements())
+            if goal.destination_ref and (remaining or destination != goal.destination_ref):
+                pending['destination_id'] = goal.destination_ref
+            result.update(input_id=input_id, input_goal=goal.model_dump(mode='json', include=fields, exclude_none=True),
+                          outstanding_if_verified=pending)
+        if self.object_tasks:
+            result['other_pending_goals'] = {i: task.model_dump(mode='json', include=fields, exclude_none=True)
+                for i, task in self.object_tasks.items() if i != input_id and i not in settled}
+        if phase <= len(sequence.then_transfers):
+            result['later_transfers'] = [step.model_dump(mode='json', exclude={'placement_pose_requests'})
+                                         for step in sequence.then_transfers[phase - 1:]]
+        return result
 
     def phase_placements(self, database, *, run_id):
         from ..memory.relations import confirmed_placements
@@ -199,7 +240,10 @@ class PolicyTaskProgress(TaskProgress):
         record.update(current_region=transfer['destination_ref'] if observed_frame else None,
                       confirmed_observation_id=observed_frame, status='delivered')
         self.refresh_completion(identifier)
-        self.current_id = None
+        # Keep the staged input selected until preparation consumes this handoff.
+        task = self.object_tasks.get(identifier, self.task_spec)
+        if not (task.processing and task.work_area_ref == record['destination_id'] and not record.get('input_entity_id')):
+            self.current_id = None
         self.failure = None
         self.ledger_revision += 1
 
@@ -210,13 +254,16 @@ class PolicyTaskProgress(TaskProgress):
             if identifier not in self.completed_ids:
                 self.completed_ids.append(identifier)
 
+    def uses_demo(self, identifier):
+        if self.object_tasks:
+            return identifier in self.demo_input_ids
+        return self.pink_demo and not self.records.get(identifier, {}).get('input_entity_id')
+
     def confirm_delivery(self, identifier, evidence):
         """Record one transfer per distinct, verified release."""
 
         record = self.records[identifier]
         if not valid_delivery_receipt(evidence, identifier, record.get('destination_id'), record.get('release_feedback_id')):
-            return False
-        if evidence['verification_basis'] == 'demo_opening' and not self.pink_demo:
             return False
         previous = self.delivery_for(record)
         if previous and previous.get('release_feedback_id') == evidence['release_feedback_id']:
@@ -303,8 +350,6 @@ class PolicyTaskProgress(TaskProgress):
                         any(actual.get(k) != v for k, v in expected.model_dump().items())
                         for expected, actual in zip(task.placement_conditions, conditions)):
                     return False
-            if entry['verification_basis'] == 'demo_opening':
-                return self.pink_demo and last['destination_ref'] == task.destination_ref
         required = Counter(task.processing)
         return (record.get('current_region') == task.destination_ref
                 and bool(record.get('confirmed_observation_id') or entry)

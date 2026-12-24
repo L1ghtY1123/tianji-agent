@@ -1,5 +1,5 @@
 """Compile and validate a model-authored graph before any task skill executes."""
-from .scene_grounding import BOXED_OBJECT_RULE, boxed_object_hints
+from .scene_grounding import BOXED_OBJECT_RULE, VIEW_RULE, boxed_object_hints
 import json
 import math
 from copy import deepcopy
@@ -15,8 +15,7 @@ from .visual_api import VisualAPI, VisualDecisionError
 from ..perception.instances.visual_input import image_part, reference_content
 from ..task_graph.graph import direct_single_transfer
 from ..planning.place import DEMO_POLICY
-from ..task_graph.registry import DEMO_CONTRACTS
-from ..workcell.named_positions import pink_box_demo
+from ..workcell.named_positions import pink_box_demo, pink_demo_phases
 from .schema import (
     InitialPlan,
     MissingInitialSubjects,
@@ -44,27 +43,45 @@ def _validate_control_flow(result, catalog, initial_facts):
 
     task, graph = result.task, result.graph
     validate_batch_policy(graph, task)
-    transitions = [n.arguments.get('phase') for scope in (graph, *graph.subgraphs) for n in scope.nodes
-                   if n.type == 'skill' and n.skill == 'bind_next_transfer']
-    if transitions != list(range(2, len(task.then_transfers) + 2)):
-        raise ValueError('transfer_phase_mismatch')
+    # TaskSpec fixes obligations. Trace phase changes on the authored routes, never by node name or list order.
+    phase_demo_targets = ()
     contracts = deepcopy(catalog)
     final_facts = {}
     if task.supported:
         demo_scopes = [scope.id for scope in (graph, *graph.subgraphs) for node in scope.nodes
                        if node.type == 'skill' and node.skill == 'identify_destination'
                        and node.arguments.get('placement_mode') == DEMO_POLICY]
-        if demo_scopes != (['demo'] if pink_box_demo(task.model_dump(), [s.model_dump() for s in result.task_selectors]) else []):
-            raise ValueError('pink_demo_scope_mismatch')
-        if demo_scopes:
-            if not any(s.id == s.template_id == 'demo' for s in graph.subgraphs):
-                raise ValueError('pink_demo_template_required')
-            for skill, changes in DEMO_CONTRACTS.items():
-                contracts[skill].update(changes)
+        demo_templates = [scope for scope in graph.subgraphs if scope.template_id == 'demo']
+        selectors = [s.model_dump() for s in result.task_selectors]
         owned = object_task_specs(graph)
+        if demo_scopes != [scope.id for scope in demo_templates]:
+            raise ValueError('pink_demo_scope_mismatch')
+        demos = {s.id: next(n.arguments['target_id'] for n in s.nodes
+                            if n.type == 'skill' and n.skill == 'identify_target') for s in demo_templates}
+        if owned:
+            if task.then_transfers:
+                raise ValueError('sequence_requires_shared_transfers')
+            used = set()
+            for owner in graph.subgraphs:
+                if owner.task is None:
+                    continue
+                calls = [n.subgraph_id for n in owner.nodes if n.type == 'subgraph' and n.subgraph_id in demos]
+                if (len(calls) != int(pink_box_demo(owner.task.model_dump(), selectors))
+                        or any(demos[k] not in {owner.input_id, '$target'} for k in calls)):
+                    raise ValueError('pink_demo_owner_mismatch')
+                used.update(calls)
+            if used != set(demos):
+                raise ValueError('pink_demo_scope_mismatch')
+        else:
+            phases = pink_demo_phases(task.model_dump(), selectors)
+            if bool(demos) != bool(phases):
+                raise ValueError('pink_demo_scope_mismatch')
+            phase_demo_targets = tuple(
+                (set(task.target_refs) if phase == 1 and task.scope == 'ids' else {'$selected'})
+                if phase in phases else set()
+                for phase in range(1, len(task.then_transfers) + 2))
         delivery = bool(task.destination_ref and not owned)
-        if task.completion_pose == 'observation':
-            final_facts['observation_pose_ready'] = True
+        final_facts['observation_pose_ready'] = True
         if delivery and 'check_remaining_inputs' in contracts:
             contracts['check_remaining_inputs']['requires']['release_verified'] = True
         for rule in contracts.get('observe_scene', {}).get('argument_rules', []):
@@ -81,7 +98,9 @@ def _validate_control_flow(result, catalog, initial_facts):
                 requirements['initial_capture'] = False
             final_facts['task_verified'] = True
     validate_graph(graph, contracts, initial_facts=initial_facts, require_completion=task.supported,
-                   required_final_facts=final_facts, single_transfer=direct_single_transfer(task.model_dump()) and not (task.supported and demo_scopes))
+                   required_final_facts=final_facts, phase_demo_targets=phase_demo_targets,
+                   product_delivery=bool(task.destination_ref),
+                   single_transfer=direct_single_transfer(task.model_dump()) and not (task.supported and demo_scopes))
     validate_processing_scopes(graph, task, catalog)
 
 
@@ -237,13 +256,13 @@ class ResponsesCompiler(VisualAPI):
         if set(capture.get('views', {})) != {'1', '2', '3'}:
             raise VisualDecisionError('responses_requires_three_rgb_views')
         catalog = context['skill_catalog']
-        from .graph_authoring import TransferRoot, expand_graph_routes, expand_transfer_root
+        from .graph_authoring import expand_graph_routes
 
         model = InitialPlan
         context = graph_context(context, skill_detail=self.skill_detail)
         # Keep trusted protocol/capabilities separate from task and visual evidence.
         protocol = {name: context.pop(name) for name in (
-            'rules', 'skill_catalog', 'subgraph_library', 'delivery_roots', 'fact_producers', 'visual_call_policy')}
+            'rules', 'skill_catalog', 'subgraph_library', 'fact_producers', 'visual_call_policy')}
         for name in ('skill_instructions', 'skill_outcome_contract', 'skill_contract_defaults'):
             if name in context:
                 protocol[name] = context.pop(name)
@@ -270,11 +289,6 @@ class ResponsesCompiler(VisualAPI):
         if self.compilation_memory is not None:
             context['compilation_memory'] = self.compilation_memory.snapshot(catalog)
         schema = response_schema(model, catalog)
-        unpack = TransferRoot.model_json_schema()
-        unpack['properties']['template']['enum'] = ['unpack_once', 'unpack_each']
-        compiled = {'type': 'object', 'properties': {'template': {'type': 'string', 'enum': ['from_task']}},
-                    'required': ['template'], 'additionalProperties': False}
-        schema['properties']['graph'] = {'anyOf': [compiled, unpack, schema['properties']['graph']]}
         from .scene_grounding import SOURCE_STATES, SUPPORT_RULE, initial_hold_schema, initial_inventory_schema
 
         entities = self.memory_reference.get('entities', {})
@@ -354,8 +368,8 @@ class ResponsesCompiler(VisualAPI):
         protocol['initial_instance_binding'] += (
             ' List each physical instance once in scene_inventory, with one short observed description and its three views. '
             'Number instances within their own scene_index. Each selector references numbers in its own scene_index. '
-            'Each visible box is integer xyxy normalized to 0..1000, including wrist views. Use {visible:box}, '
-            '{partial:box} or {uncertain:box}. Use null for an absent view. For a distinct per-view appearance '
+            'Each visible box is integer xyxy normalized to 0..1000, including wrist views. ' + VIEW_RULE +
+            'For a distinct per-view appearance '
             'or an uncertain box with no bounds, use the detailed view object. Null instance leaves a proposal unbound. '
             'Proposal labels count non-null views in group order, within each group 3 then 2 then 1. '
             'For default selector options, inherit the declared kind and SAM3 prompt and use boxes of the selected '
@@ -452,7 +466,7 @@ class ResponsesCompiler(VisualAPI):
                 schema_errors = sorted(Draft202012Validator(schema).iter_errors(self._graph_proposal),
                                        key=lambda error: error.json_path)
                 if schema_errors:
-                    from ..runtime.validation import GraphValidationError
+                    from ..task_graph.validation import GraphValidationError
 
                     raise GraphValidationError(['responses_schema_violation:' + error.json_path
                                                 + ':' + error.message for error in schema_errors])
@@ -501,11 +515,7 @@ class ResponsesCompiler(VisualAPI):
                         row['kind'] = declaration['kind']
                         if row.get('segmentation_prompt') is None:
                             row['segmentation_prompt'] = declaration['segmentation_prompt']
-                graph = expand_transfer_root(self._graph_proposal['graph'], task,
-                                             selectors=self._graph_proposal['task_selectors'],
-                                             initial_facts=context['initial_facts'])
-                self._graph_proposal['graph'] = expand_graph_routes(graph, catalog=catalog,
-                    single_transfer=direct_single_transfer(self._graph_proposal['task']))
+                self._graph_proposal['graph'] = expand_graph_routes(self._graph_proposal['graph'], catalog=catalog)
                 result = model.model_validate(self._graph_proposal)
                 revision_allowed = False
                 if result.task.instruction != context['instruction']:
@@ -519,9 +529,8 @@ class ResponsesCompiler(VisualAPI):
                         raise ValueError('unknown_processing_skill:' + name)
                     if not catalog[name].get('processing_effect'):
                         raise ValueError('skill_is_not_processing_effect:' + name)
-                required_pose = context.get('scene_context', {}).get('completion_requirements', {}).get('robot_pose')
-                if result.task.supported and required_pose and result.task.completion_pose != required_pose:
-                    raise ValueError('requested_completion_pose_missing:' + required_pose)
+                if result.task.supported and result.task.completion_pose != 'observation':
+                    raise ValueError('requested_completion_pose_missing:observation')
                 revision_allowed = True
                 _validate_control_flow(result, catalog, context['initial_facts'])
                 revision_allowed = False

@@ -272,9 +272,12 @@ class VisualAPI:
             event['model_call']['expected_effects'] = resolved_effects(event['model_call'], result,
                 self.initial_assignment if purpose == 'compile_task' else None)
             if isinstance(result, dict):
-                verdicts = result.get('placement_review', result).get('judgments', {})
-                if verdicts:
-                    event['model_call']['answers'] = {k: v.get('value', v['status']) for k, v in verdicts.items()}
+                verdicts = (result.get('placement_review') or result.get('task_conditions') or result).get('judgments', {})
+                if verdicts or 'unpack_comparison' in result:
+                    answers = {k: v.get('value', v['status']) for k, v in verdicts.items()}
+                    if 'unpack_comparison' in result:
+                        answers['unpack_result'] = result['unpack_comparison']['verdict']
+                    event['model_call']['answers'] = answers
             if isinstance(result, dict):
                 # Parsers attach raw answers after interpreting them. Sanitize only
                 # evidence fields, leaving judgments, geometry and model plans intact.

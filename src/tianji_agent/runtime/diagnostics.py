@@ -108,7 +108,7 @@ def _component(code, details):
         return 'policy_runtime'
     if code in {'placement_no_candidate', 'place_no_valid_candidate', 'no_collision_free_source_ik',
                 'grasp_candidate_preconditions_rejected', 'no_grasp_within_tcp_axis_limits',
-                'no_tianji_contact_candidate', 'no_clear_open_grasp_endpoint', 'place_tcp_axis_limit'}:
+                'no_tianji_contact_candidate', 'place_tcp_axis_limit'}:
         return 'motion_planning'
     if details.get('component'):
         return details['component']
@@ -209,6 +209,19 @@ def build_failure_report(code, details, state):
             known.append('存在扫掠体积缺少有效观测覆盖证据的记录；这不等于已证实发生碰撞。')
             unknown.append('单凭覆盖拒绝不能确定是实际遮挡、视野缺口还是数值边界；需核对坐标、包络与捕获几何。')
         next_step = '按候选、阶段和拒绝码核查轨迹。覆盖不足时核对首个缺口及数值边界。'
+        if details.get('endpoint') == '/tools/plan_dual_observation' and 'goal_valid' in details:
+            blocked = [label for key, label in (('start_valid', '起点'), ('goal_valid', '终点')) if not details[key]]
+            summary = ('双臂' + '和'.join(blocked) + '未通过硬检查，已停止规划。' if blocked else
+                       '双臂起点和终点均通过硬检查，求解器未返回合格轨迹。')
+            if details.get('fresh_backend_verification'):
+                known.append('已用独立双臂规划器在同一张图上复核一次，首次失败已归档。')
+            checks.append({'name': 'dual_joint_planning', 'status': 'failed',
+                           'question': '双臂起终点检查和原生求解结果如何？',
+                           'actual': {key: details[key] for key in ('scene_token', 'start_valid', 'goal_valid',
+                               'planning_attempts', 'graph_calls', 'graph_path_found', 'last_validation',
+                               'fresh_backend_verification') if key in details}})
+            next_step = ('核对对应端点的关节、碰撞部件和实测场景。' if blocked else
+                         '核对原生路径搜索结果与最后一次校验记录。')
     elif component == 'robot_execution' and details.get('stage') == 'gripper_departure':
         before = details.get('closed_sample')
         after = details['error_details']

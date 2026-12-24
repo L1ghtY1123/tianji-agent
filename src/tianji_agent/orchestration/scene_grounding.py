@@ -13,6 +13,12 @@ CAMERAS = {'3': 'H', '2': 'L', '1': 'R'}
 SOURCE_STATES = ('HAS_MATCH', 'EMPTY_CONFIRMED', 'NOT_COVERED', 'NOT_REQUESTED')
 
 
+VIEW_RULE = (
+    ' Give each instance a tight xyxy box around its visible portion in each CURRENT RGB, including '
+    'objects cut by the image edge or viewed at an angle. Use null if absent. Never extrapolate hidden '
+    'boundaries. Cropping and camera angle do not disqualify a target. ')
+
+
 SUPPORT_RULE = (
     ' For each possible pickup (including dropped items and new products), use CURRENT pixels only for '
     'immediate support: in its bin or on the surface it directly rests on. Never cite a table under a bin. '
@@ -124,9 +130,8 @@ def initial_inventory_schema(definitions, entities):
     definitions['InitialImageBox'] = box
     box_ref = {'$ref': '#/$defs/InitialImageBox'}
     nullable_box = {'anyOf': [box_ref, {'type': 'null'}]}
-    visibility = ('visible', 'partial', 'uncertain')
-    definitions['InitialCameraView'] = {'anyOf': [{'type': 'null'}, *[_record({kind: box_ref}) for kind in visibility],
-        _record({'visibility': _choice(visibility), 'bbox': nullable_box, 'description': {'type': 'string'}})]}
+    definitions['InitialCameraView'] = {'anyOf': [box_ref, {'type': 'null'},
+        _record({'bbox': nullable_box, 'description': {'type': 'string'}})]}
     fields = {'scene_index': {'type': 'integer', 'minimum': 1}, 'instance': {'type': ['integer', 'null'], 'minimum': 1},
               'description': {'type': 'string'}, 'views': _record(dict.fromkeys(CAMERAS, {'$ref': '#/$defs/InitialCameraView'}))}
     fields['support'] = _support_schema({key: {'type': 'integer', 'minimum': 1}
@@ -159,13 +164,9 @@ def expand_initial_inventory(groups, selectors, initial_hold):
             view = group['views'][camera]
             if view is None:
                 continue
-            if 'visibility' in view:
-                visibility, box, description = view['visibility'], view['bbox'], view['description']
-            else:
-                (visibility, box), = view.items()
-                description = group['description']
+            box = view['bbox'] if isinstance(view, dict) else view
             rows.append({'camera_id': camera, 'bbox': [v / 1000 for v in box] if box is not None else None,
-                         'description': description, 'visibility': visibility,
+                         'description': view['description'] if isinstance(view, dict) else group['description'],
                          'instance': instance, 'scene_index': group['scene_index']})
     for selector in selectors:
         keys = [(selector['scene_index'], number) for number in selector['instances']]
@@ -337,8 +338,8 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
             'Use CURRENT full RGB only for current facts. Locate all possible inputs, task references, '
             'supports, known IDs and deliveries in the requested categories. Ignore robot parts, background '
             'and unrelated bins. Include all plausible matches when uncertain. '
-            'One group per physical instance. Give tight integer xyxy boxes (0..1000) in every identifiable '
-            'view, including partial edges. Null elsewhere. One clear view suffices. ')
+            'One group per physical instance. One view suffices for identity. '
+            'Use integer box coordinates (0..1000). ' + VIEW_RULE)
         if empty_source_finishes:
             rules += ('Inspect the entire source. On EMPTY_CONFIRMED skip boxes needed solely for the next '
                       'pickup. Still answer all reviews and bind visible deliveries and their containers. ')
@@ -375,6 +376,8 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
                   'use NO_BIND. Keep new objects and previously delivered items distinct. ')
     if inspect_source:
         fields['source_state'] = _choice(SOURCE_STATES[:3])
+        if 'vla_unpack' in task.processing:
+            rules += 'For unpacking, count intact packages only. Loose pink foam is not a remaining input. '
     if collection_census:
         fields['source_match_count'] = {'type': ['integer', 'null'], 'minimum': 0}
         rules += ('Count distinct matching inputs across CURRENT source views, including unboxable matches. '
@@ -387,15 +390,16 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
             'before_parts': _array(_record({'views': _record(dict.fromkeys(CAMERAS, bbox)),
                                            'current_group': group_or_null})),
             'new_product_group': group_or_null,
-            'verdict': _choice(('UNPACKED', 'NOT_UNPACKED', 'UNKNOWN')),
+            'verdict': _choice(('PASS', 'FAIL', 'REOBSERVE')),
             'reason': {'type': 'string'}}
         rules += (' Compare the selected pink input in BEFORE_UNPACK with CURRENT images captured after confirmed policy stop. Viewpoints may differ. '
                   'When selected_input_xyxy is provided it marks this input in that BEFORE image in normalized coordinates. '
-                  'A different package or an existing loose part cannot count. '
-                  'UNPACKED requires visual evidence that the wrapping has been removed from THIS input and a '
-                  'new, separate, exposed matching black CAD workpiece is identifiable. Loose discarded pink '
-                  'foam may remain beside it. NOT_UNPACKED means the same package is visibly still wrapped '
-                  'or only partly opened. Use UNKNOWN for occlusion, uncertain identity or insufficient evidence. '
+                  'PASS only if one newly exposed, separate black CAD workpiece from THIS input is visible '
+                  'resting on the work table. Exclude pre-existing parts, bin contents and other packages. '
+                  'Discarded pink foam may be visible anywhere or entirely absent. Neither is evidence for or '
+                  'against success. Do not require seeing its removal. '
+                  'FAIL only if this same workpiece is clearly still wrapped or only partly freed. '
+                  'Use REOBSERVE for occlusion, uncertain identity, unclear tabletop location or no clear new part. '
                   'Elapsed time, a stop receipt and an expected effect do not establish success. '
                   'One clear wrist or head view is sufficient. ')
         fields['unpack_comparison'] = _record(comparison_fields)
@@ -405,10 +409,16 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
                   'only if a separate exposed workpiece can be distinguished from those old parts, black fingers, '
                   'dark markings on the wrapping and bin contents. Otherwise return null. Camera motion, '
                   'occlusion or proximity to pink material alone cannot distinguish an old workpiece from a new one. '
-                  'For UNPACKED only, reserve exactly this one current group for registration by the program. '
-                  'Set its history to NO_BIND and omit it from all selector_groups. Never give it an input ID. '
-                  'For NOT_UNPACKED or UNKNOWN use null. NO_BIND without an explicit verified selection '
+                  'For PASS reserve this one group for registration. Set its history to NO_BIND and omit it '
+                  'from all selector_groups. Never give it an input ID. If the table is a requested category, '
+                  'include the table group and link the new part to it with support relation on. '
+                  'For FAIL or REOBSERVE use null. NO_BIND without an explicit verified selection '
                   'never creates a product. Cite the decisive visible detail and camera in reason. ')
+        if product.get('transfer_destination_id'):
+            rules += (' The next pickup is this new product. Give its per-view boxes, '
+                      'identify its immediate support and separately locate the future transfer_destination_id '
+                      'using its existing ID when visible. Pickup readiness is '
+                      'checked later. Do not judge delivery or select another input now. ')
     schema = _record(fields)
     rules += SUPPORT_RULE + 'Use the current g-number of the support group in support.group. '
     rules += 'Groups are numbered g1, g2, ... by array position. Use those names in role lists. '
@@ -463,17 +473,31 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         if regions:
             state['receiving_bin_interiors'] = boxed_object_hints(capture, regions)
             rules += ' ' + BOXED_OBJECT_RULE
-    review = reference.get('placement_review')
+    if verify_unpack or 'placement_review' in reference:
+        state['review_context'] = reference['review_context']
+        rules += (' Review only the current effect and the explicit questions. confirmed is dated history, '
+                  'not evidence of current position. input_goal belongs to this specific input and its products. '
+                  'Use CURRENT images to associate each visible delivery with its own ID and immediate support. '
+                  'Use downstream requirements to locate needed objects, supports and destinations in this same '
+                  'frame. Keep deliveries out of source roles even when referenced by a later transfer. '
+                  'Never infer a fresh fact from a planned action, choose a route, treat a later goal as due now '
+                  'or assume the current effect succeeded. The program resolves event ordinals and action order. ')
+    review_key = 'task_conditions' if verify_unpack else 'placement_review'
+    review = reference.get(review_key)
     if review:
-        # Keep the local trigger and evidence contract out of the visual question.
-        state['placement_review'] = {k: review[k] for k in ('subject', 'questions', 'condition_subjects')
+        state[review_key] = {k: review[k] for k in ('subject', 'questions', 'condition_subjects')
                                      if review.get(k)}
-        rules += (' Answer all placement_review questions even if the source is empty. Check destination '
-                  'contents. Reserve the pending ID for review, never for pickup. Use yes for confirmed, '
-                  'no for contradicted, unknown for insufficient evidence or ambiguous identity. ')
+        rules += (' Answer all questions on CURRENT images, including when the source is empty. '
+                  'For placement and input_on_table use PASS for confirmed, FAIL for clearly contradicted, '
+                  'REOBSERVE for insufficient evidence. For other conditions use yes, no or unknown. ')
+        if not verify_unpack:
+            rules += (' Use placement_review.subject for this transfer even when task names a later destination. '
+                      'If placement is PASS, include the same released ID as history '
+                      'of one current group, with boxes in every identifiable view. Reserve it for review, '
+                      'never for source selection. If it cannot be identified answer REOBSERVE. ')
     content = [_text(state)]
     reference_ids = set(entities)
-    if review:
+    if review and not verify_unpack:
         reference_ids.add(review['subject']['target_id'])
     _history(content, reference, reference_ids, {key for key, entity in entities.items() if entity.get('kind') == 'table'})
     if verify_unpack:
@@ -501,7 +525,8 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
                                'labels': {k: r.scene_quote for k, r in selected.items()}}),
                         image_part(rgb)])
     if review:
-        checks = {q['name']: _choice(('yes', 'no', 'unknown')) for q in review['questions']}
+        checks = {q['name']: _choice(('PASS', 'FAIL', 'REOBSERVE') if q['name'] in ('placement', 'input_on_table')
+                                     else ('yes', 'no', 'unknown')) for q in review['questions']}
         schema = _record({'scene': schema, 'visual_checks': _record(checks)})
 
     payload = {'model': client.model, 'reasoning': {'effort': client.reasoning_effort},
@@ -520,9 +545,9 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
 
             questions = [JudgmentRequest.model_validate(q) for q in review['questions']]
             checks = condition_result(questions, answer['visual_checks'], evidence)
+            checks['condition_subjects'] = review['condition_subjects']
             answer = answer['scene']
-        if review:
-            answer['placement_review'] = checks
+            answer[review_key] = checks
         if not inspect_source:
             answer['source_state'] = 'NOT_REQUESTED'
         if first_assignment:
@@ -541,10 +566,17 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
                                  for views in before_views for box in views.values() if box))
             choice = comparison['new_product_group']
             group = groups_by_name.get(choice)
-            verified = (comparison['verdict'] == 'UNPACKED' and valid_old and group is not None
+            verified = (comparison['verdict'] == 'PASS' and valid_old and group is not None
                         and choice not in old_groups and group['history'] == 'NO_BIND'
                         and categories[group['category']].asset_id == product['asset_id']
                         and any(group['views'].values()))
+            # A table may be visible without being a named task entity. In that case
+            # its location is part of the verdict, with no new object to register.
+            tables = {key for key, subject in categories.items() if subject.kind == 'table'}
+            support = (group or {}).get('support')
+            if tables or support:
+                verified = (verified and support is not None and support['relation'] == 'on'
+                            and groups_by_name.get(support['group'], {}).get('category') in tables)
             comparison['accepted_group'] = choice if verified else None
         current = _located_groups(answer, categories, evidence) if categories else boxes
         if categories:

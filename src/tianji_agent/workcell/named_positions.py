@@ -12,31 +12,43 @@ IN_BOX = '盒内'
 ON_OBJECT = '物体上'
 
 
+def pink_demo_phases(task, selectors):
+    """A prior placement identifies the subject. Only the current leg declares the pickup source."""
+    phases = {1} if pink_box_demo(task, selectors) else set()
+    subjects = {1: task['target_refs']}
+    for phase, step in enumerate(task.get('then_transfers', ()), 2):
+        target = step['target']
+        prior = target.get('phase') if isinstance(target, dict) else None
+        subjects[phase] = subjects.get(prior, ()) if prior else [target]
+        leg = {**step, 'supported': task['supported'], 'target_refs': subjects[phase]}
+        if pink_box_demo(leg, selectors):
+            phases.add(phase)
+    return phases
+
+
 def pink_box_demo(task, selectors):
     """Use the operator's requested roles, never an item's observed colour or a whole-sentence match."""
-    if (not task.get('supported') or task.get('destination_ref') != TABLE_POSITION
-            or task.get('processing') or task.get('work_area_ref') or task.get('allowed_intermediate_refs') or task.get('then_transfers')):
+    destination = task.get('work_area_ref') if task.get('processing') else task.get('destination_ref')
+    if not task.get('supported') or destination != TABLE_POSITION:
         return False
     by_ref = {s['ref']: s for s in selectors}
+    targets = [by_ref.get(ref) for ref in task['target_refs']]
+    if not targets or not all(item and item['kind'] == 'object' and item.get('color') == 'pink' for item in targets):
+        return False
     source = by_ref.get(task.get('source_ref'))
-    if not source or source['kind'] != 'bin' or source['selection']['role'] != 'source':
+    if not source or source['kind'] != 'bin':
         return False
     rule = source['selection']
     predicate = rule['predicate']
     if rule['quantifier'] == 'ordinal':
-        left = rule.get('axis', 'x') == 'x' and rule.get('order', 'ascending') == 'ascending' and rule.get('quantity') == 1
-    elif predicate['op'] == 'true' or (
-            predicate['op'] == 'left_of' and by_ref.get(predicate['ref'], {}).get('kind') == 'table'):
-        # A left bin may be grounded relative to the worktable. Require the operator's source phrase.
-        words = source.get('instruction_quote', '')
-        left = (bool(re.search(r'左|\bleft(?:most)?\b', words, re.I))
-                and not re.search(r'右|非左|不在左|\b(?:right|not)\b', words, re.I))
-    else:
-        left = predicate['op'] == 'robot_left' or (predicate['op'] == 'and' and any(
-            term['op'] == 'robot_left' for term in predicate['terms']))
-    targets = [by_ref.get(ref) for ref in task['target_refs']]
-    return bool(left and targets and all(s and s['selection']['role'] == 'target' and s['kind'] == 'object'
-                                         and s.get('color') == 'pink' for s in targets))
+        return (predicate['op'] in {'true', 'robot_left'} and rule.get('axis', 'x') == 'x'
+                and rule.get('order', 'ascending') == 'ascending' and rule.get('quantity') == 1)
+    if predicate['op'] == 'left_of':
+        return by_ref.get(predicate['ref'], {}).get('kind') == 'bin'
+    if predicate['op'] == 'and':
+        directions = {term['op'] for term in predicate['terms']}
+        return 'robot_left' in directions and 'robot_right' not in directions
+    return predicate['op'] == 'robot_left'
 
 
 def position_settings(settings, name):

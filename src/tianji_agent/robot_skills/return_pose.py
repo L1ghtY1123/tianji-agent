@@ -43,13 +43,28 @@ def observation_motion_scene_ready(context, *, collision):
     scene = collision.scene
     if not scene or collision.refresh_required:
         return False
+    action = context.get('processing_action')
     view = context.get('delivery_view') or {}
-    if view.get('processed_input_id'):
-        return (scene.get('mapping_strategy', {}).get('requested_scope') == 'local'
-                and scene.get('exclusion_state') == 'observation'
-                and scene.get('generation') == view['generation']
-                and scene.get('observation_id') == view.get('next_capture_id')
-                and scene.get('observation_id') == (context.get('observation') or {}).get('observation_id'))
+    if action or view.get('processed_input_id'):
+        process_id = action['process_id'] if action else view['process_id']
+        target = action['target_id'] if action else view['processed_input_id']
+        proof = context.get('_process_depth_evidence') or {}
+        layers = scene.get('object_layers', {})
+        workspace = scene.get('mapping_diagnostics', {}).get('workspace_mapping', {})
+        bounds = scene.get('collision_layer_bounds', {}).get('layers', {})
+        frame = proof.get('observation_id')
+        return bool(frame and proof['process_id'] == process_id and proof['target_id'] == target
+                    and layers.get('previous_scene_token') == proof['parent_scene_token']
+                    and scene.get('generation') == proof['generation'] == (action or view)['generation']
+                    and scene.get('observation_id') == collision.observation.get('observation_id') == frame
+                    and scene.get('mapping_strategy', {}).get('requested_scope') == 'local'
+                    and scene.get('exclusion_state') == 'observation'
+                    and scene.get('coverage', {}).get('objects_complete') is True
+                    and scene.get('unlisted_depth_policy') == 'head_depth_anonymous_tsdf_esdf'
+                    and workspace.get('integrated') is True and workspace.get('camera_ids') == ['3']
+                    and workspace.get('observation_id') == frame
+                    and bounds.get('workspace_environment', {}).get('enabled') is True
+                    and target not in scene.get('declared_geometry_ids', ()))
     transfer = context.get('pending_transfer')
     if not release_allows_observation_motion(context, collision=collision):
         return False
@@ -64,8 +79,8 @@ def prepare_empty_hand_motion_scene(context, *, collision):
     if collision.refresh_required:
         raise ValueError('observation_motion_requires_current_map')
     transfer = context.get('pending_transfer')
-    if not release_allows_observation_motion(context, collision=collision):
-        raise ValueError('observation_release_evidence_insufficient')
+    if not observation_motion_scene_ready(context, collision=collision):
+        raise ValueError('observation_return_evidence_insufficient')
     if transfer is not None and transfer.get('verified') is True:
         context['use_retained_scene_for_return'] = True
     else:

@@ -3,15 +3,14 @@
   "preconditions": ["no_held_target", "no_pending_release"],
   "expected_effects": ["remaining_known"],
   "visual_needs": ["source_census"],
-  "call_when": "批次内本件完成，需判断是否继续。ids/count 依据任务单，all 还要清点来源。左盒粉件演示有下一件时须确认 A 点已空，使用本件回观测位后的新三图。",
-  "description": "Check verified input receipts and, for all, current source coverage. The pink demo counts from its required observation pose. Other transfers may reuse verified current views.",
+  "call_when": "本件所需交付或加工已全部验收后判断批次是否继续。ids/count 查回执，all 复用当帧来源清点。A 位复用由下一件观测核实。",
+  "description": "Check completed root inputs. For all, reuse the source survey in the bound review answer. Preserve capture_ready. Do not require pickup geometry or station clearance here. A staged input is pending until processing and requested product delivery are verified.",
   "requires": {
     "grasp_held": false,
     "task_grounded": true
   },
-  "requires_any": ["release_verified", "unpack_verified"],
+  "requires_any": ["place_verification_completed", "unpack_verified"],
   "provides": ["more_inputs"],
-  "planning_effects": {"capture_ready": null},
   "outcomes": [
     "success",
     "empty",
@@ -24,13 +23,14 @@
     "verified_delivery_or_processing_receipt",
     "robot_feedback"
   ],
+  "errors": ["selected_input_unfinished", "delivery_not_verified", "collection_inventory_incomplete", "source_visibility_unconfirmed", "next_input_frame_invalidated", "next_input_requires_verified_action_view"],
   "outputs": [
     "completed_ids"
   ],
   "repeatable": true,
   "captures_observation": true,
   "invalidates_observation": false,
-  "capability": "Check ids/count by verified root input receipts. For all, require current source evidence. Only success permits another input. On empty, finish any required final pose and verify completion. Never select here.",
+  "capability": "Use root receipts for ids/count. For all, a localized match can establish presence even with incomplete coverage. Empty requires complete coverage, zero matches and no missing known inputs. Only success permits next_input_map_v1. Route empty to completion. Missing source evidence uses the authorized observation recovery.",
   "requires_after": {
     "place_execution_completed": {
       "release_verified": true,

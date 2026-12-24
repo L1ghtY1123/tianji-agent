@@ -3,7 +3,7 @@ import { mountWorkbench } from './shell/workbench.js';
 import { renderFailureReport } from './shared/failure-report.js';
 import './styles.css';
 import { failureSourceLabel, request } from './shared/api.js';
-import { runConclusion } from './task/run-conclusion.js';
+import { recoverySummary, runConclusion } from './task/run-conclusion.js';
 import { controlsForState, motionCleanupHint, formatJson, mergeEvents, performanceSummary, candidateCount } from './task/model.js';
 import { createBaseView } from './shared/base-view.js';
 import { createTraceList } from './shared/trace.js';
@@ -260,8 +260,9 @@ function renderRunDetails() {
     : `候选编号 ${(step?.candidate_indices ?? []).join(', ')}`;
   byId('run-candidate').textContent = Number.isFinite(step?.batch_index)
     ? `${ikStep ? 'Batched IK 批次' : '规划请求'} ${step.request_index ?? step.batch_index} · ${candidates} · Arm ${step.arm ?? '—'}${Number.isFinite(step.success_count) ? ` · ${ikStep ? '通过' : '完整执行检查通过'} ${step.success_count} 个` : ''}` : '';
-  byId('run-last-error').hidden = !running || !step?.last_error;
-  byId('run-last-error').textContent = step?.last_error ? `上一批次结果：${step.last_error}` : '';
+  const recovery = running && !failure ? recoverySummary(state.events) : '';
+  byId('run-last-error').hidden = !running || (!recovery && !step?.last_error);
+  byId('run-last-error').textContent = recovery || (step?.last_error ? `上一批次结果：${step.last_error}` : '');
   renderFailureReport(byId('run-failure'), state.run, state.events, { document,
     additionalErrors: state.run.algorithm_cleanup_error
       ? [errorMessage(`algorithm_cleanup_failed_reset_to_retry:${state.run.algorithm_cleanup_error}`)] : [] });
@@ -549,6 +550,12 @@ try { instructionField.value = localStorage.getItem(instructionDraftKey) ?? inst
 instructionField.addEventListener('input', () => {
   try { localStorage.setItem(instructionDraftKey, instructionField.value); } catch { /* Keep the in-page draft. */ }
   renderControls();
+});
+byId('panel-scene').addEventListener('scene-task', ({ detail }) => {
+  instructionField.value = detail.instruction;
+  byId('experiment-name').value = detail.name;
+  instructionField.dispatchEvent(new Event('input'));
+  location.hash = 'task';
 });
 byId('refresh-health').addEventListener('click', () => void refreshHealth());
 byId('toggle-advanced-planning').addEventListener('click', () => {

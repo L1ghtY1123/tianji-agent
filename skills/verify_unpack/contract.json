@@ -1,26 +1,28 @@
 {
   "id": "verify_unpack",
-  "preconditions": ["process_stopped"],
+  "preconditions": ["process_stopped", "no_held_target"],
   "expected_effects": ["unpacked_product"],
-  "visual_needs": ["unpack_result", "boxes", "identity"],
-  "call_when": "本件策略已停止下发动作，拆包结果待确认。从当前位置采新三图，和加工前三图对比。仅视觉证据不足时由通用观测恢复补验一次，禁止重跑策略。",
+  "visual_needs": ["unpack_result", "boxes", "identity", "support"],
+  "call_when": "unpack_v1 成功返回后由调用方紧接本技能。本件有完整停机回执，当前位置采同步三图，拆包结果待确认。仅视觉不明可按已授权的恢复在观测位补验一次，禁止重跑策略。",
   "processing_for": "vla_unpack",
-  "description": "Match the stopped policy run to this input and confirm the same idle device session. Capture three fresh RGB views at the current pose after the stop. Compare with the input's pre-policy views. Visible wrapper removal and a distinct newly exposed CAD part authorize a new ID and bind $product. A failed or unknown result cannot consume the input.",
+  "description": "Use the verified handoff, process and per-input goal. Compare pre-policy and post-stop views with CAD. Require one newly exposed black CAD part from this input on the work table. Exclude old parts. Discarded pink foam may be present or absent. Bind its ID and lineage. Locate support and destination for pending delivery. When processing completes this input, include required next inputs and eligible final conditions. Only PASS consumes the input. 本件停机后在原位验收，画面证据不足时按 observation 路由只补验一次，使用晚于前次验收的新三图。禁止重放 VLA。",
   "inputs": [
     "confirmed_table_input_and_any_requested_release",
     "bound_timed_process_receipt",
     "current_target_id",
     "before_unpack_rgb",
-    "current_robot_feedback"
+    "current_robot_feedback",
+    "post_action_triplet"
   ],
   "requires": {
-    "unpack_pending": true
+    "unpack_pending": true,
+    "grasp_held": false
   },
   "provides": [
     "capture_ready",
     "unpack_verified"
   ],
-  "capability": "Compare pre-policy and post-stop frames and bind a visually verified product to this input and process.",
+  "capability": "Return PASS, FAIL or REOBSERVE. After confirmed stop, compare before and after, bind $product and keep the triplet and boxes for the next pickup. Set needs_place only for a pending product destination.",
   "outputs": [
     "input_entity_id",
     "process_id",
@@ -38,10 +40,12 @@
     "missing_measurement_or_evidence",
     "service_or_execution_failure",
     "unpack_requires_bound_timed_receipt",
-    "unpack_stop_feedback_unconfirmed",
     "unpack_visual_not_completed",
     "unpack_visual_unconfirmed",
-    "unpack_verification_frame_stale"
+    "unpack_verification_frame_stale",
+    "unpack_stop_feedback_unconfirmed",
+    "post_action_frame_required",
+    "observation_recovery_exhausted"
   ],
   "invalidates_observation": false,
   "planning_effects": {
@@ -67,9 +71,10 @@
     "transport_execution_completed": false,
     "drop_completed": false,
     "scene_available": false,
-    "needs_place": true,
+    "needs_place": null,
     "place_verification_completed": false,
-    "release_verified": false
+    "release_verified": false,
+    "grasp_view_ready": false
   },
   "captures_observation": true
 }

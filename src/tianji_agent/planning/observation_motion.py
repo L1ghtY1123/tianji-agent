@@ -4,15 +4,12 @@ from functools import lru_cache
 
 import numpy as np
 
+from ..perception.geometry.object_surface import grasp_surface_ready
 from ..robot.frames import rigid_matrix
 from ..robot.gripper import position_state
 from ..robot.joint_limits import arm_limits, first_violation
 from ..workcell.configuration import load_observation_joints
 from ..robot.errors import JOINT_FEEDBACK_TOLERANCE_DEG, joint_feedback_matches
-
-
-# Maximum supported arrival tolerance in the Base joint trajectory command.
-OBSERVATION_RETURN_TOLERANCE_DEG = 3.
 
 
 def collision_mapping_scope(observation, feedback, *, scope):
@@ -123,7 +120,9 @@ def source_view_evidence(observation, source):
              and np.isfinite(points).all() and bool(cameras & {'1', '2', '3'})
              and source.get('observation_provenance', {}).get('observation_id', frame) == frame
              and source.get('position_source') != 'action_prediction')
+    valid = valid and grasp_surface_ready(source)
     return {'source_id': source['id'], 'camera_ids': sorted(cameras), 'views_ready': bool(valid),
+            'camera_selection': source.get('measurement_camera_selection'),
             'point_count': len(points), 'observation_id': frame, 'policy': 'current_measured_geometry',
             'complete_surface': False, 'grasp_feasibility': 'not_yet_tested'}
 
@@ -186,10 +185,8 @@ def observation_joint_limits():
 
 
 def near_observation_goal(feedback, goals):
-    """An optional shortcut before sending a return motion."""
-
-    return all(joint_feedback_matches(feedback.get('arms', {}).get(arm, {}).get('joints_rad'), goal,
-                                      tolerance_deg=OBSERVATION_RETURN_TOLERANCE_DEG)
+    """Check each requested arm with the same joint tolerance used for grasp and place."""
+    return all(joint_feedback_matches(feedback.get('arms', {}).get(arm, {}).get('joints_rad'), goal)
                for arm, goal in goals.items())
 
 

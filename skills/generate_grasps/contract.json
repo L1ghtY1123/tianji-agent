@@ -2,8 +2,8 @@
   "id": "generate_grasps",
   "preconditions": ["target_measured", "collision_scene"],
   "expected_effects": ["grasp_pool"],
-  "call_when": "本件已有抓取视图和选件图，尚无匹配本帧几何的抓姿时生成一次。执行臂变化本身不需要重新生成。",
-  "description": "从当前目标的抓前观测生成抓姿。未知物体按 GraspGen 分数排序，转换为天机指端，保留原方向和绕局部 Z 轴旋转 180° 的方向，分别沿局部 +Z 前移一次。已登记 CAD 使用配准后的离线抓姿。",
+  "call_when": "本件已有抓取视图和选件图，按当前几何生成候选。普通 GraspGen 首池耗尽后，筛选与规划共用一次同帧补采机会。仅换臂可复用原池。",
+  "description": "从当前目标的抓前观测生成抓姿。GraspGen 与 OBB 共用单路掩码点云，普通目标依次选头部、左腕、右腕的第一路合格深度。仅 demo 从左盒取粉件用左腕，缺测时停止本次测量。未知物体按 GraspGen 分数排序，转换为天机指端，保留原方向和绕局部 Z 轴旋转 180° 的方向，分别沿局部 +Z 前移一次。已登记 CAD 使用配准后的离线抓姿。黑件库对原姿态和半转姿态都要求全宽闭合抓深、指垫覆盖和指尖边界证明。只有离线构建可沿原接近轴调整深度，运行时不再下探。",
   "requires": {
     "target_selected": true,
     "grasp_completed": false,
@@ -19,15 +19,17 @@
     "current_observation",
     "planning_settings"
   ],
-  "capability": "生成与执行臂无关的天机指端候选。无 CAD 物体复用当前 OBB 的单路掩码实测点云，每个 GraspGen 结果生成 0° 和 180° 两个指端朝向，共用原始评分、位置和接近轴。CAD v2 使用离线库的两个朝向及标定深度。执行臂限制与开口检查由 filter_grasp_poses 处理。",
+  "capability": "生成与执行臂无关的天机指端候选。无 CAD 物体复用当前 OBB 的单路掩码实测点云。普通目标依次选头部、左腕、右腕的第一路合格深度。仅 demo 从左盒取粉件用左腕，缺测时停止本次测量。每个 GraspGen 结果生成 0° 和 180° 两个指端朝向，共用原始评分、位置和接近轴。CAD v2 使用离线库的两个朝向及标定深度。执行臂限制与开口检查由 filter_grasp_poses 处理。",
   "outputs": [
     "target_id",
     "observation_id",
+    "sampling_round",
     "raw_candidate_count",
     "candidate_count",
     "tcp_frame"
   ],
   "errors": [
+    "grasp_view_has_insufficient_mask_points",
     "unknown_or_unbound_entity",
     "stale_generation_or_observation",
     "precondition_not_satisfied",

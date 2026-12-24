@@ -7,7 +7,6 @@ cross this boundary. Incomplete views remain measured partial surfaces.
 import hashlib
 import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 
 import numpy as np
@@ -196,7 +195,7 @@ def _estimate_table(points):
             "points_world_m": _readonly(_voxel_points(surface))}
 
 
-def _estimate_object(group, table, *, color, observation_provenance, views, for_cad):
+def _estimate_object(group, table, *, color, observation_provenance, views, for_cad, measurement_role):
     from .geometry.object_surface import measured_mask_surface
 
     provenance = deepcopy(observation_provenance)
@@ -208,7 +207,7 @@ def _estimate_object(group, table, *, color, observation_provenance, views, for_
             entry['silhouette_mask'] & view['valid_depth'] & np.isfinite(view['depth_m']) & (view['depth_m'] > 0)))
     try:
         points, pixels_rc, selection, assumptions = measured_mask_surface(
-            group, table, provenance, for_cad=for_cad, depth_counts=depth_counts)
+            group, table, provenance, for_cad=for_cad, depth_counts=depth_counts, measurement_role=measurement_role)
     except ValueError as error:
         raise PerceptionError(str(error)) from error
     identifier = group[0]['entity_id']
@@ -318,7 +317,7 @@ class Perception:
 
     def prepare_gripper_evidence(self, capture, arms, entities):
         """Annotate current wrist candidates without deciding holding or identity."""
-        from ..robot_skills.grasp_verification import WRIST_CAMERAS
+        from ..robot.contracts import WRIST_CAMERAS
 
         masks, attempts = {}, []
         queries = self._segmentation_queries(entities)
@@ -555,7 +554,8 @@ class Perception:
                 entity = entities[group[0]['entity_id']]
                 for_cad = self.cad_resolver is not None and bool(self.cad_resolver.matching_models(entity))
                 instance = _estimate_object(group, table, color=entity.get('color', 'unknown'),
-                    observation_provenance=provenance, views=views, for_cad=for_cad)
+                    observation_provenance=provenance, views=views, for_cad=for_cad,
+                    measurement_role=hint.get('measurement_roles', {}).get(group[0]['entity_id']))
                 object_timing = {'instance_id': instance['id'],
                     'measured_geometry_wall_s': time.monotonic() - object_started,
                     'measured_geometry_thread_cpu_s': time.thread_time() - object_cpu_started}
@@ -594,22 +594,14 @@ class Perception:
                         'generation': capture['generation']}
                     try:
                         cad_started, cad_cpu_started = time.monotonic(), time.thread_time()
-                        cad_capture = {**capture, 'demo_tables': getattr(self, 'demo_tables', None) or {},
-                                       'cad_motion_context': hint.get('cad_motion_context'),
+                        cad_capture = {**capture, 'cad_motion_context': hint.get('cad_motion_context'),
                                        'prepare_pose_memory': hint.get('prepare_pose_memory')}
                         if stationary and prior_cad:
                             cad_capture['depth_confirmed_published_pose'] = prior_cad
                         if (prior_cad and change is None
                                 and entity.get('reference_observation_id') == capture['observation_id']):
                             cad_capture['measured_static_cad'] = prior_cad
-                        if for_cad and instance['kind'] == 'bin':
-                            # Both consume the same frozen measurement. Join before publishing the bin.
-                            with ThreadPoolExecutor(max_workers=1, thread_name_prefix='bin-floor') as worker:
-                                floor = worker.submit(_visible_floor, instance, table)
-                                instance = self.cad_resolver.resolve(cad_capture, group, instance,
-                                    instruction=instruction, visible_floor=floor)
-                        else:
-                            instance = self.cad_resolver.resolve(cad_capture, group, instance, instruction=instruction)
+                        instance = self.cad_resolver.resolve(cad_capture, group, instance, instruction=instruction)
                         object_timing.update(cad_resolution_wall_s=time.monotonic() - cad_started,
                             cad_resolution_thread_cpu_s=time.thread_time() - cad_cpu_started)
                     except (ValueError, RuntimeError, OSError) as error:

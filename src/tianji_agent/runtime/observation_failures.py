@@ -17,7 +17,7 @@ VISUAL_GAPS = {
         'task_target_geometry_unknown', 'current_target_geometry_required', 'ranked_target_not_measured',
         'perception_depth_insufficient', 'local_object_depth_missing', 'grasp_view_has_insufficient_mask_points',
         'instance_visible_depth_insufficient', 'instance_visible_depth_insufficient_above_support',
-        'cad_pose_visible_depth_insufficient', 'cad_pose_depth_disagreement', 'associated_mask_depth_components_disagree',
+        'cad_pose_visible_depth_insufficient', 'associated_mask_depth_components_disagree',
         'obb_footprint_unobservable', 'obb_requires_measured_surface',
         'object_obb_layer_unavailable', 'object_requires_current_measured_obb', 'invalid_obb_dimensions',
         'measured_object_geometry_required', 'current_spatial_bounds_missing',
@@ -28,7 +28,7 @@ VISUAL_GAPS = {
         'observed_support_unknown', 'observed_support_current_geometry_required', 'source_support_unobservable',
         'source_support_measurement_stale',
         'current_support_identity_missing', 'current_box_interior_missing',
-        'bin_pose_floor_and_rim_unobservable', 'table_unobservable', 'demo_objects_table_unobservable',
+        'table_unobservable', 'demo_objects_table_unobservable',
         'demo_objects_table_footprint_insufficient', 'table_reference_mask_insufficient',
         'measured_table_region_requires_identified_rgbd_support', 'placement_horizontal_surface_unobserved',
         'placement_reference_geometry_missing', 'placement_support_geometry_missing', 'placement_region_semantics_unknown', 'table_marker_color_ambiguous',
@@ -36,8 +36,8 @@ VISUAL_GAPS = {
     'scene_coverage': {'return_geometry_unconfirmed', 'collision_objects_incomplete'},
     'inventory': {
         'remaining_input_unlocalized', 'source_visibility_unconfirmed', 'collection_inventory_incomplete',
-        'delivery_station_clearance_unconfirmed',
     },
+    'delivery_station': {'delivery_station_clearance_unconfirmed'},
     'skill_result': {'unpack_input_unobservable', 'unpack_visual_unconfirmed', 'placement_unobservable'},
 }
 GAP_BY_CODE = {code: kind for kind, codes in VISUAL_GAPS.items() for code in codes}
@@ -65,7 +65,5 @@ def observation_gap(evidence):
                 c.get('name', '').startswith('visual_completion_')
                 or c.get('name') == 'source_has_remaining_input') for c in pending):
             return 'skill_result'
-        return None
-    if code == 'delivery_station_clearance_unconfirmed' and evidence.get('station_state') == 'PRESENT':
         return None
     return GAP_BY_CODE.get(code)

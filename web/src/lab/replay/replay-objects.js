@@ -1,12 +1,12 @@
-import { SKILL_LABELS } from './replay-labels.js';
+import { objectLabel, SKILL_LABELS } from './replay-labels.js';
 
 const words = {pink:'粉色', black:'黑色', blue:'蓝色', white:'白色', gray:'灰色', object:'物体', bin:'盒子', table:'桌面',
-  active:'已登记，可继续跟踪', lost:'已记录跟踪中断', removed:'已从场景移除', retired:'已退出跟踪', consumed:'加工已消耗', visible:'已在这次观测中确认此 ID', observed:'已观测',
-  unseen:'这次观测未能确认此 ID', occluded:'已记录遮挡', unknown:'尚无判断', held:'夹爪已确认持有', placed:'已放置',
+  active:'已登记，可继续跟踪', lost:'已记录跟踪中断', removed:'已从场景移除', retired:'已退出跟踪', consumed:'加工已消耗', visible:'已在这次观测中确认此编号', observed:'已观测',
+  unseen:'这次观测未能确认此编号', occluded:'已记录遮挡', unknown:'尚无判断', held:'夹爪已确认持有', placed:'已放置',
   confirmed:'交付回执已确认', outside_destination:'放置位置与任务要求不符', position_unconfirmed:'物体当前位置待观测', release_unconfirmed:'本次开爪未确认', awaiting_visual_confirmation:'已释放，交付待核验', execution_assumed:'根据到位释放及空爪反馈确认交付', left_of:'左侧', right_of:'右侧',
   above:'上方', below:'下方', in_front_of:'前方（近镜头）', behind:'后方（远离镜头）',
   first_head_camera_relations:'首次头部相机方位', head_camera_relations:'头部相机方位',
-  delivery_identity_observed:'交付后重新关联原 ID', source_input_unseen:'来源清点未见已知物体', delivery_region_clear:'RGBD 确认交付区域已空',
+  delivery_identity_observed:'交付后重新关联原 ID', source_input_unseen:'来源清点未见已知物体', delivery_region_clear:'RGBD 观测确认交付区域已空',
   scene_visibility:'更新本次身份识别结果', post_release_position_unconfirmed:'释放后未确认当前位置',
   geometry_policy_bound:'登记几何建模方式', instance_registered:'分配永久实例编号', processing_result:'登记加工结果',
   instance_rgbd_grounded:'登记本帧 RGBD 实例掩码', observed_support:'观测到支撑面', observed_landing:'放置后实测落点', grasp_verified:'抓取核验',
@@ -15,9 +15,9 @@ const words = {pink:'粉色', black:'黑色', blue:'蓝色', white:'白色', gra
 function word(value) { return words[value] ?? SKILL_LABELS[value] ?? value; }
 const cameras = {'1':'右腕相机（1）', '2':'左腕相机（2）', '3':'头部相机（3）'};
 const positionSources = {current_single_view_extent_center:'参考视角可见点范围的中心',
-  registered_cad_pose:'配准后的 CAD 模型原点', multiview_depth_obb_center:'实测点云的 OBB 中心',
-  single_view_depth_obb_center:'单视角实测点云的 OBB 中心', rgbd_visible_surface:'实测可见点云的质心'};
-const identitySources = {responses_scene_assignment:'Responses 跨视角和历史实例关联',
+  registered_cad_pose:'配准后的 CAD 模型原点', multiview_depth_obb_center:'实测点云的 OBB中心',
+  single_view_depth_obb_center:'单视角实测点云的 OBB中心', rgbd_visible_surface:'实测可见点云的质心'};
+const identitySources = {responses_scene_assignment:'Responses 关联不同视角与历史实例',
   empty_registry_and_confirmed_current_group:'首帧掩码登记',
   new_measured_subject_without_compatible_history:'按旧版规则登记新实例', same_committed_capture:'读取同次采集已登记的掩码',
   confirmed_same_capture_masks:'同次采集的相同掩码', unchanged_camera_rgbd:'旧版程序核对前后帧 RGBD',
@@ -48,12 +48,12 @@ function visibilityText(record) {
       && frame === current.reference_observation_id && frame === proposal?.observation_id && proposal.boxes?.['3']
       && record.history.some(e => e.kind === 'instance_rgbd_grounded' && e.evidence?.observation_id === frame
         && e.evidence.group_id === proposal.group_id && e.evidence.generation === proposal.generation)) {
-    return '头部掩码已确认此 ID（旧版观测记录误记为未确认）';
+    return '头部掩码已确认此 编号（旧版观测记录误记为未确认）';
   }
   return word(current.visibility ?? 'unknown');
 }
 export function archiveEntityName(row = {}) {
-  return row.name || [word(row.color), word(row.kind)].filter(Boolean).join('') || row.description || '物体';
+  return objectLabel(row.name) || [word(row.color), word(row.kind)].filter(Boolean).join('') || objectLabel(row.description) || '物体';
 }
 function position(state) {
   const point = state?.last_position_measurement?.position_world_m ?? state?.position_world_m;
@@ -108,18 +108,18 @@ export function renderArchiveObjects(board, {objects, selected, onSelect, read, 
     article.replaceChildren(node('h3', `#${row.id}　${archiveEntityName(row)}`));
     const info = node('dl', null, 'memory-fields');
     const field = (label, value) => { if (value != null && value !== '') info.append(node('dt', label), node('dd', value)); };
-    field('实例外观描述', current.description);
+    field('实例外观描述', objectLabel(current.description));
     field('实例编号状态', word(current.status ?? 'unknown'));
     field('最近一次观测的身份识别', visibilityText(record));
     const transfer = current.transfers?.at(-1);
     const receipt = [current.surface_release, current.container_entry].find(r => r?.receipt_id && r.receipt_id === transfer?.receipt_id);
-    const basis = { demo_opening: 'A 点到位与全开反馈', execution_inferred: '执行推定', visual: receipt?.placement_observation?.source === 'openai_decisions' ? 'Decisions 视觉确认' : 'Responses 视觉确认' };
+    const basis = { demo_opening: 'A 点到位与全开反馈', execution_inferred: '执行推定', visual: receipt?.placement_observation?.source === 'openai_decisions' ? 'Decisions 确认' : 'Responses 确认' };
     const review = current.visual_release?.placement_observation;
     const pendingReview = ['outside_destination', 'awaiting_visual_confirmation', 'release_unconfirmed'].includes(current.transport_status) && review;
     field(pendingReview ? '上一笔交付依据' : '交付依据', basis[receipt?.verification_basis]);
     field('目标位置', pendingReview ? review.destination_id : receipt?.destination_id);
     field('本次放置判断', pendingReview ? {no: '已识别原件，位置与要求不符', unknown: '位置或身份待确认'}[review.status] : null);
-    field('放置验收观测 ID', pendingReview ? review.observation_id : receipt?.placement_observation?.observation_id);
+    field('放置验收观测编号', pendingReview ? review.observation_id : receipt?.placement_observation?.observation_id);
     const recordedOutcome = current.surface_release?.placement_outcome ?? current.container_entry?.placement_outcome ?? current.visual_release?.assessment?.placement_outcome;
     const delivered = ['confirmed', 'execution_assumed', 'direct_success', 'inferred_success'].includes(current.transport_status);
     field('搬运进度', delivered ? word('confirmed') : word(current.transport_status) ?? '没有搬运记录');
@@ -130,8 +130,8 @@ export function renderArchiveObjects(board, {objects, selected, onSelect, read, 
     } else if (delivered && recordedOutcome === 'direct_success') {
       field('交付依据', '释放后观测确认物体到达目的地');
     }
-    field('首次测得的 XYZ（基座系）', position(initial) ?? position(current.initial_reference));
-    field('上次测得的 XYZ（基座系）', position(current));
+    field('首次测得的位置（基座系）', position(initial) ?? position(current.initial_reference));
+    field('上次测得的位置（基座系）', position(current));
     const measurement = current.last_position_measurement;
     field('位置取点', positionSources[measurement?.source] ?? measurement?.source);
     field('位置测量的观测编号', measurement?.observation_id);
@@ -170,7 +170,7 @@ export function renderArchiveObjects(board, {objects, selected, onSelect, read, 
     if (geometry) {
       const model = geometry.cad ? '已配准 CAD 模型'
         : measurement?.source === 'rgbd_visible_surface' ? '实测可见点云'
-        : measurement?.source?.endsWith('_obb_center') ? '实测点云的有向包围盒（OBB）'
+        : measurement?.source?.endsWith('_obb_center') ? '实测点云的 OBB'
         : geometry.source ?? geometry.geometry_source;
       field('最近测得的几何模型', model);
     }

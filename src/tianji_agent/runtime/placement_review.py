@@ -1,11 +1,10 @@
 """Coalesce the effects of one release and the evidence needed for the next step."""
 from ..memory.contracts import ObjectOperation
-from ..orchestration.visual_contracts import visual_needs
-from ..robot_skills.transfer_receipts import valid_release_receipt
+from ..robot_skills.transfer_receipts import demo_endpoint, valid_release_receipt
 from ..scene.occupancy import confirm_placement
 from ..task_graph.decisions import JudgmentRequest
 from .diagnostics import DiagnosticError
-from .grounding import _check_capture, prepare_grounding
+from .grounding import _check_capture, prepare_grounding, review_followup
 
 
 def placement_subject(controller, context, frame):
@@ -28,9 +27,12 @@ def placement_subject(controller, context, frame):
         raise DiagnosticError('placement_observation_not_bound', {'observation_id': frame['observation_id']})
     box = receipt['acceptance_case'] == 'container'
     support = receipt['visual_evidence']['support_entity_id']
-    subject = {'target_id': target, 'destination_id': destination, 'support_id': support,
+    subject = {'operation': 'demo' if demo_endpoint(receipt) else 'pick_place',
+               'target_id': target, 'destination_id': destination, 'support_id': support,
                'relation': 'in' if box else 'on', 'goal': deepcopy(record.get('placement_goal')),
                'destination_ref': record.get('destination_ref')}
+    if record.get('input_entity_id'):
+        subject['input_entity_id'] = record['input_entity_id']
     for rule in (subject['goal'] or {}).get('conditions', []):
         old = rule.get('historical_reference')
         if old:
@@ -49,29 +51,65 @@ def placement_subject(controller, context, frame):
     return subject
 
 
-PLACEMENT = JudgmentRequest(name='placement', instructions=(
-    'Check the SAME target and destination in CURRENT views. Dated images identify only. '
-    'For in, require the specified bin interior, excluding the rim, behind it or another bin. '
-    'For on, require direct support and any requested relative constraint or region '
-    '(station A uses the marked area, xy 0..1000). Ignore orientation and metric pose error. '
-    'For historical_reference use the former site projected into each current view (reference_xy_1000), '
-    'not the current location of the reference. same_position means placed at that site. '
-    'One clear view suffices. Counts, empty source, release, projections or resemblance alone cannot prove it. '
-    'Answer no only for clear contradiction, unknown for occlusion, ambiguous identity or conflicting views.'))
+def _placement_question(subject):
+    if subject['operation'] == 'demo':
+        goal = ('Is the SAME pink package now resting directly on the work table in station A? '
+                'Use station_polygons_xy_1000 for A. Seeing a different pink package does not identify this one. ')
+    elif subject['relation'] == 'in':
+        goal = ('Is the released target inside the specified bin? Exclude the rim, behind it and other bins. '
+                'An allowed drop does not prove the final location. ')
+    else:
+        goal = 'Check direct support on the specified surface and every requested placement relation or region. '
+        if 'station_polygons_xy_1000' in subject:
+            goal += 'Use station_polygons_xy_1000 for station A. '
+        if (subject['goal'] or {}).get('conditions'):
+            goal += ('For historical_reference use the former site projected in reference_xy_1000. '
+                     'same_position refers to that site, not the current location of the reference. ')
+    if 'input_entity_id' in subject:
+        goal += ('Match the specific product target_id derived from input_entity_id. Do not substitute the '
+                 'original input, a similar item already present or an increase in the count. ')
+    return JudgmentRequest(name='placement', instructions=(
+        'Judge only the target_id and destination_id in placement_review.subject on CURRENT views. ' + goal +
+        'Dated images identify only. Ignore orientation and metric pose error. One clear view suffices. '
+        'An empty source, release, projections or resemblance alone cannot prove placement. '
+        'Use FAIL only for clear contradiction, REOBSERVE for occlusion, ambiguous identity or conflicting views.'))
+
+
+UNPACK_INPUT = JudgmentRequest(name='input_on_table', instructions=(
+    'For the upcoming unpack, independently check that the SAME pink package rests directly on the work table. '
+    'Use all current RGB views together. One clear wrist view can suffice. No fixed XY or orientation. '
+    'Answer PASS only if both this identity and its support are clear. Answer FAIL if this input is clearly '
+    'elsewhere or the table is visibly empty. Use REOBSERVE for occlusion, ambiguous identity, conflicting '
+    'views or insufficient coverage. A different pink package, a release receipt or an intended location '
+    'cannot establish presence.'))
 
 
 def record_review(controller, context, frame, answer, needs):
     receipt = context['release_receipt']
     evidence = answer['evidence']
-    status = answer['judgments']['placement']['status']
-    if (status not in {'yes', 'no', 'unknown'} or not evidence.get('request_hash')
+    verdicts = {answer['judgments']['placement']['status']}
+    if 'unpack_input' in needs:
+        verdicts.add(answer['judgments']['input_on_table']['status'])
+    if (not verdicts <= {'PASS', 'FAIL', 'REOBSERVE'} or not evidence.get('request_hash')
             or evidence['observation_id'] != frame['observation_id']
             or sorted(evidence['camera_ids']) != ['1', '2', '3']
             or context['latest_capture']['observation_id'] != frame['observation_id']):
         raise DiagnosticError('placement_answer_invalid', {'observation_id': frame['observation_id']})
+    if 'FAIL' in verdicts:
+        verdict = 'FAIL'
+    elif 'REOBSERVE' in verdicts or not answer['boxes']:
+        verdict = 'REOBSERVE'
+    else:
+        verdict = 'PASS'
+    status = {'PASS': 'yes', 'FAIL': 'no', 'REOBSERVE': 'unknown'}[verdict]
     proof = {k: receipt[k] for k in ('target_id', 'destination_id', 'generation', 'arm', 'binding_id', 'release_feedback_id')}
     proof.update({k: evidence[k] for k in ('source', 'request_hash', 'camera_ids', 'observation_id')},
-                 status=status, session_id=frame['session_id'], frame_time=frame['time'], needs=needs)
+                 status=status, verdict=verdict,
+                 session_id=frame['session_id'], frame_time=frame['time'], needs=needs,
+                 boxes=answer['boxes'], retreat_feedback_time=context['delivery_view']['feedback_time'])
+    if 'unpack_input' in needs:
+        proof['observed_input'] = {'source': 'verify_placement', **{key: proof[key] for key in (
+            'target_id', 'release_feedback_id', 'generation', 'observation_id', 'request_hash', 'status')}}
     if proof['source'] == 'openai_responses_proposal':
         proof['source'] = 'openai_responses'
     progress = controller.task_progress
@@ -108,50 +146,43 @@ def record_review(controller, context, frame, answer, needs):
                 'reason': 'placement_unobservable' if status == 'unknown' else 'placement_contradicted',
                 'placement_observation': proof}
     confirm_placement(controller, context, proof)
-    extra = {k: v for k, v in answer['judgments'].items() if k != 'placement'}
+    context['delivery_view']['request_hash'] = proof['request_hash']
+    extra = {k: v for k, v in answer['judgments'].items() if k not in {'placement', 'input_on_table'}}
     if extra:
-        context['placement_conditions_result'] = {'judgments': extra, 'evidence': evidence}
+        context['placement_conditions_result'] = {'judgments': extra, 'evidence': evidence,
+                                                  'condition_subjects': answer['condition_subjects']}
     return {'success': True, 'status': 'success', 'placement_observation': proof}
 
 
 async def verify_placement(controller, context):
-    spec, progress = controller.task_spec, controller.task_progress
-    target = controller.state['target_id']
-    record = progress.records[target]
-    root = record.get('root_input_id') or target
-    accounted = progress.completed_input_ids() | {root}
-    survey = spec.scope == 'all'
-    locate = (survey or (spec.scope == 'count' and len(accounted) < spec.quantity)
-              or (spec.scope == 'ids' and bool(set(spec.target_refs) - accounted)))
-    returned = context.get('delivery_view')
-    if returned:
-        if (not controller._delivery_reference_frame(context) or not controller._observation_view_ready(context)
-                or returned['epoch'] != controller.observation_epoch):
-            raise DiagnosticError('next_selection_requires_observation_pose', {})
-        frame = await controller.capture_observation(context, after_time=returned['feedback_time'])
-        returned['next_capture_id'] = frame['observation_id']
-        controller.record_observation(frame, 'placement_review')
-    else:
-        frame = await controller._post_release_frame(context)
-
+    sample = context['release_feedback_sample']
+    retreat = context['place_retreat_feedback']
+    receipt = context['release_receipt']
+    if (retreat['generation'] != sample['generation'] or retreat.get('session_id') != sample['session_id']
+            or retreat['time'] < sample['time'] or receipt['observation_id'] != sample['observation_id']):
+        raise DiagnosticError('post_release_retreat_feedback_changed', {})
+    frame = await controller.capture_observation(context, after_time=retreat['time'])
+    controller.record_observation(frame, 'placement_review')
     run_id = controller.run_id
     _check_capture(controller, context, frame, run_id)
     subject = placement_subject(controller, context, frame)
-    extra, subjects = controller.completion_questions() if survey or not locate else ([], {})
-    consumers = ['verify_placement']
-    if survey:
-        consumers.append('check_remaining_inputs')
-    if locate:
-        consumers.extend(['select_target', 'observe_scene'])
-    if extra:
-        consumers.append('verify_task_completion')
-    needs = visual_needs(controller.registry, *consumers)
-    checks = [PLACEMENT, *extra]
-    review = {'subject': subject, 'needs': needs, 'condition_subjects': subjects,
-              'questions': [q.model_dump(mode='json') for q in checks]}
-    answer = await prepare_grounding(controller, context, frame, next_input=True, placement=review)
+    review = review_followup(controller, subject['target_id'], destination=subject['destination_ref'])
+    frame['release_sample_id'] = sample['observation_id']
+    context['post_place_capture'] = frame
+    context['delivery_view'] = review['action_view'] = {
+        'source': 'retreat', 'action_id': receipt['release_feedback_id'], 'release_id': sample['observation_id'],
+        'session_id': sample['session_id'], 'generation': sample['generation'], 'feedback_time': retreat['time'],
+        'epoch': controller.observation_epoch, 'next_capture_id': frame['observation_id']}
+    goal = review['review_context']
+    staged = ('vla_unpack' in goal['outstanding_if_verified'].get('processing', ())
+              and goal['input_goal'].get('work_area_ref') == subject['destination_id'])
+    review['subject'] = subject
+    checks = [_placement_question(subject)]
+    if staged:
+        checks.append(UNPACK_INPUT)
+    review['questions'][:0] = [q.model_dump(mode='json') for q in checks]
+    locate = review['next_input']
+    answer = await prepare_grounding(controller, context, frame, scene_only=not locate, next_input=locate,
+                                     placement=review)
     _check_capture(controller, context, frame, run_id)
-    outcome = record_review(controller, context, frame, answer, needs)
-    if outcome['success'] and not returned:
-        controller._bind_retreat_view(context, frame)
-    return outcome
+    return record_review(controller, context, frame, answer, answer['needs'])

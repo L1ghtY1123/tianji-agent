@@ -1,6 +1,6 @@
 # Luna grasp and placement planning
 
-抬升、验握并挂载成功后，从最新实测关节规划单一指端目标。左右盒取当前配准盒体包围范围的 XY 中心和上沿最高 Z，桌面 A 取登记 XY 和该点实测桌面 Z。指端高度为相应 Z 加本件实测物高再加 10 mm。以选中抓取指端姿态为起点，沿最短旋转将工具 +Z 对齐至其在基座 XZ 平面的投影。目标、规划终点 FK 和开爪前反馈都须符合本臂姿态限制。单次调用放置求解器。求解或校验失败即停止。全程核对机械臂、手指和挂载碰撞，开爪后保留挂载上撤，完成后脱附。
+抬升、验握并挂载后，以实测关节为起点。演示取 A 点 XY，沿用抓取旋转，指端高度为实测桌高加 110 至 145 mm，间隔 5 mm。普通放置将 4 个物体位姿沿世界 +Z 各偏移 0 至 35 mm，间隔 5 mm。通过预检的候选按高度升序同批求解，低位优先。目标、规划终点 FK 和开爪前反馈都须符合本臂姿态限制。单次调用放置求解器。求解或校验失败即停止。全程核对机械臂、手指和挂载碰撞，开爪后保留挂载上撤，完成后脱附。
 
 当前 GraspGen 抓取深度以两夹爪对齐的安装原点为基准，默认前移 20 mm，天机指端比模型接触点深入 10 mm。下文早期实验中的 10 mm 使用接触点基准。参见[当前抓姿技能](../../skills/generate_grasps/SKILL.md)。
 
@@ -22,7 +22,7 @@ The drop-image consumer accepts historical native-only bounds and the explicitly
 
 Before `plan_grasp_batch`, source-container lift includes the full native bounds, retained neighbours and every validated source-shell component. Current CAD scenes contribute all 49 mesh parts; historical rectangular shells contribute five cuboids. Mesh bounds are accepted only for names returned by the complete, current, catalog-hash-validated `published_bin_shell_layers` contract. This does not authorize arbitrary source/neighbor meshes or change the table-support cuboid contract. The shared world-Z offset still places every candidate's full carried-sphere bottom at least 10 mm above the resulting occupied top without changing any scene geometry.
 
-`generate_grasps(snapshot, target_id, planning_settings=...)` produces common Tianji front poses from the measured target. CAD v2 supplies registered base and local-Z roll variants. The graph calls `filter_grasp_poses` to apply the selected arm TCP axis limits before planning. For an object without CAD, GraspGen receives the current target mask cloud from the eligible view with the most valid depth pixels. The measured finger-pad slice determines whether an open Tianji gripper can contain the target at the advanced pose.
+`generate_grasps(snapshot, target_id, planning_settings=...)` produces common Tianji front poses from the measured target. CAD v2 supplies registered base and local-Z roll variants. The graph calls `filter_grasp_poses` to apply the selected arm TCP axis limits before planning. GraspGen and the OBB share one measured mask cloud. Tabletop targets and both bins prefer the head view when its depth is usable. The demo pickup of a pink item from the left bin to table position A requires the left wrist. Missing left wrist depth is an observation gap. The measured finger-pad slice determines whether an open Tianji gripper can contain the target at the advanced pose.
 
 `demo_grasp_input.sample_completed_side_surface` samples the measured XY convex-hull perimeter and the completed geometry's height at at most 2 mm spacing, with a hard limit of 12,000 total submitted object points. Exceeding the limit stops before inference; it does not silently coarsen or drop source points. This spacing describes inference samples, not the 2 cm map voxels. Original measured and completed arrays, attachment geometry and mapping are unchanged. `graspgen_input_sampling` records the scope/source, spacing, source-geometry count, added count and actual total; `cloud` hashes the actual request and counts all synthetic points. The original `completion_provenance` continues to describe the original completion, not newly measured surfaces.
 

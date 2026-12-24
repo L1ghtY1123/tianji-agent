@@ -52,11 +52,13 @@ def unconfirmed_deliveries(capture, grounding, stored, visible_ids):
 def can_review_delivery(capture, receipt):
     opening = receipt.get('opening_feedback') or {}
     sync = capture.get('synchronization') or {}
+    review = receipt.get('placement_observation') or {}
     return (receipt.get('source') == 'bound_surface_release' and receipt.get('destination_id') == 'table-position-A'
             and receipt.get('acceptance_case') in (None, 'station_a')
             and opening.get('session_id') and opening['session_id'] == capture.get('session_id')
             and receipt.get('generation') == capture.get('generation') and capture.get('active_commands') == []
-            and (receipt.get('placement_observation') or {}).get('observation_id') != capture['observation_id']
+            and review.get('observation_id') != capture['observation_id']
+            and capture['time'] > review.get('frame_time', float('inf'))
             and receipt.get('observation_id') not in (capture['observation_id'], capture.get('release_sample_id'))
             and capture['time'] > receipt['release_feedback_time'] and set(capture.get('views', {})) == {'1', '2', '3'}
             and (sync.get('matched') is True and sync.get('same_frame') is True

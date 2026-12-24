@@ -1,26 +1,28 @@
 {
   "id": "verify_placement",
-  "preconditions": ["opening_bound", "retreat_completed"],
+  "preconditions": ["opening_bound", "retreat_completed", "no_held_target"],
   "expected_effects": ["target_at_destination"],
-  "visual_needs": ["placement", "delivery_identity", "boxes", "identity", "roles", "support"],
-  "call_when": "常规搬运已核实开爪且放置效果待确认时，先用上撤后的当前三图验收。证据不足再补观测。拆包交接由 prepare_unpack 验收。左盒粉件到 A 点演示不调用。",
-  "description": "同一轮 Responses 验收放置，关联可辨认的交付件原 ID，按需清点余件、定位下一件和验收附加条件。按任务要求的关系或区域验收，不考核物体朝向和位置误差。仅肯定的当前视觉证据可登记交付。核对本次搬运的关系，原位用旧位置在新画面中的投影作参考。",
+  "visual_needs": ["placement", "delivery_identity", "boxes", "identity", "roles", "support", "unpack_input"],
+  "call_when": "普通搬运或 demo 子图成功返回后，由调用方紧接本技能。核实本次释放和上撤后在当前位置采同步三图验放。",
+  "description": "本次释放确定目标和目的地。Responses 按本件任务、交付历史、加工谱系和后续需求关联当前框并验收。demo 验原粉件在桌面 A 区，接拆包另验直接桌面支撑。普通搬运验指定盒内部或本段支撑与相对关系，原位使用历史投影。按需同帧清点、定位待办件和回答附加条件。验放只结算当前放置，清点证据不足交给清点步骤处理。本帧不能证明本件后来已被取走。不能提前判定后续动作或代替路由。看不清时按 observation 路由在观测位用更新的三图复核一次。普通搬运仅在本次释放被明确否定且补抓次数可用时按 placement 路由重送，重新完成上撤和当前位置验放。demo 禁止重送。",
   "requires": {
     "release_verified": true,
     "grasp_held": false,
     "place_verification_completed": false
   },
   "provides": [
-    "place_verification_completed"
+    "place_verification_completed",
+    "capture_ready"
   ],
   "inputs": [
     "placement_goal",
     "bound_opening_receipt",
-    "post_action_rgb",
+    "retreat_feedback",
+    "post_action_triplet",
     "identity_references",
     "task_spec"
   ],
-  "capability": "Verify the released ID against its destination on fresh RGB. Relink visible delivered IDs, allow unknown identity if obscured. Fuse needed next-input localization, source census and final visual conditions. A bound contradiction triggers placement recovery for this ID. Unknown permits one configured-view recovery. Check this transfer only. Use projected historical sites when requested.",
+  "capability": "Require a current triplet exposed after retreat. Return PASS, FAIL or REOBSERVE. Confirm the same ID and destination with boxes. Include unpack_input only for a staged pink input. Include source census, next candidate roles and explicit conditions only as required. Ambiguous placement requires REOBSERVE. Source uncertainty is handled by check_remaining_inputs. Arrival cannot establish later station clearance. Only a bound contradiction can permit ordinary redelivery.",
   "outputs": [
     "placement_observation"
   ],
@@ -28,7 +30,9 @@
     "placement_unobservable",
     "placement_contradicted",
     "placement_observation_not_bound",
-    "placement_reference_missing"
+    "placement_reference_missing",
+    "post_action_frame_required",
+    "observation_recovery_exhausted"
   ],
   "invalidates_observation": false,
   "planning_effects": {},

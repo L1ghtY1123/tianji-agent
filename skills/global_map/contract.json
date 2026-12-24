@@ -3,7 +3,7 @@
   "preconditions": ["no_held_target", "rgb_triplet", "instance_measurement"],
   "expected_effects": ["collision_scene", "global_map_published"],
   "call_when": "首次需要工作空间碰撞图，或下一步选件、抓取、原地加工需要当前实例几何及目标绑定时调用。已有同帧同用途有效图就跳过。可在当前位建图。",
-  "description": "Use synchronized RGB-D from all three cameras, measured exposure joints and committed instance geometry. Update named layers and anonymous head depth, preserving unseen obstacles. The configured observation pose is independent. Publication requires complete coverage, a current database revision and a matching global frame, token and target.",
+  "description": "Use synchronized RGB-D from all three cameras, measured exposure joints and committed instance geometry. Update named layers and anonymous head depth, preserving unseen obstacles. Use current valid support measurements. Use the valid current table measurement without comparing height or visible edges across captures. Exposure and publication joints must remain within 1 degree per joint of the captured feedback. The configured observation pose is independent. Publication requires complete coverage, a current database revision and a matching global frame, token and target. 桌面 cuboid 只用头部相机 3 的有效深度拟合。当前测量不足时按 observation 路由补测。选件图补拍后先核对同一 ID 的来源，重建已有的目的地绑定，再发布地图。",
   "inputs": ["current_objects_observation", "selected_target_if_requested", "mapping_settings", "reason", "exclusion_state"],
   "requires": {
     "observed": true,
@@ -13,7 +13,7 @@
   "provides": [
     "scene_available"
   ],
-  "capability": "Request the current global map for observation or selected pickup. Reuse the same map or bind its measured target before rebuilding. Do not infer identity from a return depth patch.",
+  "capability": "Request the current global map for observation or selected pickup. Reuse the same map or bind its measured target before rebuilding. Do not infer identity from a return depth patch. A partial obstacle extent cannot authorize a non-CAD pickup.",
   "outputs": ["scene_token", "observation_id", "global_observation_id"],
   "errors": [
     "unknown_or_unbound_entity",

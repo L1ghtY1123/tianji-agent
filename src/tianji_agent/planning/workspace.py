@@ -72,14 +72,25 @@ class WorkspaceAtlas:
                                 'surface_policy': 'exposed_voxel_faces', 'arms': arms}
         return self.surface_preview
 
+    def _cells(self, arm, points):
+        metadata, grid, origin, resolution = self._load(arm)
+        indices = np.floor((points - origin) / resolution + .5).astype(np.int64)
+        inside = np.all((indices >= 0) & (indices < grid.shape), axis=1)
+        reachable = np.zeros(len(points), dtype=bool)
+        reachable[inside] = grid[tuple(indices[inside].T)]
+        return metadata, origin, resolution, indices, reachable
+
+    def first_reachable(self, arm, points):
+        """Return a witness for region coverage without building a record per grid cell."""
+        *_, reachable = self._cells(arm, points)
+        hits = np.flatnonzero(reachable)
+        return points[hits[0]].tolist() if len(hits) else None
+
     def query(self, arm, positions):
         _, points = validate_query({'arm': arm, 'positions_world_m': positions})
-        metadata, grid, origin, resolution = self._load(arm)
+        metadata, origin, resolution, indices, reachable_mask = self._cells(arm, points)
         results = []
-        for point in points:
-            index = np.floor((point - origin) / resolution + .5).astype(np.int64)
-            in_bounds = bool(np.all(index >= 0) and np.all(index < grid.shape))
-            reachable = bool(in_bounds and grid[tuple(index)])
+        for point, index, reachable in zip(points, indices, reachable_mask.tolist(), strict=True):
             center = origin + index * resolution
             results.append({'reachable': reachable, 'position_world_m': point.tolist(),
                 'method': 'offline_workspace_lookup', 'workspace_arm': arm,

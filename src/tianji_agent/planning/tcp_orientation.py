@@ -49,15 +49,6 @@ def _axis_result(angles, limits):
     return {'tcp_axis_angles_deg': angles, 'exceeded': exceeded}
 
 
-def grasp_direction(pose):
-    """Lower is better. Penalize sideways and backward tilt in addition to tilt from down."""
-    z = rigid_matrix(pose)[:3, 2]
-    forward, down = z[0], -z[2]
-    tilt = float(np.degrees(np.arccos(np.clip(down, -1., 1.))))
-    sector = float(forward_down_deviation(forward, down))
-    return {'tilt_from_down_deg': tilt, 'off_sector_deg': sector, 'direction_cost_deg': tilt + sector}
-
-
 def screen_tcp_poses(candidates, arm, planning_settings, *, operation):
     """Apply the executing arm's signed axis limits to immutable finger-front poses in Link_Base."""
     if arm not in ('A', 'B'):

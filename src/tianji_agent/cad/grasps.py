@@ -13,6 +13,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from ..robot.frames import jaw_roll_variants, rigid_matrix
+from ..robot.gripper_geometry import MIN_CAD_ENGAGEMENT_M, MIN_CAD_INSERTION_M, PAD_SAMPLE_M, RAG_PAD_HALF_Y
 
 
 class CadGraspError(ValueError):
@@ -89,7 +90,8 @@ def certified_support_clearance(certificate, nominal_world_tcp, actual_world_tcp
         c = certificate
         _require(c['method'] == CAD_FINGERTIP_METHOD and c['gripper_profile_sha256'] == CAD_FINGERTIP_PROFILE
                  and _sha256(c['cad_sha256']), INVALID_CERTIFICATE)
-        nominal, actual, source = (rigid_matrix(v) for v in (nominal_world_tcp, actual_world_tcp, world_from_source))
+        nominal, actual = rigid_matrix(nominal_world_tcp), rigid_matrix(actual_world_tcp)
+        source = np.asarray(world_from_source)
         normal = np.asarray(plane_normal_world, dtype=float)
         length = np.linalg.norm(normal)
         _require(normal.shape == (3,) and np.isfinite(length) and length > 1e-12
@@ -236,6 +238,13 @@ class CadGraspLibrary:
             for row in rows:
                 c = row.get('cad_fingertip_check', {})
                 c['support_geometry_sha256'] = digest
+                for roll in ('pad_contact', 'flipped_pad_contact'):
+                    contact = c.get(roll, {})
+                    _require(contact.get('accepted') is True and contact.get('tip_inside') is True
+                             and contact.get('tip_checked_width_m') == 2 * RAG_PAD_HALF_Y
+                             and contact.get('tip_sample_step_m') == PAD_SAMPLE_M
+                             and contact.get('insertion_m', 0.) > MIN_CAD_INSERTION_M
+                             and contact.get('engagement_m', 0.) >= MIN_CAD_ENGAGEMENT_M, INVALID_CERTIFICATE)
                 _require(all(c.get(k) == check[k] for k in ('method', 'cad_sha256', 'gripper_profile_sha256', 'tip_max_z_m'))
                          and c.get('base_grasp_id') == row['grasp_id']
                          and c.get('source_tcp_position_m') == row['eef_position_m']
@@ -264,10 +273,7 @@ class CadGraspLibrary:
         """Expand the CAD-local jaw rolls in library order and register each front TCP in world."""
         _require(isinstance(asset_id, str) and bool(asset_id) and _sha256(source_sha256),
                  "cad_grasp_source_mismatch")
-        try:
-            world_pose = rigid_matrix(T_world_source).copy()
-        except (TypeError, ValueError) as error:
-            raise CadGraspError("cad_grasp_invalid_pose") from error
+        world_pose = np.asarray(T_world_source)
         try:
             index, rows = self._load(source_asset_id or asset_id, source_sha256)
             candidates = []

@@ -6,6 +6,7 @@ from copy import deepcopy
 import numpy as np
 
 from .geometry.cameras import deproject_pixels
+from .geometry.projection import DEPTH_TOLERANCE_M
 from .geometry.surfaces import fit_objects_table, supported_surface_points, table_surface_mask
 from ..memory.references import current_memory_entities
 from .pipeline import Perception, _readonly
@@ -100,7 +101,7 @@ class WorkspacePerception(Perception):
                     center = np.median(points[keep], axis=0)
                     distance = np.linalg.norm(points - center, axis=1)
                     radius = float(np.median(distance[keep]))
-                    detached = keep & (distance > radius + diameter + self.cad_resolver.tolerance_m)
+                    detached = keep & (distance > radius + diameter + DEPTH_TOLERANCE_M)
                     if detached.any():
                         keep &= ~detached
                         evidence = entry.setdefault('geometry_filter_evidence', {

@@ -5,8 +5,9 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-from ..instances.association_depth import MINIMUM_DEPTH_POINTS
-from .cameras import clipped_mask_views, ranked_mask_views
+from ..errors import PerceptionError
+from ..instances.association_depth import MINIMUM_DEPTH_FRACTION, MINIMUM_DEPTH_POINTS
+from .cameras import MASK_CAMERA_ORDER, clipped_mask_views
 from .surfaces import table_surface_mask
 
 
@@ -33,7 +34,7 @@ def _surface_components(points):
     return components[inverse]
 
 
-def measured_mask_surface(group, table, observation, *, for_cad, depth_counts):
+def measured_mask_surface(group, table, observation, *, for_cad, depth_counts, measurement_role):
     identifier = group[0].get('entity_id')
     if not isinstance(identifier, str) or not identifier or any(row.get('entity_id') != identifier for row in group):
         raise ValueError('visual_identity_entity_required')
@@ -47,8 +48,16 @@ def measured_mask_surface(group, table, observation, *, for_cad, depth_counts):
     counts = {camera: len(row['points']) for camera, row in by_camera.items()}
     minimum = 33 if for_cad else MINIMUM_DEPTH_POINTS
     clipped = clipped_mask_views(group)
-    prefer_complete = for_cad and group[0]['kind'] == 'object'
-    order = ranked_mask_views(depth_counts, minimum=minimum, clipped=clipped if prefer_complete else ())
+    kind = group[0]['kind']
+    pickup = not for_cad and kind == 'object'
+    left_only = pickup and measurement_role == 'demo_pickup'
+    policy = 'demo_left_wrist_only' if left_only else 'head_left_right'
+    priority = ('2',) if left_only else MASK_CAMERA_ORDER
+    order = [c for c in priority if depth_counts.get(c, 0) >= minimum]
+    if pickup:
+        depth_fraction = {c: counts[c] / row['sam3_area_px'] for c, row in by_camera.items()}
+        # Prefer pickup-ready masks to partial obstacle geometry, preserving the fixed order.
+        order.sort(key=lambda c: depth_fraction[c] < MINIMUM_DEPTH_FRACTION)
     if for_cad and not order:
         raise ValueError('cad_pose_visible_depth_insufficient')
     usable, agreements = {}, {}
@@ -79,21 +88,44 @@ def measured_mask_surface(group, table, observation, *, for_cad, depth_counts):
             indices = indices[labels == best]
         agreements[camera] = {'status': 'selected_for_registration' if for_cad else 'consistent',
                               'connected_points': len(indices), 'usable_points': usable[camera]}
-        selection = {'policy': 'complete_mask_then_depth' if prefer_complete else 'single_view_most_valid_mask_depth',
+        selection = {'policy': policy,
                      'selected_camera_id': camera, 'contributing_camera_ids': [camera],
                      'eligible_camera_ids': order, 'clipped_camera_ids': sorted(clipped),
                      'associated_camera_ids': list(by_camera), 'filtered_mask_points_by_camera': counts,
                      'contributed_points_by_camera': {c: len(indices) if c == camera else 0 for c in by_camera},
                      'usable_points_in_attempted_views': usable, 'surface_agreement_by_camera': agreements,
                      'deduplication_m': SAMPLE_SPACING_M}
+        if pickup:
+            selection['grasp_depth_fraction'] = depth_fraction[camera]
+            if depth_fraction[camera] < MINIMUM_DEPTH_FRACTION:
+                assumptions.append('insufficient_pickup_depth')
         return raw[indices], np.asarray(row['pixels_rc'])[indices], selection, assumptions
+    if left_only:
+        raise PerceptionError('grasp_view_has_insufficient_mask_points', details={
+            'target_id': identifier, 'status': 'unknown', 'observation_id': observation['observation_id'],
+            'required_camera_id': '2', 'policy': policy, 'valid_depth_pixels_by_camera': depth_counts,
+            'surface_agreement_by_camera': agreements,
+            'message': '演示取件需要左腕相机 2 的本帧粉件掩码和可用深度点云。'})
     if any(item['status'] == 'disconnected_depth' for item in agreements.values()):
         raise ValueError('associated_mask_depth_components_disagree')
     raise ValueError('instance_visible_depth_insufficient_above_support' if usable else 'instance_visible_depth_insufficient')
 
 
+def grasp_surface_ready(target):
+    return (target.get('cad') is not None or target['kind'] != 'object'
+            or target['measurement_camera_selection']['grasp_depth_fraction'] >= MINIMUM_DEPTH_FRACTION)
+
+
+def require_grasp_surface(target):
+    if not grasp_surface_ready(target):
+        selection = target['measurement_camera_selection']
+        raise PerceptionError('grasp_view_has_insufficient_mask_points', details={'target_id': target['id'], 'status': 'unknown',
+            'observation_id': selection['observation_id'], 'camera_selection': selection})
+
+
 def best_view_mask_points(observation, target):
     """Validate the selected observation surface without reranking cameras."""
+    require_grasp_surface(target)
     camera = target['measurement_camera_selection']['selected_camera_id']
     source = target.get('point_sources') or {}
     if (source.get('source') != 'associated_mask_rgbd' or source.get('frame') != 'world'

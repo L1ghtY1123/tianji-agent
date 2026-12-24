@@ -29,7 +29,7 @@ from PIL import Image
 
 BRIDGE_PATH = "/api/extensions/jodell.robot-bridge/v1"
 RGBD_MAX_AGE_MS = 500
-from .errors import JOINT_FEEDBACK_TOLERANCE_DEG, BaseFeedbackError, BaseStateError, BaseTimeout, base_response_errors
+from .errors import BUFFER_PLAYBACK_PERIOD_S, JOINT_FEEDBACK_TOLERANCE_DEG, BaseFeedbackError, BaseStateError, BaseTimeout, base_response_errors
 from .contracts import CAMERA_ROLES, RGBDCaptureIncomplete, RobotFeedbackUnavailable, detached_capture, immutable, verified_timestamp_group
 
 
@@ -586,9 +586,9 @@ class BaseClient:
                 'captured_monotonic_s': time.monotonic(), 'time': state['time'],
                 'source': 'diagnostic_rgb_preview', 'is_task_observation': False, 'views': views, 'errors': errors}
 
-    def begin_motion(self, kind, generation, sample_dt_s=.02, mode="position", arms=None, *, request_id=None):
+    def begin_motion(self, kind, generation, sample_dt_s=None, mode="position", arms=None, *, request_id=None):
         """Ask base to prepare one whole movement; retain uncertain begin identity."""
-        if not math.isfinite(sample_dt_s) or not .01 <= sample_dt_s <= 1:
+        if sample_dt_s is not None and (not math.isfinite(sample_dt_s) or not .01 <= sample_dt_s <= 1):
             raise ValueError("invalid_motion_sample_dt")
         if kind not in {"observe", "grasp", "place", "recording"}:
             raise ValueError("invalid_motion_kind")
@@ -619,9 +619,10 @@ class BaseClient:
                 self._motion_end = None
             try:
                 try:
-                    result = self._request("POST", "motions/begin",
-                                           json={**identity, "kind": kind, "sample_dt_s": sample_dt_s,
-                                                 "mode": mode, "arms": arms})
+                    request = {**identity, "kind": kind, "mode": mode, "arms": arms}
+                    if sample_dt_s is not None:
+                        request["sample_dt_s"] = sample_dt_s
+                    result = self._request("POST", "motions/begin", json=request)
                 except httpx.HTTPStatusError as error:
                     rejected = error.response.json()
                     if (error.response.status_code in (400, 401, 403, 404, 409, 422)
@@ -854,15 +855,15 @@ class BaseClient:
                 raise ValueError('invalid_trajectory_sample_times')
             command['sample_times_s'] = times.tolist()
             timeout = float(times[-1]) + arrival_timeout_s + 10.
-        command_times = times if times_s is not None else np.arange(point_count) * dt
+        playback_times = np.arange(point_count) * BUFFER_PLAYBACK_PERIOD_S
         for arm, path in positions.items():
-            violation = first_violation(arm, path, times_s=command_times)
+            violation = first_violation(arm, path, times_s=playback_times)
             if violation:
                 raise ValueError(f"trajectory_joint_limit_exceeded:{arm}:J{violation['joint']}:"
                                  f"{violation['kind']}:{violation['first_invalid_index']}")
         return self._execute("trajectory", command, generation, timeout=timeout)
 
-    def set_gripper(self, arm, closed, generation, *, arrival_timeout_s=10.):
+    def set_gripper(self, arm, closed, generation, *, arrival_timeout_s=10., manual_button=False):
         if arm not in ("A", "B") or not isinstance(closed, bool):
             raise ValueError("invalid_gripper_command")
         self.wait_for_gripper_feedback([arm], generation)
@@ -870,6 +871,8 @@ class BaseClient:
         # Robot Bridge accepts closed fractions; its RAG provider maps these two endpoints to exact counts.
         command = {'targets': {arm: 1.0 if closed else 0.0},
                    'arrival_tolerance': ENDPOINT_TOLERANCE_COUNTS / OPEN_TARGET, 'arrival_timeout_s': arrival_timeout_s}
+        if manual_button:
+            command['manual_button'] = True
         try:
             receipt = self._execute('gripper-command', command, generation, timeout=arrival_timeout_s + 10.)
         except (RobotExecutionError, RobotExecutionTimeout) as error:

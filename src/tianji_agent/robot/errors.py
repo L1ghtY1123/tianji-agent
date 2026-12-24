@@ -5,7 +5,8 @@ from math import isclose
 
 import numpy as np
 
-JOINT_COMMAND_PERIOD_S = .02
+# Base buffered playback period. It does not determine the cuRobo interpolation or point count.
+BUFFER_PLAYBACK_PERIOD_S = .02
 MAX_TRAJECTORY_TRACKING_ERROR_RAD = .03
 JOINT_FEEDBACK_TOLERANCE_DEG = 1.
 

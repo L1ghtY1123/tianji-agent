@@ -326,7 +326,8 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
                 raise HTTPException(409, '设备尚未就绪或会话已更改')
             try:
                 result = await asyncio.to_thread(simulation.run_motor, simulation.motion_epoch(),
-                    simulation.set_gripper, request.arm, request.position_counts == CLOSED_TARGET, request.generation)
+                    simulation.set_gripper, request.arm, request.position_counts == CLOSED_TARGET,
+                    request.generation, manual_button=True)
             except (ValueError, RuntimeError, OSError, httpx.HTTPError) as error:
                 raise HTTPException(503, str(error), headers={'X-Failure-Source': failure_source(error)}) from error
             return {'source': 'tianji_base', 'arm': request.arm, 'generation': request.generation,

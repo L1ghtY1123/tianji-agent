@@ -4,7 +4,7 @@
   "expected_effects": ["lift_completed", "holding_target"],
   "verify_by": {"holding_target": ["verify_grasp"]},
   "call_when": "已有与本次起点及绑定一致的抓取计划且尚未执行时派发一次。抬升后交给 verify_grasp，不能因缺少验握回执重放动作。",
-  "description": "按预抓、进抓、闭爪、抬升执行。实测关节到位、姿态及碰撞通过后，Base 按设定速度平滑闭合到 0。在同一指令下取得连续 5 个独立开度读数，后 4 个均在首个读数 ±50 以内才准抬升。低于 300 也先抬升。抬升途中不监测开度。",
+  "description": "每段以 cuRobo 原始 q、v、a 和 dt 做一次五次 Hermite 插值。Agent 和 Base 保留全部点及顺序，核对起点、关节限制和碰撞后原样下发。下发前核对抓取计划绑定和碰撞场景。三段轨迹按双爪全开建模。抓取无需等待放置位姿。按预抓、进抓、闭爪、抬升执行。闭爪前只按实测七轴与进抓段末点逐轴偏差 ≤ 1° 判定到位。到位且碰撞检查通过后，Base 按普通任务的固定 2.0× 曲线平滑闭合到 0。在同一指令下取得连续 5 个独立开度读数，后 4 个均在首个读数 ±50 以内才准抬升。低于 300 也先抬升。抬升途中不监测开度。",
   "requires": {
     "grasp_plan_ready": true,
     "arm_selected": true,
@@ -38,6 +38,7 @@
     "precondition_not_satisfied",
     "missing_measurement_or_evidence",
     "service_or_execution_failure",
+    "grasp_endpoint_not_reached",
     "gripper_stability_timeout",
     "gripper_position_outside_authored_limits",
     "gripper_sweep_table_collision",

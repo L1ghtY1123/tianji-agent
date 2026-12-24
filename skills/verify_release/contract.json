@@ -2,13 +2,14 @@
   "id": "verify_release",
   "preconditions": ["gripper_open", "retreat_completed"],
   "expected_effects": ["opening_bound"],
-  "call_when": "放置并撤退后核对同一动作的实测开爪。普通放置交给 verify_placement，拆包交接由 prepare_unpack 合并验收。仅粉色物体至 A 点演示以到位全开回执结单。",
-  "description": "核验目标、目的地、执行臂、放置关节和全开反馈。演示任务复核同一回执已登记，其余任务保留待验收状态。",
+  "call_when": "开爪后上撤完成，核对本次目标、目的地、执行臂、释放端点及全开反馈。所有搬运均须执行，包括 demo。",
+  "description": "核对释放时的七轴到位、全开和上撤回执。TCP 仅供归档和几何计算。成功后立即在当前位置验放。放置结果保持待验，交付由搬运子图成功返回后调用方的 verify_placement 确认。",
   "requires": {
     "needs_place": true,
     "released": true,
     "place_execution_completed": true,
-    "release_verified": false
+    "release_verified": false,
+    "grasp_held": false
   },
   "provides": [
     "release_verified"
@@ -20,7 +21,7 @@
     "destination_id",
     "bound_placement_requirement"
   ],
-  "capability": "Validate the measured opening receipt. Only the standalone pink-object A demo can complete delivery from this receipt alone.",
+  "capability": "Validate the bound opening and completed retreat. Keep the delivery pending until visual review after retreat.",
   "outputs": [
     "feedback_id",
     "verification_basis",

@@ -48,8 +48,7 @@ export function renderTaskObjects(container, progress, bindings = null) {
     const placement = item.transfers?.at(-1)?.placement_outcome ?? item.surface_release?.placement_outcome
       ?? item.container_entry?.placement_outcome ?? item.visual_release?.assessment?.placement_outcome
       ?? item.destination_visual_evidence?.placement_outcome;
-    if (item.transfers?.at(-1)?.verification_basis === 'demo_opening') text += ' · A 点到位张爪，落点未观测';
-    else if (verdict) text += ' · 放置' + ({yes:'已确认', no:'未达成', unknown:'待核验'}[verdict.status] ?? verdict.status)
+    if (verdict) text += ' · 放置' + ({yes:'已确认', no:'未达成', unknown:'待核验'}[verdict.status] ?? verdict.status)
       + ' · ' + (verdict.source === 'openai_decisions' ? 'Decisions' : 'Responses');
     else if (item.transport_status === 'released') text += ' · 已开爪，放置待核验';
     else if (placement) text += ` · 交付依据 ${PLACEMENT_NAMES[placement] ?? placement}`;
@@ -62,7 +61,7 @@ export function renderTaskObjects(container, progress, bindings = null) {
     return text;
   }));
   section('输入与产物关联', memoryTransformations(progress).map(item =>
-    `${item.input_entity_id} → ${item.output_entity_id} · 技能 ${item.skill} · 记录 ${item.id}`));
+    `${item.input_entity_id} → ${item.output_entity_id} · Skill ${item.skill} · 记录 ${item.id}`));
   const tasks = { ...(bindings?.object_tasks ?? {}), ...(progress.object_tasks ?? {}) };
   if (Object.keys(tasks).length) section('每件物体的任务要求', Object.entries(tasks).map(([id, task]) =>
     `输入 ID ${id} · 来源 ${task.source_ref ?? '未指定'} · 最终目的地 ${task.destination_ref ?? '未指定'}`

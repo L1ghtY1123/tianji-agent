@@ -14,7 +14,8 @@ from copy import deepcopy
 import numpy as np
 
 from .frames import front_tcp_pose
-from .contracts import CAMERA_ROLES, RGBDCaptureIncomplete, detached_capture
+from .gripper import gripper_feedback_state
+from .contracts import CAMERA_ROLES, WRIST_CAMERAS, RGBDCaptureIncomplete, detached_capture
 from .errors import (JOINT_FEEDBACK_TOLERANCE_DEG, BaseFeedbackError, BaseStateError,
                      StaleCommandError, TrajectoryExecutionError)
 from .interfaces import RobotGateway, RobotGeometry, VlaService
@@ -188,8 +189,6 @@ class RobotRuntime:
 
     def gripper_verification_sample(self, arm, generation, after_time):
         """Read post-action Base counts. Only a near-closed grasp requires a wrist image."""
-        from ..robot_skills.grasp_verification import WRIST_CAMERAS, gripper_feedback_state
-
         camera = WRIST_CAMERAS[arm]
         if not isinstance(after_time, (int, float)) or not np.isfinite(after_time):
             raise ValueError('verification_action_timestamp_required')
@@ -247,7 +246,6 @@ class RobotRuntime:
                 if arm is None:
                     capture = self.capture_rgbd()
                 else:
-                    from ..robot_skills.grasp_verification import WRIST_CAMERAS
                     camera = WRIST_CAMERAS[arm]
                     capture = self.gateway.capture_rgbd([camera])
                     if set(capture.get('views', {})) != {camera}:
@@ -379,7 +377,7 @@ class RobotRuntime:
         # Shield begin until its acknowledgement so cancellation cannot orphan an enabled arm.
         request_id = uuid.uuid4().hex
         begin = asyncio.create_task(asyncio.to_thread(self.run_motor, epoch, self.gateway.begin_motion,
-            kind, generation, .02, mode='position', arms=arms, request_id=request_id))
+            kind, generation, mode='position', arms=arms, request_id=request_id))
         receipt = None
         reason = 'failed'
         try:
@@ -410,7 +408,7 @@ class RobotRuntime:
         self.gateway.check_generation(generation)
         completed = False
         try:
-            self.gateway.begin_motion('observe' if len(arms) == 2 else 'grasp', generation, .02, mode='position', arms=arms)
+            self.gateway.begin_motion('observe' if len(arms) == 2 else 'grasp', generation, mode='position', arms=arms)
             result = action()
             completed = True
             return result
@@ -422,7 +420,7 @@ class RobotRuntime:
                     raise TrajectoryExecutionError('base_motion_disable_unconfirmed', cleanup)
 
     def execute_trajectory(self, arm, positions_rad, dt, generation, *, execution_settings=None,
-                           times_s=None, gripper_events=None, motion_id=None, arrival_tolerance_deg=None):
+                           times_s=None, gripper_events=None, motion_id=None):
         positions = np.asarray(positions_rad, dtype=float)
         times = np.arange(len(positions)) * dt if times_s is None else np.asarray(times_s, dtype=float)
         if (positions.ndim != 2 or positions.shape[1] != 7 or not len(positions)
@@ -445,9 +443,9 @@ class RobotRuntime:
             def move(end):
                 # Each arm-only segment starts at the last verified event pose and keeps its planned timestamps.
                 segment = slice(previous, end + 1)
-                step = self.gateway.execute_trajectory_program({arm: positions[segment].tolist()}, .02, generation,
+                step = self.gateway.execute_trajectory_program({arm: positions[segment].tolist()}, dt, generation,
                     times_s=(times[segment] - times[previous]).tolist(),
-                    tolerance_deg=(JOINT_FEEDBACK_TOLERANCE_DEG if arrival_tolerance_deg is None else arrival_tolerance_deg),
+                    tolerance_deg=JOINT_FEEDBACK_TOLERANCE_DEG,
                     arrival_timeout_s=settings.get('motion_settle_timeout_s', 3.))
                 steps.append(step)
 
@@ -494,17 +492,15 @@ class RobotRuntime:
                     'gripper_events': receipts, 'feedback': feedback}
         return self._motion([arm], generation, execute, motion_id=motion_id)
 
-    def execute_dual_trajectory(self, paths, dt, generation, *, execution_settings=None, motion_id=None, arrival_tolerance_deg=None):
+    def execute_dual_trajectory(self, paths, dt, generation, *, execution_settings=None, motion_id=None):
         settings = execution_settings or {}
-        if arrival_tolerance_deg is None:
-            arrival_tolerance_deg = JOINT_FEEDBACK_TOLERANCE_DEG
         return self._motion(['A', 'B'], generation, lambda: self.gateway.execute_trajectory_program(paths, dt, generation,
-            tolerance_deg=arrival_tolerance_deg,
+            tolerance_deg=JOINT_FEEDBACK_TOLERANCE_DEG,
             arrival_timeout_s=settings.get('motion_settle_timeout_s', 3.)), motion_id=motion_id)
 
-    def set_gripper(self, arm, closed, generation, *, execution_settings=None, motion_id=None):
+    def set_gripper(self, arm, closed, generation, *, execution_settings=None, motion_id=None, manual_button=False):
         def execute():
-            receipt = self.gateway.set_gripper(arm, closed, generation,
+            receipt = self.gateway.set_gripper(arm, closed, generation, manual_button=manual_button,
                 arrival_timeout_s=(execution_settings or {}).get('gripper_timeout_s', 3.))
             self.gateway.refresh()
             return {**self.robot_snapshot()['arms'][arm], 'arm': arm, 'generation': generation,

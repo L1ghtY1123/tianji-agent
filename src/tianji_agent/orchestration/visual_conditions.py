@@ -24,8 +24,7 @@ def condition_result(requests, answers, evidence):
 
 def evaluate_visual_conditions(client, capture, *, requests, context, reference=None, masks=None):
     purpose = {'task_completion': 'verify_task_visual_conditions',
-               'policy_condition': 'evaluate_graph_condition',
-               'unpack_input': 'verify_unpack_input'}[context['verification_scope']]
+               'policy_condition': 'evaluate_graph_condition'}[context['verification_scope']]
     fields, questions = {}, []
     for request in requests:
         if request.name in fields:
@@ -57,8 +56,7 @@ def evaluate_visual_conditions(client, capture, *, requests, context, reference=
         return condition_result(requests, answer, evidence)
 
     trigger = {'task_completion': '任务图要求验收用户单独指定的视觉条件',
-               'policy_condition': '执行到任务图的视觉分支，判断该分支的条件',
-               'unpack_input': '拆包就位前核对刚放下的本件粉色包装是否仍在桌面上'}[context['verification_scope']]
+               'policy_condition': '执行到任务图的视觉分支，判断该分支的条件'}[context['verification_scope']]
     return client.request(payload, capture, purpose, parse,
                           model_call={'trigger': trigger, 'skill': context['caller'], 'conditions': questions,
                                       'target_id': context.get('subject', {}).get('target_id'),

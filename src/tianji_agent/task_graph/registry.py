@@ -119,9 +119,10 @@ def argument_contract(contract, arguments):
 
 
 SkillFact = Literal[
-    'arm_bound', 'collision_scene', 'compiled_task', 'current_measurement', 'destination_bound', 'demo_delivery_recorded',
+    'arm_bound', 'collision_scene', 'compiled_task', 'current_measurement', 'destination_bound',
     'filtered_pool', 'goal_confirmed', 'grasp_path', 'grasp_pool', 'gripper_open', 'holding_target',
     'lift_completed', 'instance_measurement', 'collision_parent', 'return_depth',
+    'recovery_bound', 'arm_obstructed', 'arm_cleared',
     'global_map_published', 'local_map_published', 'no_held_target', 'no_pending_release', 'observation_pose', 'opening_bound',
     'pink_on_table', 'place_path', 'process_stopped', 'release_region', 'placement_candidates', 'remaining_known', 'retreat_completed', 'return_map',
     'rgb_triplet', 'roles_bound', 'scene_observed', 'selection_known', 'source_matched',
@@ -129,17 +130,8 @@ SkillFact = Literal[
 ]
 VisualNeed = Literal[
     'boxes', 'delivery_identity', 'graph', 'identity', 'next_target', 'object_held', 'placement', 'object_poses', 'roles', 'source_census',
-    'support', 'unpack_input', 'unpack_result', 'visual_conditions'
+    'station_review', 'support', 'unpack_input', 'unpack_result', 'visual_conditions'
 ]
-
-
-# The dedicated A demo promises a measured release, never a visual world fact.
-# Apply the same overrides to the compiler's catalog and to this execution only.
-DEMO_CONTRACTS = {
-    'execute_place': {'expected_effects': ['gripper_open', 'retreat_completed'], 'verify_by': {}},
-    'verify_release': {'expected_effects': ['opening_bound', 'demo_delivery_recorded'],
-                       'provides': ['release_verified', 'place_verification_completed']},
-}
 
 
 class Contract(BaseModel):
@@ -229,7 +221,7 @@ class Registry:
         """The model gets original contracts, without computed eligibility hints."""
         result = {}
         for name, contract in self.contracts.items():
-            if self.handlers and name not in self.handlers:
+            if 'recovery_bound' in contract.preconditions or self.handlers and name not in self.handlers:
                 continue
             description = contract.model_dump()
             for field in ('verify_by', 'visual_needs'):
@@ -252,7 +244,7 @@ class Registry:
                 'unknown': 'Required evidence is missing, ambiguous or declined.',
                 'failure_fields': ['status', 'success', 'skill', 'error_code', 'failure_source', 'arguments',
                                    'target_id', 'destination_id', 'arm', 'details'],
-                'routing': 'Only the runtime may handle eligible failures. Remaining failure or unknown stops execution. Other outcomes follow declared edges.'}
+                'routing': 'Only a declared recovery_routes kind at this root call may handle an eligible failure. Remaining failure or unknown terminates. Other outcomes follow declared edges.'}
             if 'empty' in contract.outcomes:
                 description['outcome_contract']['empty'] = (
                     'The current selection has no eligible result. Task completion requires its own evidence.')

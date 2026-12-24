@@ -48,7 +48,7 @@ export function replayBounds(cloud, lines) {
   return new THREE.Box3().setFromObject(cloud).union(new THREE.Box3().setFromObject(lines));
 }
 
-export function createReplayCloud(container, { points = [], candidates = [], collisionScene = null, collisionColor }) {
+export function createReplayCloud(container, { points = [], candidates = [], collisionScene = null, collisionColor, objects = [] }) {
   if (!Array.isArray(points) || points.some(point => !Array.isArray(point) || point.length !== 3 || !point.every(Number.isFinite))) {
     throw new Error('归档点云必须是有限的世界坐标 Nx3 数组');
   }
@@ -77,6 +77,7 @@ export function createReplayCloud(container, { points = [], candidates = [], col
   scene.add(lines);
   const collision = new THREE.Group();
   if (collisionScene) addCollisionLayers(collision, collisionScene, collisionColor);
+  for (const object of objects) collision.add(object);
   scene.add(collision);
   let disposed = false;
   function render() { if (!disposed) renderer.render(scene, camera); }
@@ -90,7 +91,7 @@ export function createReplayCloud(container, { points = [], candidates = [], col
   function fit() {
     const box = replayBounds(cloud, lines);
     collision.traverse(object => {
-      if (object.geometry && !object.name.endsWith(':esdf-bounds')) {
+      if (object.geometry && !object.isGridHelper && !object.name.endsWith(':esdf-bounds')) {
         box.union(new THREE.Box3().setFromObject(object));
       }
     });
@@ -130,6 +131,72 @@ export function createReplayCloud(container, { points = [], candidates = [], col
       lines.geometry.dispose(); lines.material.dispose();
       collision.traverse(object => { object.geometry?.dispose(); object.material?.dispose(); });
       renderer.dispose(); renderer.domElement.remove();
+    },
+  };
+}
+
+// The two replay tabs share a viewer, never a stage list or a data source.
+export function createGeometryReplay(panel, {stages, label, readStage, empty}) {
+  const document = panel.ownerDocument;
+  const select = panel.querySelector('select');
+  const status = panel.querySelector('[role="status"]');
+  const container = panel.querySelector('.evidence-cloud');
+  const entities = panel.querySelector('ul');
+  const details = panel.querySelector('details');
+  let viewer, version = 0;
+  function addLayer({name, label, color, enabled = true}) {
+    const row = document.createElement('li');
+    const control = document.createElement('label');
+    const swatch = document.createElement('i');
+    swatch.className = 'collision-swatch';
+    swatch.style.color = color;
+    if (enabled) swatch.style.background = color; else swatch.style.borderStyle = 'dashed';
+    const toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.checked = true;
+    toggle.addEventListener('change', () => viewer.setLayerVisible(name, toggle.checked));
+    control.append(toggle, swatch, label);
+    row.append(control);
+    entities.append(row);
+  }
+  async function show() {
+    const current = ++version;
+    viewer?.dispose(); viewer = null;
+    entities.replaceChildren();
+    details.hidden = container.hidden = true;
+    const event = stages[select.selectedIndex];
+    if (!event) { status.textContent = empty; return; }
+    status.textContent = '正在读取归档…';
+    try {
+      const stage = await readStage(event);
+      if (current !== version) return;
+      container.hidden = false;
+      viewer = createReplayCloud(container, stage);
+      status.textContent = stage.status;
+      stage.layers.forEach(addLayer);
+      details.querySelector('pre').textContent = JSON.stringify(stage.details, null, 2);
+      details.hidden = false;
+    } catch (error) {
+      if (current !== version) return;
+      container.hidden = true;
+      status.textContent = error.message;
+    }
+  }
+  select.replaceChildren(...stages.map((event, index) => {
+    const option = document.createElement('option');
+    option.value = String(index);
+    option.textContent = label(event, index);
+    return option;
+  }));
+  select.disabled = !stages.length;
+  select.selectedIndex = stages.length ? Math.max(0, stages.findIndex(stage => stage.hit)) : -1;
+  select.addEventListener('change', show);
+  show();
+  return {
+    dispose() {
+      version++;
+      select.removeEventListener('change', show);
+      viewer?.dispose();
     },
   };
 }

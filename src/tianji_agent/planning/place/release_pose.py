@@ -7,8 +7,6 @@ from . import DEMO_POLICY, OBJECT_POLICY
 from ...robot.frames import rigid_matrix
 from ...robot.errors import joint_endpoint_evidence
 from .surfaces import held_object_height
-from ..settings import PlanningSettings
-from ..tcp_orientation import tcp_axis_check, tcp_pose_limits
 
 
 RELEASE_MARGIN_M = 0.0
@@ -38,15 +36,9 @@ def release_endpoint_evidence(plan, holding, feedback):
     arrival = joint_endpoint_evidence(feedback.get('joints_rad'), plan['phases']['place']['positions_rad'][-1])
     actual, expected = rigid_matrix(feedback['tcp']), rigid_matrix(goal['T_world_tcp'])
     target = np.asarray(reference['position_world_m'], float)
-    from .object_goals import verified_pose
-    policy = reference.get('height_source')
-    if policy not in (DEMO_POLICY, OBJECT_POLICY):
-        raise ValueError('release_object_policy_required')
-    grasp = rigid_matrix(holding['grasp_support_reference']['T_world_tcp_at_grasp'])
-    commanded = verified_pose(reference, grasp)
-    if (reference['orientation_policy'] != policy or reference['object_id'] != holding['instance_id']
-            or not np.allclose(commanded, expected, atol=1e-8, rtol=0)
-            or not np.allclose(commanded[:3,3], target, atol=1e-8, rtol=0)):
+    policy = reference['height_source']
+    if (policy not in (DEMO_POLICY, OBJECT_POLICY) or reference['orientation_policy'] != policy
+            or reference['object_id'] != holding['instance_id']):
         raise ValueError('object_release_reference_changed')
     measured = actual[:3, 3]
     endpoint = {'source': JOINT_RELEASE_SOURCE, 'release_mode': reference['release_mode'], 'joint_arrival': arrival,
@@ -59,9 +51,6 @@ def release_endpoint_evidence(plan, holding, feedback):
                 'target_tcp_world': expected.tolist()}
     if policy == OBJECT_POLICY:
         endpoint['target_object_world'] = reference['T_world_object']
-    limits = tcp_pose_limits(PlanningSettings.model_validate(plan['planning_settings']))
-    endpoint['tcp_axis_check'] = {**tcp_axis_check(actual, plan['arm'], limits), 'limits_deg': limits,
-                                  'arm': plan['arm'], 'source': 'joint_feedback_fk'}
     surface = float(reference['release_surface_z_m'])
     height = held_object_height(holding)
     if reference['object_height_measurement'] != height:

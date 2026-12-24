@@ -1,3 +1,4 @@
+import { SUCCESS_STATUSES } from '../../shared/failure-report.js';
 import { conciseName, formatDate, formatSize, RESULT_NAMES } from './archive-display.js';
 
 export function createLibraryList({ state, byId, element, document, openRun, clearDeletedReplay }) {
@@ -32,15 +33,27 @@ export function createLibraryList({ state, byId, element, document, openRun, cle
     const nav = byId('experiment-folders');
     const focused = nav.contains(document.activeElement) ? document.activeElement.dataset.folder : null;
     nav.replaceChildren();
+    const heading = element('div', 'lab-folder-heading');
+    heading.append(element('span', '', '成功 / 已结束'), element('span', '', '成功率'));
+    nav.append(heading);
     const choices = [{ key: '', label: '全部实验' }, ...state.folders];
     for (const { key, label } of choices) {
-      const count = key ? state.experiments.filter(item => item.folder === key).length : state.experiments.length;
+      const records = key ? state.experiments.filter(item => item.folder === key) : state.experiments;
+      const ended = records.filter(item => item.finalized && item.status !== 'running');
+      const successes = ended.filter(item => SUCCESS_STATUSES.has(item.status)).length;
+      const rate = ended.length ? successes / ended.length : null;
+      const percent = rate === null ? '—' : (rate * 100).toLocaleString('zh-CN', {maximumFractionDigits: 1}) + '%';
       const btn = element('button', 'lab-folder');
       btn.type = 'button';
       btn.dataset.folder = key;
       btn.disabled = state.mutating;
       btn.setAttribute('aria-pressed', String(state.folder === key));
-      btn.append(element('span', '', label), element('span', 'lab-folder-count', String(count)));
+      btn.title = `${label} · 共 ${records.length} 条，已结束 ${ended.length} 条，成功 ${successes} 条`;
+      btn.setAttribute('aria-label', btn.title + (ended.length ? '，成功率 ' + percent : '，暂无成功率'));
+      const track = element('span', 'lab-folder-track');
+      track.style.setProperty('--success', `${(rate ?? 0) * 100}%`);
+      const score = element('span', 'lab-folder-score', ended.length ? `${successes} / ${ended.length}` : '0 条');
+      btn.append(element('span', 'lab-folder-name', label), element('strong', 'lab-folder-rate', percent), track, score);
       btn.addEventListener('click', () => {
         if (state.folder === key || state.mutating) return;
         state.folder = key;

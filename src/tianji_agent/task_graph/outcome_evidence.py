@@ -71,9 +71,11 @@ def placement_search_evidence(evidence):
                                           for code, count in generation_failures.items()],
     }
     if resolved_path:
+        if evidence.get('scope') == 'release_pose_screening':
+            result['scope'] = 'release_pose_screening'
         result['resolution_id'] = evidence.get('resolution_id')
         result['candidate_failures'] = [
-            {k: row[k] for k in ('candidate_index', 'reason', 'code') if k in row}
+            {k: row[k] for k in ('candidate_index', 'reason', 'code', 'support_clearance') if k in row}
             for row in direct_candidates]
     if phases:
         result['phase_failures'] = [{'code': code, 'phase': phase, 'sdk_status': status, 'count': count}

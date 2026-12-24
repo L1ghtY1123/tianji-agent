@@ -171,6 +171,18 @@
     <p id="scene-connection-mode" data-id="connection-mode">正在确认 Base 连接的设备类型…</p>
     <button id="scene-load-scene" data-id="load-scene">重新读取</button>
     <fieldset id="scene-scene-controls" data-id="scene-controls" disabled>
+    <div class="tabletop-presets" data-id="presets" hidden>
+      <div class="scene-toolbar">
+        <label>桌面实验 <select data-id="preset"><option value="">选择预设</option></select></label>
+        <label data-id="layout-field" hidden>布局 <select data-id="layout"><option>01</option><option>02</option></select></label>
+        <button type="button" data-id="apply-preset" class="primary" hidden>应用并填写任务</button>
+        <button type="button" data-id="restore-layout" hidden>恢复原布局</button>
+      </div>
+      <div class="preset-preview" data-id="preset-preview" hidden>
+        <canvas data-id="preset-map" width="660" height="264" aria-label="待应用桌面布局俯视图"></canvas>
+        <p data-id="preset-instruction"></p>
+      </div>
+    </div>
     <div class="scene-toolbar">
       <label>形状 <select id="scene-shape" data-id="shape"><option value="box">长方体</option><option value="sphere">球</option><option value="cylinder">圆柱</option><option value="capsule">胶囊</option><option value="ellipsoid">椭球</option></select></label>
       <label>添加数量 <input id="scene-object-count" data-id="object-count" type="number" min="1" max="128" step="1" value="1"></label>
@@ -219,17 +231,18 @@
             <div id="replay-experiment-errors" data-id="experiment-errors" class="inline-error" hidden></div>
             <details class="archive-management"><summary>实验管理与下载</summary>
             <form id="replay-rename-form" data-id="rename-form" class="name-form"><label for="replay-experiment-name">实验中文名</label><input id="replay-experiment-name" data-id="experiment-name" maxlength="120" placeholder="未命名实验" /><label for="replay-save-folder">保存到</label><select id="replay-save-folder" data-id="save-folder"></select><button id="replay-save-experiment" data-id="save-experiment" class="button primary" type="submit">保存名称</button><button id="replay-discard-experiment" data-id="discard-experiment" class="button danger" type="button" hidden>删除实验</button></form>
-            <div class="export-links"><a id="replay-review-export" data-id="review-export" class="button" download>下载审阅 ZIP</a><a id="replay-full-export" data-id="full-export" class="button" download>下载完整 ZIP</a><span class="muted">审阅包包含视频与 JSON，完整包另含深度、掩码、点云和轨迹数组。</span></div>
+            <div class="export-links"><a id="replay-review-export" data-id="review-export" class="button" download>下载审阅包</a><a id="replay-full-export" data-id="full-export" class="button" download>下载完整包</a><span class="muted">审阅包包含视频与结构化记录，完整包另含深度、掩码、点云和轨迹数组。</span></div>
             </details>
           </section>
           <section class="replay-view panel">
             <div class="tabs" role="tablist" aria-label="回放视图">
-              <button id="replay-tab-graph" data-id="tab-graph" role="tab" aria-controls="replay-view-graph" aria-selected="true" data-view="graph">任务图</button>
+              <button id="replay-tab-graph" data-id="tab-graph" role="tab" aria-controls="replay-view-graph" aria-selected="true" data-view="graph">Graph</button>
               <button id="replay-tab-timing" data-id="tab-timing" role="tab" aria-controls="replay-view-timing" aria-selected="false" data-view="timing" tabindex="-1">耗时统计</button>
               <button id="replay-tab-video" data-id="tab-video" role="tab" aria-controls="replay-view-video" aria-selected="false" data-view="video" tabindex="-1">视频</button>
               <button id="replay-tab-observations" data-id="tab-observations" role="tab" aria-controls="replay-view-observations" aria-selected="false" data-view="observations" tabindex="-1">视觉证据</button>
               <button id="replay-tab-visual" data-id="tab-visual" role="tab" aria-controls="replay-view-visual" aria-selected="false" data-view="visual" tabindex="-1">物体历史</button>
               <button id="replay-tab-collision" data-id="tab-collision" role="tab" aria-controls="replay-view-collision" aria-selected="false" data-view="collision" tabindex="-1">碰撞场景</button>
+              <button id="replay-tab-attachment" data-id="tab-attachment" role="tab" aria-controls="replay-view-attachment" aria-selected="false" data-view="attachment" tabindex="-1">Attachment</button>
               <button id="replay-tab-data" data-id="tab-data" role="tab" aria-controls="replay-view-data" aria-selected="false" data-view="data" tabindex="-1">原始数据</button>
             </div>
             <div id="replay-replay-timeline" data-id="replay-timeline" class="timeline">
@@ -253,22 +266,36 @@
               <div class="section-heading"><h2>视觉证据</h2><span id="replay-observation-count" data-id="observation-count" class="badge">0 次请求</span></div>
               <label class="search-label" for="replay-observation-select">选择观测时刻</label>
               <div class="observation-controls"><select id="replay-observation-select" data-id="observation-select" disabled aria-label="选择模型使用的观测"></select><button id="replay-observation-seek" data-id="observation-seek" class="button" disabled>定位任务时间</button></div>
-              <p id="replay-observation-meta" data-id="observation-meta" class="view-note muted" aria-live="polite"></p>
-              <div data-id="evidence-providers" class="observation-controls" role="group" aria-label="视觉证据来源"></div>
+              <div class="observation-controls request-selection">
+                <div data-id="evidence-providers" class="observation-controls" role="group" aria-label="视觉证据来源"></div>
+                <label for="replay-observation-model-call">模型请求</label><select id="replay-observation-model-call" data-id="observation-model-call"></select>
+              </div>
+              <div id="replay-observation-meta" data-id="observation-meta" aria-live="polite"></div>
               <div data-id="grounding-images"></div>
-              <label for="replay-observation-model-call">模型请求</label><select id="replay-observation-model-call" data-id="observation-model-call"></select>
               <div id="replay-observation-model-evidence" data-id="observation-model-evidence" class="node-evidence" aria-live="polite"></div>
             </section>
             <section id="replay-view-timing" data-id="view-timing" class="tab-view replay-timing" role="tabpanel" aria-labelledby="replay-tab-timing" hidden></section>
             <section id="replay-view-graph" data-id="view-graph" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-graph" hidden>
               <section class="policy-panel">
-                <div class="graph-toolbar"><h2>任务图</h2><div class="actions"><a id="replay-standalone-graph" data-id="standalone-graph" class="button">全宽查看</a><button id="replay-export-svg" data-id="export-svg" class="button" title="导出当前编排视图与图例；全部分支见完整 JSON">视图 SVG</button><button id="replay-export-png" data-id="export-png" class="button" title="导出当前编排视图与图例">视图 PNG</button><button id="replay-export-json" data-id="export-json" class="button" title="包含 Responses 编排的全部 node / edge">完整 JSON</button></div></div>
-                <div class="graph-controls actions"><button id="replay-graph-zoom-in" data-id="graph-zoom-in" class="button" aria-label="放大任务图">＋</button><button id="replay-graph-zoom-out" data-id="graph-zoom-out" class="button" aria-label="缩小任务图">−</button><button id="replay-graph-fit" data-id="graph-fit" class="button">适应画布</button><button id="replay-graph-reset" data-id="graph-reset" class="button">100%</button><span class="muted">按箭头阅读 · 点击子图进入 · 放大后可拖动画布</span></div>
+                <div class="graph-toolbar">
+                  <div class="actions">
+                    <button data-id="graph-zoom-out" id="replay-graph-zoom-out" class="button" aria-label="缩小 Graph">−</button>
+                    <button data-id="graph-zoom-in" id="replay-graph-zoom-in" class="button" aria-label="放大 Graph">＋</button>
+                    <button data-id="graph-fit" id="replay-graph-fit" class="button">适应画布</button>
+                    <button data-id="graph-reset" id="replay-graph-reset" class="button">100%</button>
+                    <a data-id="standalone-graph" id="replay-standalone-graph" class="button">全宽查看</a>
+                  </div>
+                  <div class="actions">
+                    <button data-id="export-svg" id="replay-export-svg" class="button" title="导出当前视图和图例">导出 SVG</button>
+                    <button data-id="export-png" id="replay-export-png" class="button" title="导出当前视图和图例">导出 PNG</button>
+                    <button data-id="export-json" id="replay-export-json" class="button" title="导出完整 Graph 数据">完整 JSON</button>
+                  </div>
+                </div>
                 <div id="replay-policy-plan" data-id="policy-plan" aria-live="polite"></div>
               </section>
-              <details class="execution-evidence"><summary>执行证据与模型调用</summary>
+              <details class="execution-evidence"><summary>Skills 与模型调用</summary>
               <div class="workflow-layout">
-                <nav id="replay-object-timeline" data-id="object-timeline" class="workflow" aria-label="执行步骤与模型调用"></nav>
+                <nav id="replay-object-timeline" data-id="object-timeline" class="workflow" aria-label="Skills 与模型调用"></nav>
                 <aside class="node-details"><div class="section-heading"><h2 id="replay-node-title" data-id="node-title">选择一个步骤</h2></div><p id="replay-node-meta" data-id="node-meta" class="muted">选择步骤或模型调用，查看对应证据。</p><button id="replay-seek-node" data-id="seek-node" class="button" hidden>定位视频</button><div id="replay-node-artifacts" data-id="node-artifacts" class="artifact-links"></div><div id="replay-node-evidence" data-id="node-evidence" class="node-evidence" aria-live="polite"></div><details id="replay-node-diagnostics" data-id="node-diagnostics" class="node-diagnostics"><summary>原始事件与诊断 <span id="replay-detail-event-count" data-id="detail-event-count" class="badge">0</span></summary><div id="replay-node-files" data-id="node-files" class="artifact-links"></div><div id="replay-node-trace" data-id="node-trace" class="trace-list"></div></details></aside>
               </div>
               </details>
@@ -278,18 +305,25 @@
               <label class="search-label" for="replay-objects-snapshot">记录来源与时刻</label><select id="replay-objects-snapshot" data-id="objects-snapshot"></select>
               <div id="replay-objects-board" data-id="objects-board"></div>
             </section>
-            <section id="replay-view-collision" data-id="view-collision" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-collision" hidden>
-              <h2>碰撞场景</h2>
-          <p class="muted">拖动旋转，滚轮缩放；物体名称与颜色见下方图例。</p>
-              <label for="replay-collision-stage">选择碰撞几何版本</label><select id="replay-collision-stage" data-id="collision-stage"></select>
+            <section id="replay-view-collision" data-id="view-collision" class="tab-view geometry-replay" role="tabpanel" aria-labelledby="replay-tab-collision" hidden>
+              <label for="replay-collision-stage">场景版本</label>
+              <select id="replay-collision-stage" data-id="collision-stage"></select>
               <p id="replay-collision-status" data-id="collision-status" class="muted" role="status"></p>
-              <div id="replay-collision-preview" data-id="collision-preview" style="height: 560px; min-height: 320px;"></div>
+              <div id="replay-collision-preview" data-id="collision-preview" class="evidence-cloud" hidden></div>
               <ul id="replay-collision-entities" data-id="collision-entities"></ul>
-              <details id="replay-collision-details" data-id="collision-details"><summary>几何与版本</summary><pre></pre></details>
+              <details id="replay-collision-details" data-id="collision-details" hidden><summary>几何与版本</summary><pre></pre></details>
+            </section>
+            <section id="replay-view-attachment" data-id="view-attachment" class="tab-view geometry-replay" role="tabpanel" aria-labelledby="replay-tab-attachment" hidden>
+              <label for="replay-attachment-stage">Attachment 阶段</label>
+              <select id="replay-attachment-stage" data-id="attachment-stage"></select>
+              <p id="replay-attachment-status" class="muted" role="status"></p>
+              <div id="replay-attachment-preview" class="evidence-cloud" hidden></div>
+              <ul id="replay-attachment-entities"></ul>
+              <details id="replay-attachment-details" hidden><summary>Attachment 碰撞球与 TCP 位姿</summary><pre></pre></details>
             </section>
             <section id="replay-view-data" data-id="view-data" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-data" hidden>
               <p class="muted">点击图片、视频或 JSON 即可预览；原始文件可下载。</p>
-              <div class="data-layout"><div><label class="search-label" for="replay-file-search">筛选文件</label><input id="replay-file-search" data-id="file-search" type="search" placeholder="例如 artifacts、npz…" /><div id="replay-file-list" data-id="file-list" class="file-list"></div></div><section class="file-preview"><div class="section-heading"><h2 id="replay-file-title" data-id="file-title">数据预览</h2><a id="replay-file-download" data-id="file-download" class="button" download hidden>下载原文件</a></div><div id="replay-array-references" data-id="array-references" class="artifact-links"></div><div id="replay-file-evidence" data-id="file-evidence"></div><pre id="replay-file-content" data-id="file-content">选择一个 JSON 文件查看。</pre></section></div>
+              <div class="data-layout"><div><label class="search-label" for="replay-file-search">筛选文件</label><input id="replay-file-search" data-id="file-search" type="search" placeholder="文件名或扩展名" /><div id="replay-file-list" data-id="file-list" class="file-list"></div></div><section class="file-preview"><div class="section-heading"><h2 id="replay-file-title" data-id="file-title">数据预览</h2><a id="replay-file-download" data-id="file-download" class="button" download hidden>下载原文件</a></div><div id="replay-array-references" data-id="array-references" class="artifact-links"></div><div id="replay-file-evidence" data-id="file-evidence"></div><pre id="replay-file-content" data-id="file-content">选择一个 JSON 文件查看。</pre></section></div>
             </section>
           </section>
         </div>

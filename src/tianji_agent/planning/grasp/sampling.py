@@ -10,7 +10,7 @@ from ...robot.errors import joint_feedback_matches
 
 
 def grasp_candidate_count(sampling_round):
-    if type(sampling_round) is not int or sampling_round != 1:
+    if type(sampling_round) is not int or sampling_round not in (1, 2):
         raise ValueError("invalid_grasp_sampling_round")
     return GRASPGEN_CANDIDATE_COUNT
 
@@ -37,9 +37,8 @@ def grasp_input_identity(grasps):
                   'tcp_frame', 'asset_id', 'source_sha256', 'library_sha256', 'T_world_source')
     if any(grasps.get(key) is None for key in fields):
         raise AlgorithmError("grasp_sampling_input_evidence_missing")
-    # Check the requested count against the active generator or CAD library.
     validate_grasp_budget(grasps, grasps.get("sampling_round"))
-    return deepcopy({key: grasps[key] for key in fields})
+    return deepcopy({key: grasps[key] for key in (*fields, 'sampling_round')})
 
 
 def validate_sampling_evaluation(evaluation, snapshot, target, arm, scene, settings, grasps):

@@ -5,18 +5,16 @@
   "templates": {
     "observe_map_v1": {
       "call_when": "已登记，当前需要选件、原地拆包或首次调到观测位且缺少对应测量和观测图时使用。已有抓取观测直接用它。交付后下一件用 next_input_map_v1。",
-      "description": "After grounding, measure the visible scene and publish a global map at the current capture pose. Provides a grasp view for selection. Does not choose or move an item.",
+      "description": "After grounding, reuse the valid current capture for scene measurement and a global map. Acquire fresh data after motion. Provides a grasp view for selection. Does not choose or move an item.",
       "arguments": {
         "type": "object",
         "properties": {},
         "required": [],
         "additionalProperties": false
       },
-      "requires": {
-        "grasp_held": false,
-        "task_grounded": true
-      },
-      "success": {
+      "requires": {},
+      "expected_effects": ["current_measurement", "collision_scene", "global_map_published"],
+      "planning_effects": {
         "observed": true,
         "grasp_view_ready": true,
         "observation_map_ready": true,
@@ -36,7 +34,7 @@
             "id": "step_0_observe_scene",
             "skill": "observe_scene",
             "arguments": {
-              "capture_mode": "fresh"
+              "capture_mode": "reuse_current"
             }
           },
           {
@@ -102,20 +100,17 @@
       "dependencies": []
     },
     "return_observe_v1": {
-      "call_when": "终态要求观测位时由主图调用。先核对实际关节和开度，到位则跳过。视觉验收优先使用当前位置。",
-      "description": "Check the required final pose locally. If missing, bind depth to the verified action, update clearance and confirm both arms and grippers.",
+      "call_when": "根任务验收后，以及下一步进入 demo 前按需调用。程序核对实测观测位，达标直接成功，未达标才用本次动作和父图准备空手回位。",
+      "description": "Program checks measured observation pose. If needed, use head depth from the current review, publish a local map and verify the open, idle, disabled observation pose.",
       "arguments": {
         "type": "object",
         "properties": {},
         "required": [],
         "additionalProperties": false
       },
-      "requires": {
-        "grasp_held": false,
-        "task_grounded": true,
-        "collision_map_initialized": true
-      },
-      "success": {
+      "requires": {"grasp_held": false, "task_grounded": true},
+      "expected_effects": ["observation_pose"],
+      "planning_effects": {
         "observation_pose_ready": true
       },
       "failure": "Stop the task with the originating skill and its execution evidence.",
@@ -125,18 +120,14 @@
         "input_id": null,
         "task": null,
         "nodes": [
-          {
-            "type": "router",
-            "id": "pose_check",
-            "rule": "observation_pose",
-            "condition": "observation_pose_ready"
-          },
+          {"type": "router", "id": "pose", "rule": "observation_pose", "condition": "observation_pose_ready", "choices": []},
           {
             "type": "skill",
             "id": "observe_here",
             "skill": "observe_scene",
             "arguments": {
-              "analysis_scope": "return_motion"
+              "analysis_scope": "return_motion",
+              "capture_mode": "reuse_current"
             }
           },
           {
@@ -175,7 +166,7 @@
             "reason": "Scope unknown"
           }
         ],
-        "entry": "pose_check",
+        "entry": "pose",
         "on_failure": {
           "target": "failure",
           "max_traversals": 1
@@ -185,9 +176,9 @@
           "max_traversals": 1
         },
         "edges": [
-          {"sources": ["pose_check"], "outcomes": ["yes"], "target": "success", "max_traversals": 1},
-          {"sources": ["pose_check"], "outcomes": ["no"], "target": "observe_here", "max_traversals": 1},
-          {"sources": ["pose_check"], "outcomes": ["unknown"], "target": "unknown", "max_traversals": 1},
+          {"sources": ["pose"], "outcomes": ["yes"], "target": "success", "max_traversals": 1},
+          {"sources": ["pose"], "outcomes": ["no"], "target": "observe_here", "max_traversals": 1},
+          {"sources": ["pose"], "outcomes": ["unknown"], "target": "unknown", "max_traversals": 1},
           {
             "sources": [
               "observe_here"
@@ -223,25 +214,25 @@
       "dependencies": []
     },
     "demo": {
-      "call_when": "仅限独立左盒粉件到桌面 A 点演示。入口和成功出口均需双臂在观测位且双爪全开。每次绑定一个目标，逐个执行时由主图清点余件和检查 A 点空闲。",
-      "description": "Enter with both arms at the open observation pose and a current pickup view. At release only, rotate the grasp frame by the shortest arc that aligns tool +Z with its base XZ projection. Use fixed A XY and measured table Z plus 110 mm. Record delivery at measured arrival and full opening. Skip pose generation and visual placement review. After retreat, update the local collision map and return to observation for every item, including the last.",
+      "call_when": "当且仅当本段是左侧盒子内的粉色物体送到桌面 A 点。入口须双臂在观测位、双爪全开并有有效抓取测量。成功返回后由调用方紧接 verify_placement。",
+      "description": "Limit grasp roll, deviation from the forward-down sector and outward tilt to 15 degrees each. Keep A XY and the grasp rotation. Plan eight TCP heights 110 to 145 mm above the measured table, spaced 5 mm apart, in one batch. Prefer the lowest feasible height. Skip model pose generation. After opening and retreat verify release and exit at the current pose with delivery pending. The caller must verify_placement, including direct table support if unpacking follows.",
       "arguments": {
         "type": "object",
         "properties": {"target_id": {"type": "string", "minLength": 1}},
         "required": ["target_id"],
         "additionalProperties": false
       },
-      "requires": {"grasp_held": false, "needs_place": true, "task_grounded": true, "observed": true, "grasp_view_ready": true,
-        "observation_pose_ready": true},
-      "success": {"released": true, "release_verified": true, "place_verification_completed": true, "observation_pose_ready": true},
+      "requires": {"needs_place": true, "observation_pose_ready": true},
+      "expected_effects": ["opening_bound", "retreat_completed", "target_at_destination"],
+      "planning_effects": {"released": true, "release_verified": true, "place_verification_completed": false, "grasp_held": false, "observation_pose_ready": false, "capture_ready": false, "grasp_view_ready": false, "collision_map_initialized": true, "scene_available": false},
       "failure": "Stop if a required skill fails and recovery cannot resolve it.",
-      "unknown": "Missing arrival or opening feedback cannot complete the demo.",
+      "unknown": "An unconfirmed action cannot establish success. Preserve the original evidence.",
       "body": {
         "id": "body", "input_id": null, "task": null, "entry": "identify",
         "nodes": [
           {"type": "skill", "id": "identify", "skill": "identify_target", "arguments": {"target_id": {"$parameter": "target_id"}}},
           {"type": "skill", "id": "dest", "skill": "identify_destination", "arguments": {"destination_id": "table-position-A", "destination_kind": "support_region", "release_mode": "surface_setdown", "placement_mode": "pink_left_bin_to_a"}},
-          {"type": "skill", "id": "map_selected", "skill": "build_scene", "arguments": {"exclusion_state": "selected", "reason": "Synchronize current database geometry"}},
+          {"type": "skill", "id": "map_selected", "skill": "global_map", "arguments": {"exclusion_state": "selected", "reason": "Synchronize current database geometry"}},
           {"type": "skill", "id": "zone", "skill": "perceive_placement_zone", "arguments": {}},
           {"type": "skill", "id": "choose", "skill": "choose_arm", "arguments": {"arm": "auto"}},
           {"type": "skill", "id": "grasps", "skill": "generate_grasps", "arguments": {}},
@@ -252,9 +243,6 @@
           {"type": "skill", "id": "plan_place", "skill": "plan_place", "arguments": {}},
           {"type": "skill", "id": "execute_place", "skill": "execute_place", "arguments": {}},
           {"type": "skill", "id": "verify_release", "skill": "verify_release", "arguments": {"release_mode": "surface_setdown"}},
-          {"type": "skill", "id": "observe_here", "skill": "observe_scene", "arguments": {"analysis_scope": "return_motion"}},
-          {"type": "skill", "id": "map_here", "skill": "build_scene", "arguments": {"exclusion_state": "observation", "reason": "Refresh measured observation-motion collision scene"}},
-          {"type": "skill", "id": "return", "skill": "move_to_observe", "arguments": {"viewpoint": "configured"}},
           {"type": "end", "id": "success", "status": "success", "reason": "Scope success"},
           {"type": "end", "id": "failure", "status": "failure", "reason": "Scope failure"},
           {"type": "end", "id": "unknown", "status": "unknown", "reason": "Scope unknown"}
@@ -272,10 +260,7 @@
           {"sources": ["verify_grasp"], "outcomes": ["success"], "target": "plan_place", "max_traversals": 1},
           {"sources": ["plan_place"], "outcomes": ["success"], "target": "execute_place", "max_traversals": 1},
           {"sources": ["execute_place"], "outcomes": ["success"], "target": "verify_release", "max_traversals": 1},
-          {"sources": ["verify_release"], "outcomes": ["success"], "target": "observe_here", "max_traversals": 1},
-          {"sources": ["observe_here"], "outcomes": ["success"], "target": "map_here", "max_traversals": 1},
-          {"sources": ["map_here"], "outcomes": ["success"], "target": "return", "max_traversals": 1},
-          {"sources": ["return"], "outcomes": ["success"], "target": "success", "max_traversals": 1}
+          {"sources": ["verify_release"], "outcomes": ["success"], "target": "success", "max_traversals": 1}
         ],
         "on_failure": {"target": "failure", "max_traversals": 1},
         "on_unknown": {"target": "unknown", "max_traversals": 1}
@@ -283,8 +268,8 @@
       "dependencies": []
     },
     "transfer_from_observation_v1": {
-      "call_when": "已取得当前有效抓取测量且本次搬运的输入和目的地已知时使用。集合先 select_target，再传 $selected。复用同帧观测图，核实开爪后由调用方安排视觉验收。",
-      "description": "One measured transfer. Pass a specific input ref, $selected for a batch input, or $product for a verified output. Bind destination and measure its zone before screening grasps. Use container_release for a bin or surface_setdown for a support. Lock one arm. After Lift verify and attach, then plan the actual release. Ends at verify_release, without return or next selection.",
+      "call_when": "已有本次抓取测量且输入和目的地已知。批次传 $selected。子图完成放置上撤、核对释放。成功出口仍待调用方执行 verify_placement。",
+      "description": "Transfer one specific input, $selected or $product. Measure the destination, lock one arm, verify the lifted grasp and plan placement. Verify release after retreat and stay there. The caller must run verify_placement next to confirm the same ID and destination.",
       "arguments": {
         "anyOf": [
           {
@@ -345,23 +330,21 @@
           }
         ]
       },
-      "requires": {
-        "grasp_held": false,
-        "needs_place": true,
-        "task_grounded": true,
-        "observed": true,
-        "grasp_view_ready": true
-      },
-      "success": {
+      "requires": {"needs_place": true},
+      "expected_effects": ["opening_bound", "retreat_completed", "target_at_destination"],
+      "planning_effects": {
         "released": true,
         "release_verified": true,
         "place_verification_completed": false,
         "collision_map_initialized": true,
         "grasp_view_ready": false,
-        "observation_pose_ready": false
+        "observation_pose_ready": false,
+        "grasp_held": false,
+        "capture_ready": false,
+        "scene_available": false
       },
       "failure": "Stop the task with the originating skill and its execution evidence.",
-      "unknown": "Stop the task with the unconfirmed result.",
+      "unknown": "An unconfirmed action cannot establish success. Preserve the original evidence.",
       "body": {
         "id": "body",
         "input_id": null,
@@ -642,12 +625,9 @@
         "required": [],
         "additionalProperties": false
       },
-      "requires": {
-        "capture_ready": true,
-        "task_grounded": false,
-        "grasp_held": false
-      },
-      "success": {
+      "requires": {},
+      "expected_effects": ["roles_bound"],
+      "planning_effects": {
         "task_grounded": true
       },
       "failure": "Stop the task with the originating skill and its execution evidence.",
@@ -707,19 +687,17 @@
       "dependencies": []
     },
     "next_input_map_v1": {
-      "call_when": "确认上一件完成且还需取件时使用。优先复用本次验收三图和身份关联，清点为空时跳过。",
-      "description": "Use the current verified post-action triplet for the next grasp view and global map. A new exposure is required after motion. This global pickup map does not attest to the prior release-depth return path.",
+      "call_when": "确认上一件完成且还需取件时使用。下一件 demo 先确保回到观测位。逐件复用 A 位时，以晚于验放的三图确认上件已取走。清点为空时跳过。",
+      "description": "Reuse valid pickup evidence or reacquire after motion. For repeated station A deliveries, observe_scene(next_input) confirms removal using a post-review triplet, together with next-item localization. Publish the global pickup map only on success. Never repeat placement verification.",
       "arguments": {
         "type": "object",
         "properties": {},
         "required": [],
         "additionalProperties": false
       },
-      "requires": {
-        "grasp_held": false,
-        "task_grounded": true
-      },
-      "success": {
+      "requires": {},
+      "expected_effects": ["current_measurement", "collision_scene", "global_map_published"],
+      "planning_effects": {
         "observed": true,
         "grasp_view_ready": true,
         "observation_map_ready": true,
@@ -806,7 +784,7 @@
     },
     "single_arm_transfer_v1": {
       "call_when": "已绑定单件或刚确认 $product，当前尚无 grasp_view_ready 时使用。已有抓取测量时改用 transfer_from_observation_v1。",
-      "description": "Acquire or reuse the entry measurement, then perform transfer_from_observation_v1. Use after grounding one named input or after verify_unpack with target_id=$product. Reuse the confirmed product frame and groups. No second unpack judgment.",
+      "description": "Acquire or reuse the entry measurement then call transfer_from_observation_v1. For $product reuse the verified unpack frame and groups. Exit with delivery pending. The caller must run verify_placement next.",
       "arguments": {
         "anyOf": [
           {
@@ -867,18 +845,18 @@
           }
         ]
       },
-      "requires": {
-        "grasp_held": false,
-        "needs_place": true,
-        "task_grounded": true
-      },
-      "success": {
+      "requires": {"needs_place": true},
+      "expected_effects": ["opening_bound", "retreat_completed", "target_at_destination"],
+      "planning_effects": {
         "released": true,
         "release_verified": true,
         "place_verification_completed": false,
         "collision_map_initialized": true,
         "grasp_view_ready": false,
-        "observation_pose_ready": false
+        "observation_pose_ready": false,
+        "grasp_held": false,
+        "capture_ready": false,
+        "scene_available": false
       },
       "failure": "Stop the task with the originating skill and its execution evidence.",
       "unknown": "Stop the task with the unconfirmed result.",
@@ -973,8 +951,8 @@
       ]
     },
     "unpack_v1": {
-      "call_when": "仅在本作用域声明拆包时使用。observed 需要当前同帧的粉件、桌面直接支撑和全局图。released 需要指定搬运的开爪回执，准备前核验该件实际在桌上。双臂到达 VLA 专用起始关节后才执行。",
-      "description": "Prepare the selected pink package at its current table location and move both arms to the VLA start joints. Execute the position policy once. Once the policy has stopped, compare fresh current RGB with pre-policy RGB. Success requires verified removal of this wrapper and a distinct bound product. The caller owns subsequent delivery and final posture.",
+      "call_when": "仅在当前任务声明拆包时使用。observed 需同帧粉件、桌面直接支撑和全局图。released 需当前同帧验放和粉件直接在桌上的证据。双臂实测达到 VLA 起始位并下使能后才执行。",
+      "description": "Prepare both arms jointly, run VLA once and confirm its stop. Stay at the stopped pose. Exit with unpack_pending. Only the caller’s next verify_unpack can compare pre-policy and post-stop triplets and bind $product.",
       "arguments": {
         "type": "object",
         "properties": {
@@ -991,18 +969,20 @@
         ],
         "additionalProperties": false
       },
-      "requires": {
+      "requires": {},
+      "expected_effects": ["process_stopped", "unpacked_product"],
+      "planning_effects": {
+        "unpack_verified": false,
+        "capture_ready": false,
+        "grasp_view_ready": false,
         "grasp_held": false,
-        "unpack_pending": false,
-        "unpack_verified": false
+        "observation_pose_ready": false,
+        "collision_map_initialized": true,
+        "scene_available": false,
+        "unpack_pending": true
       },
-      "success": {
-        "unpack_verified": true,
-        "capture_ready": true,
-        "grasp_view_ready": false
-      },
-      "failure": "Stop on a failed motion, VLA error, or visible incomplete unpack.",
-      "unknown": "Stop on unconfirmed evidence.",
+      "failure": "Stop on a failed preparation, policy execution or stop confirmation.",
+      "unknown": "An unconfirmed action cannot establish success. Preserve the original evidence.",
       "body": {
         "id": "body",
         "input_id": null,
@@ -1022,12 +1002,6 @@
             "type": "skill",
             "id": "run",
             "skill": "vla_unpack",
-            "arguments": {}
-          },
-          {
-            "type": "skill",
-            "id": "verify",
-            "skill": "verify_unpack",
             "arguments": {}
           },
           {
@@ -1072,16 +1046,6 @@
           {
             "sources": [
               "run"
-            ],
-            "outcomes": [
-              "success"
-            ],
-            "target": "verify",
-            "max_traversals": 1
-          },
-          {
-            "sources": [
-              "verify"
             ],
             "outcomes": [
               "success"

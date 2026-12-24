@@ -3,8 +3,6 @@ from copy import deepcopy
 
 import numpy as np
 
-from ...robot.frames import TCP_POSITION_TOLERANCE_M
-
 
 def release_mode(request):
     mode = (request or {}).get('release_mode')
@@ -20,7 +18,7 @@ def configure_release_region(destination, settings, *, position=None):
     reference = destination['placement_reference']
     support_polygon = reference.setdefault('measured_container_polygon_world_xy_m',
                                           deepcopy(reference['region_polygon_world_xy_m']))
-    if (reference.get('source') != 'validated_cad_support_plane'
+    if (reference.get('source') != 'registered_cad_support_plane'
             or reference.get('support_entity_id') != destination['id']):
         raise ValueError('named_box_position_requires_registered_interior')
     registration = reference.get('region_measurement') or {}
@@ -46,5 +44,4 @@ def container_release_reference(destination, scene, observation):
     return {'release_mode': 'container_release',
         'rim_z_m': float(bounds['maximum_world_m'][2]),
         'center_world_xy_m': ((np.asarray(bounds['minimum_world_m'][:2]) + bounds['maximum_world_m'][:2]) / 2).tolist(),
-        'release_position_tolerance_m': TCP_POSITION_TOLERANCE_M,
         'rim_provenance': deepcopy(bounds), 'scene_token': scene['scene_token']}

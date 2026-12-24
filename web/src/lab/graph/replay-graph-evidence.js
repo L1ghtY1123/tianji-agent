@@ -1,17 +1,60 @@
 // Archived execution evidence is separate from graph topology. A possible edge
 // is never an execution; each visit to a repeated node remains a separate row.
+// An incomplete inventory raises before collection_census is emitted. The error carries the same evidence.
+export function censusEvidence(event) {
+  if (event?.kind === 'collection_census') return event.data;
+  if (event?.kind === 'skill_error' && ['check_remaining_inputs', 'observe_scene'].includes(event.title)
+      && event.data.result?.error_code === 'collection_inventory_incomplete') return event.data.result.details;
+}
+
+function stationEvidence(event) {
+  const proof = event.kind === 'delivery_station_review' ? event.data
+    : event.kind === 'skill_error' ? event.data.result?.details : null;
+  if (proof?.station_state) return {id: proof.entity_id ?? proof.target_id, state: proof.station_state, camera: proof.camera_id};
+}
+
 export function graphEvidence(events, graph = null) {
-  const evidence = { nodes: new Map(), edges: new Map(), visits: [], calls: new Map(), runEnd: null };
+  const evidence = { nodes: new Map(), edges: new Map(), visits: [], calls: new Map(), responses: new Map(), runEnd: null };
   const scopes = graph ? [graph, ...graph.subgraphs] : [];
   const definitions = new Map(scopes.flatMap(scope =>
     scope.nodes.map(node => [`${scope.id}:${node.id}`, node])));
   const edgeDefinitions = new Map(scopes.flatMap(scope =>
     scope.edges.map(edge => [`${scope.id}:${edge.id}`, edge])));
-  const active = new Map();
+  const active = new Map(), requests = new Map(), invocations = new Map();
+  function recordResponse(invocationId, call, reused) {
+    if (!invocationId) return;
+    const uses = evidence.responses.get(invocationId) ?? [];
+    if (!uses.some(use => use.call === call)) uses.push({call, reused});
+    evidence.responses.set(invocationId, uses);
+  }
   for (const event of events ?? []) {
     const data = event.data ?? {};
     if (event.kind === 'run_end') evidence.runEnd = data;
     if (graph && data.graph_id && data.graph_id !== graph.id) continue;
+    // Placement requests can finish several skills later. Use the issuing invocation, never the completion time.
+    if (event.kind === 'skill_start' && data.trigger?.source === 'graph') {
+      const visit = active.get(`${data.trigger.subgraph_id}:${data.trigger.node_id}`);
+      if (visit?.status === 'running' && event.invocation_id) {
+        visit.invocationId = event.invocation_id;
+        invocations.set(event.invocation_id, visit);
+      }
+    }
+    if (event.kind === 'vision_model_call' && data.endpoint?.endsWith('/responses')) {
+      if (data.purpose === 'compile_task') evidence.compile = event;
+      else recordResponse(event.invocation_id, event, false);
+      if (data.request_hash) requests.set(data.request_hash, event);
+    }
+    const visit = invocations.get(event.invocation_id);
+    const census = censusEvidence(event);
+    const station = stationEvidence(event);
+    if (visit && census) visit.census = census;
+    if (visit && station) visit.station = station;
+    const proof = census ?? (station && (event.data.result?.details ?? event.data));
+    if (proof?.observation_id) {
+      const call = requests.get(proof.request_hash);
+      if (call && call.data.observation_id === proof.observation_id && call.invocation_id !== event.invocation_id)
+        recordResponse(event.invocation_id, call, true);
+    }
     const key = `${data.subgraph_id}:${data.node_id}`;
     if (event.kind === 'policy_node_started') {
       if (graph && !definitions.has(key)) continue;
@@ -102,14 +145,14 @@ export function recoveryEpisodes(graph, evidence, panels) {
 
 // Runtime interrupts have their own call/return records inside a policy visit.
 export function runtimeRecoveryEpisodes(events, evidence, graphId) {
-  const visits = new Map(evidence.visits.map(visit => [visit.eventId, visit]));
+  const visits = new Map(evidence?.visits.map(visit => [visit.eventId, visit]));
   const open = [];
   const episodes = [];
   const skillCalls = new Map();
   let caller = null;
   for (const event of events ?? []) {
     const d = event.data ?? {};
-    if (d.graph_id && d.graph_id !== graphId) continue;
+    if (graphId && d.graph_id && d.graph_id !== graphId) continue;
     if (event.kind === 'policy_node_started') {
       caller = visits.get(event.id) ?? null;
       continue;
@@ -125,10 +168,10 @@ export function runtimeRecoveryEpisodes(events, evidence, graphId) {
         : item.entry.data.kind === d.parent && (!d.depth || item.entry.data.depth === d.depth - 1));
       if (!nested) open.length = 0;
       const item = {id: 'recovery@' + event.id, number: episodes.length + 1, entry: event,
-        parentId: parent?.id, nested, caller: parent?.caller ?? caller, steps: []};
+        parentId: parent?.id, nested, caller: parent?.caller ?? caller,
+        trigger: skillCalls.get(d.fault_invocation_id), steps: []};
       if (parent) {
-        const attempt = skillCalls.get(d.fault_invocation_id);
-        if (attempt && !attempt.end) attempt.fault = event;
+        if (item.trigger && !item.trigger.end) item.trigger.fault = event;
         parent.steps.push({type: 'child', event, childId: item.id});
       }
       open.push(item); episodes.push(item);
@@ -154,19 +197,32 @@ export function runtimeRecoveryEpisodes(events, evidence, graphId) {
       continue;
     }
     const item = open.at(-1);
-    if (!item) continue;
+    const step = skillCalls.get(event.invocation_id);
     if (event.kind === 'skill_start') {
-      const step = {type: 'skill', event};
-      item.steps.push(step);
-      if (event.invocation_id) skillCalls.set(event.invocation_id, step);
-    } else if (event.kind === 'skill_complete') {
-      const step = skillCalls.get(event.invocation_id);
-      if (step && step.event.title === event.title) step.end = event;
-    } else if (['recovery_motion_map', 'recovery_at_observation_pose', 'recovery_gripper_feedback',
+      const call = {type: 'skill', event};
+      item?.steps.push(call);
+      if (event.invocation_id) skillCalls.set(event.invocation_id, call);
+    } else if (['skill_complete', 'skill_error'].includes(event.kind)) {
+      if (step && step.event.title === event.title) {
+        step.end = event;
+        const station = stationEvidence(event);
+        if (station) step.stationReview = {[station.id]: station};
+      }
+    } else if (step && event.kind === 'collection_census') {
+      step.census = event;
+    } else if (step && event.kind === 'delivery_station_review') {
+      const station = stationEvidence(event);
+      if (station) step.stationReview = {[station.id]: station};
+    } else if (step?.census && event.kind === 'task_grounding_evidence') {
+      const assignment = d.evidence?.assignments;
+      if (assignment?.request_hash && assignment.request_hash === step.census.data.request_hash
+          && assignment.observation_id === step.census.data.observation_id) step.stationReview = assignment.station_review;
+    } else if (step && event.kind === 'observation_reused') {
+      step.reused = event;
+    } else if (item && ['recovery_motion_map', 'recovery_at_observation_pose', 'recovery_gripper_feedback',
       'recovery_view_ready', 'recovery_capture'].includes(event.kind)) {
-      const skill = skillCalls.get(event.invocation_id);
-      if (event.kind === 'recovery_capture' && skill && !skill.end && item.steps.includes(skill)) {
-        (skill.captures ??= []).push(event);
+      if (event.kind === 'recovery_capture' && step && !step.end && item.steps.includes(step)) {
+        (step.captures ??= []).push(event);
       } else {
         item.steps.push({type: 'checkpoint', event});
       }
@@ -185,20 +241,19 @@ export function runtimeRecoveryEpisodes(events, evidence, graphId) {
 }
 
 
-export function policyView(scope, evidence, call = null) {
+export function policyView(scope, evidence) {
   const nodes = scope.nodes.map(node => {
-    const history = (evidence.nodes.get(`${scope.id}:${node.id}`) ?? []).filter(visit => !call || visit.scopeCallId === call.id);
-    return {...node, authoredId: node.id, history, visit: history.at(-1) ?? {status: 'pending'}};
+    const history = evidence.nodes.get(`${scope.id}:${node.id}`) ?? [];
+    return {...node, authoredId: node.id, history, visit: history.at(-1)};
   });
   const normal = new Set(['success', 'empty', 'yes', 'no']);
   const edges = scope.edges.map(edge => ({...edge, authoredId: edge.id, normal: normal.has(edge.on),
-    traversals: (evidence.edges.get(`${scope.id}:${edge.id}`) ?? [])
-      .filter(event => !call || event.id > call.startEventId && event.id < call.endEventId).length}));
+    traversals: evidence.edges.get(`${scope.id}:${edge.id}`)?.length ?? 0}));
   return {...scope, nodes, edges};
 }
 
 export const statusLabel = status => ({ success: '成功', failure: '本次失败', unknown: '证据不足',
-  running: '执行中', yes: '判断 yes', no: '判断 no', empty: '无候选',
+  running: '执行中', yes: '是', no: '否', empty: '无余件', recorded: '已记录',
   interrupted: '中断 · 无结果', pending: '未执行' })[status] ?? status;
 export const statusColor = status => ({ success: '#62d4ab', failure: '#ff7c83', unknown: '#f3bf55',
   running: '#71bfff', yes: '#62d4ab', no: '#c6b6eb', empty: '#87c6e8', interrupted: '#f3bf55' })[status] ?? '#7c96ac';

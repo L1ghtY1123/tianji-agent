@@ -1,6 +1,6 @@
 import {archivedEntityLabels, displayEntityName} from './replay-labels.js';
 import {createCollisionColors} from '../../geometry/collision-colors.js';
-import { createReplayCloud } from './replay-cloud.js';
+import {createGeometryReplay} from './replay-cloud.js';
 
 export function collisionStages(events) {
   const starts = new Map();
@@ -46,27 +46,21 @@ export function selectedCollisionStatus(layers, id) {
   return '各图层状态见下方图例';
 }
 
-export function createCollisionReplay(root, {load}) {
-  const document = root.ownerDocument;
-  const byId = id => root.querySelector(`[data-id="${id}"]`);
-  const select = byId('collision-stage');
-  const status = byId('collision-status');
-  const container = byId('collision-preview');
-  const entities = byId('collision-entities');
-  let stages = [], viewer = null, version = 0, colorFor = createCollisionColors(), labels = new Map();
-  const details = root.querySelector('[data-id="collision-details"] pre');
-  async function show() {
-    const current = ++version;
-    viewer?.dispose(); viewer = null;
-    entities.replaceChildren();
-    if (details) details.textContent = '';
-    const event = stages[Number(select.value)];
-    if (!event) { status.textContent = '该实验缺少已归档的空间记忆。'; return; }
-    status.textContent = '正在读取空间记忆…';
-    try {
+export function createReplay(panel, events, load) {
+  const labels = archivedEntityLabels(events);
+  const colorFor = createCollisionColors();
+  return createGeometryReplay(panel, {
+    stages: collisionStages(events),
+    empty: '该实验缺少已归档的空间记忆。',
+    label(event, index) {
+      const context = event.data.stage_context;
+      const target = context.selected_instance_id;
+      const scope = {global: '全局更新', local: '局部更新'}[context.scope] ?? '范围未归档';
+      const name = target ? displayEntityName(target, context.object_labels, displayEntityName(target, labels)) : '观测或运动准备';
+      return `阶段 ${index + 1} · ${event.t_s.toFixed(2)} 秒 · ${scope} · ${name}`;
+    },
+    async readStage(event) {
       const snapshot = await loadCollisionStage(event, load);
-      if (current !== version) return;
-      viewer = createReplayCloud(container, {collisionScene: snapshot, collisionColor: colorFor});
       const context = {...event.data.stage_context, ...snapshot.stage_context};
       const stageLabels = new Map(labels);
       for (const [id, label] of Object.entries(context.object_labels ?? {})) stageLabels.set(id, label);
@@ -75,63 +69,27 @@ export function createCollisionReplay(root, {load}) {
         ...(snapshot.cuboid_layers ?? []), ...(snapshot.voxel_layers ?? [])];
       const scope = {global: '全局更新', local: '局部更新'}[context.scope] ?? '更新范围未归档';
       const target = context.selected_instance_id;
-      status.textContent = [
+      const status = [
         `${event.t_s.toFixed(1)} 秒 · ${scope}`,
         target ? `抓取目标 ${name(target)} · ${selectedCollisionStatus(layers, target)}` : null,
         '虚线表示环境图层已排除，大线框表示 ESDF 存储范围。',
       ].filter(Boolean).join('\n');
-      if (details) details.textContent = JSON.stringify({
+      const details = {
         scene_token: snapshot.scene_token, observation_id: snapshot.observation_id,
         generation: snapshot.generation, exclusion_state: context.exclusion_state, selected_instance_id: target,
-        objects: layers
-          .map(layer => ({name: name(layer.instance_id), id: layer.instance_id ?? layer.name,
-            geometry: layer.geometry_source, enabled: layer.enabled})),
-      }, null, 2);
-      for (const layer of layers) {
-        const row = document.createElement('li');
+        objects: layers.map(layer => ({name: name(layer.instance_id), id: layer.instance_id ?? layer.name,
+          geometry: layer.geometry_source, enabled: layer.enabled})),
+      };
+      const controls = layers.map(layer => {
         const voxel = Array.isArray(layer.surface_centers_world_m);
-        const type = voxel ? 'TSDF / ESDF' : layer.geometry_source === 'observed_obb' ? 'OBB' : layer.asset_id ? 'CAD' : 'CUBOID';
+        const type = voxel ? 'TSDF / ESDF' : layer.geometry_source === 'observed_obb' ? 'OBB' : layer.asset_id ? 'CAD' : '长方体';
         const label = layer.name === 'workspace_environment' ? '工作空间匿名几何'
           : name(layer.instance_id, layer.role === 'measured_table' ? '桌面' : layer.asset_id ?? layer.name ?? '未知物体');
         const collision = layer.enabled === true ? '参与环境碰撞' : layer.enabled === false ? '环境图层已排除' : '未归档开关状态';
-        row.textContent = `${label} · ${type} · ${collision}`;
         const color = voxel ? (layer.enabled ? (layer.role === 'background' ? '#4bdcca' : '#ffb05c') : '#8a92a3') : colorFor(layer);
-        const swatch = document.createElement('i'); swatch.className = 'collision-swatch'; swatch.style.color = color;
-        if (layer.enabled) swatch.style.background = color; else swatch.style.borderStyle = 'dashed';
-        const toggle = document.createElement('input');
-        toggle.type = 'checkbox'; toggle.checked = true;
-        toggle.setAttribute('aria-label', '显示' + label);
-        toggle.addEventListener('change', () => viewer?.setLayerVisible(layer.name, toggle.checked));
-        row.prepend(toggle, swatch);
-        entities.append(row);
-      }
-    } catch (error) { if (current === version) status.textContent = error.message; }
-  }
-  select.addEventListener('change', show);
-  return {
-    update(events) {
-      stages = collisionStages(events);
-      labels = archivedEntityLabels(events);
-      colorFor = createCollisionColors();
-      select.replaceChildren();
-      for (const [index, event] of stages.entries()) {
-        const option = document.createElement('option');
-        option.value = String(index);
-        const context = event.data.stage_context;
-        const target = context.selected_instance_id;
-        const scope = {global: '全局更新', local: '局部更新'}[context.scope] ?? '范围未归档';
-        const label = target ? displayEntityName(target, context.object_labels, displayEntityName(target, labels)) : '观测或运动准备';
-        option.textContent = `阶段 ${index + 1} · ${event.t_s.toFixed(2)} 秒 · ${scope} · ${label}`;
-        select.append(option);
-      }
-      select.disabled = !stages.length;
-      select.value = '0';
-      return show();
+        return {name: layer.name, label: [label, type, collision].join(' · '), color, enabled: layer.enabled};
+      });
+      return {collisionScene: snapshot, collisionColor: colorFor, status, details, layers: controls};
     },
-    dispose() {
-      version++;
-      select.removeEventListener('change', show);
-      viewer?.dispose(); viewer = null;
-    },
-  };
+  });
 }

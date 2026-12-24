@@ -5,7 +5,7 @@
     "output": {"kind": "object", "color": "black", "asset_id": "black_workpiece", "description": "black CAD workpiece from the pink wrapping"},
     "identity": "one_distinct_black_CAD_product_inherits_current_pink_input_task",
     "input_lifecycle": "consumed_on_post_stop_responses_visual_confirmation",
-    "confirmation": "Removing the pink wrapping yields one black CAD workpiece. After the Agent observes the first inference, run for 60 seconds and confirm that the policy has stopped sending actions. At the current pose, require Responses to verify visible removal of this wrapping and identify the newly exposed part in the same before/current RGB comparison from any visible camera. Its grasp pose requires separate current measurement."
+    "confirmation": "Removing the pink wrapping yields one black CAD workpiece. After the Agent observes the first inference, run for 60 seconds and confirm that the policy has stopped sending actions. Compare pre-policy and post-stop RGB views. Identify one newly exposed matching black CAD part from this input on the work table. One clear view suffices. Discarded pink foam may be visible or absent. Its grasp pose requires separate current measurement."
   },
   "preparation_joints_deg": {
     "A": [-86, 76, 88, -90, 2, 14, -24],

@@ -4,7 +4,7 @@ import json
 import urllib.request
 
 from foundationpose_service.client import FoundationPoseClient
-from foundationpose_service.contracts import SDK_COMMIT, PoseError, encode_request, validate_pose
+from foundationpose_service.contracts import SDK_COMMIT, PoseError, encode_request
 
 
 from ..algorithm_clients.websocket import opener, service_url
@@ -45,8 +45,6 @@ class FoundationPoseTrackingClient(FoundationPoseClient):
                 'source_sha256': seed['source_sha256'], 'request_sha256': hashlib.sha256(body).hexdigest()}
             if any(result.get(key) != value for key, value in expected.items()):
                 raise PoseError('provenance_mismatch')
-            validate_pose(result['T_camera_object'])
-            validate_pose(result['T_source_canonical_m'])
             return result
         except (KeyError, TypeError, ValueError) as error:
             if isinstance(error, PoseError):

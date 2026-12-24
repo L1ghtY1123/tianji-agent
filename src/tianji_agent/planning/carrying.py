@@ -104,23 +104,6 @@ def _registered_cad_geometry(asset_id, mesh_key, source_sha256, mesh_sha256):
     return geometry
 
 
-def _cad_residual(validation, point_count):
-    if not isinstance(validation, dict) or validation.get('accepted') is not True:
-        raise ValueError('cad_pose_validation_required')
-    surface = validation.get('surface', {})
-    if validation.get('method') == 'foundationpose_direct':
-        if (validation.get('status') != 'accepted_by_policy'
-                or validation.get('post_registration_geometry_check') is not False
-                or surface.get('full_point_count') != point_count or not surface.get('full_point_sha256')):
-            raise ValueError('cad_direct_pose_binding_invalid')
-        return 0.  # No measured residual for direct registration.
-    residual = surface.get('full_max_residual_m')
-    if (surface.get('full_point_count') != point_count or not surface.get('full_point_sha256')
-            or type(residual) not in (int, float) or not np.isfinite(residual) or not 0 <= residual <= .1):
-        raise ValueError('cad_full_measured_residual_required')
-    return float(residual)
-
-
 def _validate_cad_tool(cad, *, instance_id, generation, points, provenance):
     from ..robot.frames import points_digest
 
@@ -131,13 +114,12 @@ def _validate_cad_tool(cad, *, instance_id, generation, points, provenance):
             or not cad.get('reference_observation_id')
             or cad.get('points_sha256') != points_digest(points)):
         raise ValueError('cad_holding_measurement_binding_changed')
-    _cad_residual(cad.get('pose_validation'), len(points))
     rigid_matrix(cad['T_tool_object'])
     return _registered_cad_geometry(cad['asset_id'], cad['mesh_key'], cad['source_sha256'], cad['mesh_sha256'])
 
 
 def cad_binding_in_tool(target, observation, tcp, points_tool):
-    """Bind a currently validated CAD pose without replacing measured evidence."""
+    """Transform the registered CAD pose once into the gripper frame."""
     from ..robot.frames import points_digest
 
     cad = target['cad']
@@ -145,30 +127,13 @@ def cad_binding_in_tool(target, observation, tcp, points_tool):
             or cad.get('observation_id') != observation['observation_id']
             or cad.get('generation') != observation['generation']):
         raise ValueError('cad_registration_stale')
-    points = np.asarray(target['points_world_m'], float)
-    validation = deepcopy(cad.get('pose_validation') or {})
-    if validation.get('surface', {}).get('full_point_sha256') != points_digest(points):
-        raise ValueError('cad_residual_measurement_binding_changed')
-    geometry = _registered_cad_geometry(
-        cad['asset_id'], cad['mesh_key'], cad['source_sha256'], cad['mesh_sha256'])
-    pose = rigid_matrix(cad['T_world_object'])
-    expected = rigid_matrix(cad['T_world_source']) @ geometry['T_source_canonical_m']
-    if not np.allclose(expected, pose, atol=1e-6, rtol=0):
-        raise ValueError('cad_pose_frame_mismatch')
-    if validation.get('method') == 'foundationpose_with_measured_bin_floor':
-        import trimesh
-
-        mesh = trimesh.Trimesh(vertices=geometry['vertices_m'], faces=geometry['faces'], process=False)
-        local = (points - pose[:3, 3]) @ pose[:3, :3]
-        validation['surface']['full_max_residual_m'] = max(float(mesh.nearest.on_surface(chunk)[1].max())
-            for chunk in np.array_split(local, max(1, (len(local) + 255) // 256)))
-    _cad_residual(validation, len(points))
+    pose = np.asarray(cad['T_world_object'])
     return {key: cad[key] for key in ('asset_id', 'mesh_key', 'source_sha256', 'mesh_sha256')} | {
         'frame': 'gripper_front', 'instance_id': target['id'], 'generation': observation['generation'],
         'reference_observation_id': observation['observation_id'],
         'placement_geometry_source': 'cad_convex_hull_support_vertices',
         'T_tool_object': (np.linalg.inv(rigid_matrix(tcp)) @ pose).tolist(),
-        'points_sha256': points_digest(points_tool), 'pose_validation': validation}
+        'points_sha256': points_digest(points_tool), 'pose_validation': deepcopy(cad['pose_validation'])}
 
 
 def cad_geometry_points(holding):

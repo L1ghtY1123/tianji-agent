@@ -1,20 +1,16 @@
 """Bounded algorithm recovery calls in the current graph, run and object ledger."""
 from copy import deepcopy
 
+from ..task_graph.graph import RECOVERY_TRIGGERS
 from ..task_graph.outcomes import GraphSkillResult
-from ..robot_skills.transfer_receipts import placement_review_matches, valid_release_receipt
-from .placement import previous_pose_rejections
+from ..robot_skills.transfer_receipts import demo_endpoint, placement_review_matches, valid_release_receipt
+from ..planning.place import OBJECT_POLICY
 from .recovery_view import prepare_recovery_view
 from .diagnostics import DiagnosticError, skill_error_result
 from .observation_failures import observation_gap
 from .execution_state import bind_failure_context, result_status
 
 
-OBSERVATION_SKILLS = {
-    'observe_scene', 'ground_task', 'select_target', 'check_remaining_inputs', 'identify_target',
-    'identify_destination', 'global_map', 'perceive_placement_zone', 'choose_arm', 'generate_grasps',
-    'filter_grasp_poses', 'plan_grasp', 'verify_task_completion', 'verify_placement',
-}
 TRAJECTORY_FAILURES = {
     'CUROBOV2FAST_TRAJOPT_FAILED', 'CUROBOV2FAST_PLANNING_FAILED', 'CUROBOV2FAST_NO_VALID_TRAJECTORY',
 }
@@ -28,7 +24,6 @@ PLACE_PLANNING = TRAJECTORY_FAILURES | {
     'place_no_valid_candidate', 'placement_no_candidate', 'place_goal_workspace_rejected',
     'place_tcp_axis_limit', 'planning_joint_limit_exceeded', 'CUROBOV2FAST_PLACE_FAILED',
 }
-PLACEMENT_CHECKS = {'verify_placement', 'prepare_unpack'}
 
 
 class RecoveryFailed(Exception):
@@ -44,20 +39,16 @@ def failure_kind(name, result):
     if code == 'gripper_grasp_empty' and name == 'verify_grasp':
         return 'empty_grasp'
     if name == 'filter_grasp_poses' and code in {
-            'no_grasp_within_tcp_axis_limits', 'no_tianji_contact_candidate', 'no_clear_open_grasp_endpoint'}:
+            'no_grasp_within_tcp_axis_limits', 'no_tianji_contact_candidate',
+            'planning_stale_evaluation'}:
         return 'planning'
     if name == 'plan_grasp' and code in GRASP_PLANNING:
         return 'planning'
     if name == 'plan_place' and code in PLACE_PLANNING:
         return 'place_planning'
-    if (name, code) in {('verify_placement', 'placement_contradicted'),
-                         ('prepare_unpack', 'unpack_input_not_on_table')}:
+    if name == 'verify_placement' and code == 'placement_contradicted':
         return 'placement'
-    if (name, code) in {('verify_placement', 'placement_unobservable'),
-                         ('prepare_unpack', 'unpack_input_unobservable'),
-                         ('verify_unpack', 'unpack_visual_unconfirmed')}:
-        return 'observation'
-    if name in OBSERVATION_SKILLS and observation_gap(result.evidence):
+    if name in RECOVERY_TRIGGERS['observation'] and observation_gap(result.evidence):
         return 'observation'
     return None
 
@@ -80,6 +71,12 @@ class TransferRecovery:
             fault = self.stack[-1]
             trigger.update(source='recovery', kind=fault['kind'], fault_invocation_id=fault['fault_invocation_id'])
         result = await self.controller._invoke_policy_skill(name, args, self.context, trigger=trigger)
+        if self.stack and result.status in {'success', 'empty'}:
+            contract = self.controller.registry.contracts[name]
+            effects = (result.evidence.get('completion') or {}).get('effects') or {}
+            if not result.confirmed_for(name) or set(effects) != set(contract.expected_effects).difference(contract.verify_by):
+                return GraphSkillResult(status='unknown', evidence={'skill': name,
+                    'reason': 'recovery_completion_unconfirmed', 'details': result.evidence})
         if result.status == 'success':
             target = self.controller.state.get('target_id')
             if name == 'observe_scene' and self.context.get('recovery_observation', {}).get('target_id'):
@@ -113,65 +110,93 @@ class TransferRecovery:
 
     async def handle(self, name, args, result):
         kind = failure_kind(name, result)
-        # A failed motion map supplies no safe return path. A task-identity survey cannot repair it.
-        if name == 'observe_scene' and args.get('analysis_scope') == 'return_motion':
+        if not kind:
             return result
-        c = self.controller
-        if not kind or c.state.get('partial_execution_failure'):
-            return result
-        target = args.get('target_id') or c.state.get('target_id') or self.context.get('recovery_pickup_id')
-        key = (kind, name) if kind == 'planning' else (kind,)
-        after_release = name in PLACEMENT_CHECKS
-        if kind == 'observation' and after_release:
-            key = (kind, (self.context.get('release_receipt') or {}).get('release_feedback_id'))
-        if key in self.spent:
-            return result
-        retry_pickup = kind in {'empty_grasp', 'place_planning', 'placement'}
-        if retry_pickup and not self.can_reacquire(target, after_release=after_release):
-            return result
-        self.spent.add(key)
+        c, ctx = self.controller, self.context
+        node = c.state['active_policy_node']
+        root_node = node['root_node_id']
         step = c.state.get('current_step') or {}
-        frame = {'kind': kind, 'skill': name, 'target_id': target, 'reason': result.evidence.get('reason'),
+        target = args.get('target_id') or c.state.get('target_id') or ctx.get('recovery_pickup_id')
+        after_release = name == 'verify_placement'
+        key = (kind, name) if kind == 'planning' else (kind,)
+        if kind == 'observation' and after_release:
+            key = (kind, ctx['release_receipt']['release_feedback_id'])
+        elif kind == 'observation' and name == 'verify_unpack':
+            key = (kind, ctx['processing_action']['process_id'])
+        # A nested recovery still belongs to the same authorized root call and attempt.
+        checks = {
+            'authorized': any(r.kind == kind and root_node in r.sources for r in c.policy_graph.recovery_routes),
+            'fault_bound': bool(step.get('invocation_id')),
+            'execution_known': not c.state.get('partial_execution_failure'),
+            'process_clear': not c.state['facts'].get('unpack_pending') or name == 'verify_unpack',
+            'budget_available': key not in self.spent,
+        }
+        if name == 'observe_scene':
+            checks['identity_survey'] = args.get('analysis_scope') != 'return_motion'
+        if kind == 'place_planning':
+            holding = ctx.get('holding') or {}
+            checks['ordinary_placement'] = (ctx.get('placement_zone') or {}).get('policy') == OBJECT_POLICY
+            checks['verified_attachment'] = bool(holding.get('verified') and holding.get('attached')
+                                                 and holding.get('instance_id') == target)
+        elif kind != 'empty_grasp':
+            checks['empty_hands'] = not (ctx.get('holding') or c.holding_state)
+        if kind in {'empty_grasp', 'placement'}:
+            checks['same_item_retry_available'] = bool(self.can_reacquire(target, after_release=after_release))
+        resample = False
+        if kind == 'planning':
+            checks['transfer_bound'] = bool(target and target == c.task_progress.current_id
+                                            and target in self.destination_args)
+            pool = ctx.get('generated_grasps') or {}
+            limit = c.grasp_sampling_limit(ctx)
+            code = result.evidence.get('error_code') or result.evidence.get('reason')
+            if limit > 1 and code not in {'planning_start_changed', 'planning_stale_evaluation'}:
+                # An incomplete planner response never proves exhaustion. Only the planning skill
+                # publishes this outcome after checking every candidate against the frozen input.
+                search = (result.evidence.get('details') or {}).get('grasp_search') or {}
+                rounds = search.get('rounds') or []
+                checks['pool_exhausted'] = name == 'filter_grasp_poses' or bool(
+                    rounds and rounds[-1].get('outcome') in {'determinate_planner_failure', 'no_eligible_source_ik'})
+                checks['budget_available'] = checks['budget_available'] and pool['sampling_round'] < limit
+                resample = True
+        contract = c.registry.contracts[name]
+        expected = [effect for effect in contract.expected_effects if effect not in contract.verify_by]
+        frame = {'kind': kind, 'root_node_id': root_node, 'skill': name, 'target_id': target,
+                 'reason': result.evidence.get('reason') or result.evidence.get('error_code'),
+                 'preconditions': checks, 'expected_effects': expected,
                  'fault_invocation_id': step.get('invocation_id'),
                  'parent_fault_invocation_id': self.stack[-1]['fault_invocation_id'] if self.stack else None,
                  'parent': self.stack[-1]['kind'] if self.stack else None, 'depth': len(self.stack) + 1}
+        if not all(checks.values()):
+            c.emit('recovery_blocked', '恢复前提未满足', {**frame, 'unmet': [k for k, v in checks.items() if not v]})
+            if not checks['budget_available'] and kind == 'observation' and name in {'verify_placement', 'verify_unpack'}:
+                return GraphSkillResult(status='failure', evidence={'skill': name,
+                    'reason': 'observation_recovery_exhausted', 'details': result.evidence})
+            return result
+        self.spent.add(key)
         if after_release:
             review = c.task_progress.records.get(target, {}).get('placement_review') or {}
             frame.update({key: review[key] for key in ('observation_id', 'destination_id', 'release_feedback_id')
                           if key in review})
         if kind == 'observation':
             frame['observation_gap'] = observation_gap(result.evidence)
-        if kind == 'place_planning':
-            rejected = previous_pose_rejections(self.context, result.evidence)
-            if rejected:
-                frame['previous_rejections'] = rejected
         self.stack.append(frame)
         c.emit('recovery_enter', '进入失败恢复', frame)
         try:
             c.check_generation()
-            await c.close_transfer_motion()
-            if kind in {'empty_grasp', 'placement'}:
-                await self.clear_pickup(target, detach=True)
-            holding = self.context.get('holding') or c.holding_state
-            if kind == 'place_planning' and not (holding and holding.get('verified') and holding.get('attached')):
-                raise RecoveryFailed(result)
-            prepared = await prepare_recovery_view(c, self.context, target_id=target, reason=frame['reason'],
-                                                   holding=holding, require_pose=kind == 'observation')
-            if (prepared.get('status') != 'success' or prepared.get('gripper_open_verified') is not True
-                    or prepared.get('target_id') != target or prepared.get('after_time') is None):
-                raise DiagnosticError('recovery_view_unconfirmed', {'target_id': target})
-            self.view_after_time = prepared['after_time']
-            title = {'current': '当前位置重新观测', 'arm_clearance': '阻挡臂已让位，重新测量抓取场景'}.get(
-                prepared.get('viewpoint'), '到达观测位并核实夹爪已张开')
-            c.emit('recovery_view_ready', title, prepared)
-            if prepared['released_held']:
-                await self.clear_pickup(target, detach=False)
-            if retry_pickup:
-                recovered = await self.reacquire(name, args, target)
-            elif kind == 'planning':
-                recovered = await self.plan_again(name, target)
+            if kind == 'place_planning':
+                # Preserve the verified grasp, collision map and motion scope. Never retry the retry.
+                self.context['placement_retry'] = result.evidence
+                try:
+                    recovered = await self.raw(name, args)
+                finally:
+                    self.context.pop('placement_retry', None)
+            elif kind == 'observation' and name in {'verify_unpack', 'verify_placement'}:
+                await c.close_transfer_motion()
+                prepared = await prepare_recovery_view(self, target_id=target, reason=frame['reason'], require_pose=True)
+                c.emit('recovery_view_ready', '在观测位重新采集三图，仅重验本次动作', prepared)
+                recovered = await self.call(name, args)
             else:
-                recovered = await self.observe_again(name, args, target, result)
+                recovered = await self.recover_empty_hand(kind, name, args, target, result, frame['reason'], resample)
         except RecoveryFailed as failure:
             recovered = failure.outcome
         except Exception as error:
@@ -188,6 +213,34 @@ class TransferRecovery:
                 'outcome_reason': recovered.evidence.get('reason'), 'completion': recovered.evidence.get('completion')})
         return recovered
 
+    async def recover_empty_hand(self, kind, name, args, target, result, reason, resample):
+        c = self.controller
+        await c.close_transfer_motion()
+        retry_pickup = kind in {'empty_grasp', 'placement'}
+        if retry_pickup:
+            await self.clear_pickup(target)
+        prepared = await prepare_recovery_view(self, target_id=target, reason=reason,
+                                               require_pose=kind == 'observation' or
+                                               (c.state.get('active_policy_node') or {}).get('template_id') == 'demo')
+        if (prepared.get('status') != 'success' or prepared.get('gripper_open_verified') is not True
+                or prepared.get('target_id') != target or prepared.get('after_time') is None):
+            raise DiagnosticError('recovery_view_unconfirmed', {'target_id': target})
+        self.view_after_time = prepared['after_time']
+        if resample and prepared.get('viewpoint') == 'current' and self.can_reuse_grasp_inputs(target):
+            c.emit('recovery_view_ready', '复用抓前测量和碰撞图，重新采样抓姿',
+                   {**prepared, 'observation_id': self.context['observation']['observation_id']})
+            await self.needed('generate_grasps')
+            filtered = await self.needed('filter_grasp_poses')
+            return filtered if name == 'filter_grasp_poses' else await self.needed('plan_grasp')
+        title = {'current': '当前位置重新观测', 'arm_clearance': '阻挡臂已让位，重新测量抓取场景'}.get(
+            prepared.get('viewpoint'), '到达观测位并核实夹爪已张开')
+        c.emit('recovery_view_ready', title, prepared)
+        if retry_pickup:
+            return await self.reacquire(name, args, target)
+        if kind == 'planning':
+            return await self.grasp_inputs(target, until=name)
+        return await self.observe_again(name, args, target, result)
+
     async def survey(self, target, reason, *, census=False, scope='scene', capture_mode='fresh'):
         old = self.context.get('recovery_observation')
         self.context['recovery_observation'] = {'target_id': target, 'reason': reason, 'census': census, 'after_time': self.view_after_time}
@@ -201,12 +254,6 @@ class TransferRecovery:
 
     async def observe_again(self, name, args, target, failure):
         c, ctx = self.controller, self.context
-        if name == 'verify_unpack':
-            # The policy already ran. Only the visual verdict may be repeated.
-            return await self.raw(name, args)
-        if name in PLACEMENT_CHECKS:
-            # A fresh view can establish a contradiction. A second unknown exhausts this release's budget.
-            return await self.call(name, args)
         if name == 'verify_task_completion':
             returned = ctx.get('delivery_view')
             if returned and c.task_spec.scope == 'all':
@@ -218,14 +265,16 @@ class TransferRecovery:
                     return census
             else:
                 await self.survey(None, failure.evidence['reason'])
+                if returned:
+                    returned['next_capture_id'] = ctx['latest_capture']['observation_id']
             return await self.raw(name, args)
         retry_next_view = name == 'observe_scene' and args.get('analysis_scope') == 'next_input'
         if (name in {'check_remaining_inputs', 'select_target'} or retry_next_view) and ctx.get('delivery_view'):
             returned = ctx['delivery_view']
             returned.pop('source_presence', None)
             returned.pop('next_capture_id', None)
-            returned['feedback_time'] = max(returned['feedback_time'],self.view_after_time)
-            if name == 'check_remaining_inputs':
+            returned['feedback_time'] = max(returned['feedback_time'], self.view_after_time)
+            if name == 'check_remaining_inputs' or retry_next_view:
                 return await self.raw(name, args)
             # The census skill owns its fresh exposure; the survey consumes that same triplet.
             census = await self.call('check_remaining_inputs', {})
@@ -236,9 +285,7 @@ class TransferRecovery:
                     'details': {'original_failure': failure.evidence, 'new_census': census.payload()}})
             if census.status != 'success':
                 return census
-            overview = await self.needed('observe_scene', {'capture_mode': 'reuse_current', 'analysis_scope': 'next_input'})
-            if retry_next_view:
-                return overview
+            await self.needed('observe_scene', {'capture_mode': 'reuse_current', 'analysis_scope': 'next_input'})
             await self.needed('global_map', {'exclusion_state': 'observation'})
             return await self.call(name, args)
         if name == 'ground_task':
@@ -263,22 +310,34 @@ class TransferRecovery:
         if name == 'select_target' or (name == 'identify_target' and (
                 c.task_progress.completed_input_ids() or (task and 'vla_unpack' in task.processing and not task.work_area_ref))):
             await self.needed('global_map', {'exclusion_state': 'observation'})
-        if name in {'perceive_placement_zone', 'choose_arm', 'generate_grasps', 'filter_grasp_poses', 'plan_grasp'}:
+        # A new survey invalidates the previous source and destination evidence.
+        if (name in {'identify_destination', 'perceive_placement_zone', 'choose_arm', 'generate_grasps',
+                     'filter_grasp_poses', 'plan_grasp'}
+                or name == 'global_map' and args.get('exclusion_state') == 'selected'):
             return await self.grasp_inputs(target, until=name, surveyed=True, failed_args=args)
         return await self.call(name, args)
 
-    async def plan_again(self, name, target):
-        return await self.grasp_inputs(target, until=name)
+    def can_reuse_grasp_inputs(self, target):
+        c, ctx = self.controller, self.context
+        capture = ctx['latest_capture']
+        scene = c.spatial_memory.motion_binding
+        zone = ctx['placement_zone']
+        return (not c.spatial_memory.refresh_required and scene.get('target_id') == target
+                and scene.get('generation') == capture['generation'] == zone['generation']
+                and scene.get('scene_token') == zone['scene_token']
+                and bool((ctx.get('_observation_analysis') or {}).get('key'))
+                and scene.get('observation_id') == capture['observation_id'] == ctx['observation']['observation_id']
+                and ctx.get('_grasp_generation_input') == c.grasp_generation_input(ctx)
+                and c._scene_capture_rejection(ctx, capture) is None)
 
     async def grasp_inputs(self, target, *, until, surveyed=False, failed_args=None, capture_mode='fresh'):
         c, ctx = self.controller, self.context
-        destination = self.destination_args.get(target)
-        if not target or not destination or target != c.task_progress.current_id:
+        destination = failed_args if until == 'identify_destination' else self.destination_args.get(target)
+        if not target or target != c.task_progress.current_id or (not destination and until != 'global_map'):
             raise DiagnosticError('recovery_binding_unavailable', {'target_id': target})
         relocated = ctx.get('recovery_pickup_id')
         identity = ctx.get('recovery_identity') if surveyed and relocated else None
         current_grasp_view = c.state['facts'].get('grasp_view_ready')
-        rejected = self.stack[-1].get('previous_rejections')
         c.reset_transfer(ctx)
         c.state['target_id'] = target
         # Rebuild the destination from its original arguments after identifying the source.
@@ -301,8 +360,8 @@ class TransferRecovery:
             ('choose_arm', self.arm_args.get(target, {})), ('generate_grasps', {}),
             ('filter_grasp_poses', {}), ('plan_grasp', {}),
         ):
-            if name == 'perceive_placement_zone' and rejected:
-                ctx['previous_rejections'] = rejected
+            if name == 'identify_destination' and destination is None:
+                continue  # A selected map may precede the graph's first destination binding.
             result = await self.needed(name, failed_args if name == until and failed_args is not None else args)
             if name == until:
                 return result
@@ -324,10 +383,21 @@ class TransferRecovery:
                 or target not in self.destination_args):
             return False
         if not after_release:
-            return not ctx.get('release_opening_feedback')
-        if ctx.get('holding') or c.holding_state:
-            return False
+            proof = ctx.get('grasp_verification') or {}
+            step = c.state.get('current_step') or {}
+            return (not ctx.get('release_opening_feedback') and step.get('invocation_id')
+                    and proof.get('invocation_id') == step['invocation_id']
+                    and proof.get('grasp_state') == 'empty' and proof.get('reason') == 'gripper_grasp_empty'
+                    and proof.get('action_epoch') == c.observation_epoch and proof.get('target_id') == target
+                    and proof.get('arm') == c.state.get('arm') and proof.get('generation') == c.state['generation']
+                    and proof.get('visual_evidence', {}).get('grasp_execution') == ctx.get('grasp_execution')
+                    and ctx.get('grasp_execution') and all(held and held.get('instance_id') == target
+                        and held.get('owner_id') == c.run_id and held.get('verification') == proof
+                        and held.get('state') == 'empty' and not held.get('attached') and not held.get('verified')
+                        for held in (ctx.get('holding'), c.holding_state)))
         receipt = ctx.get('release_receipt') or {}
+        if ctx.get('holding') or c.holding_state or demo_endpoint(receipt):
+            return False
         review = record.get('placement_review') or {}
         return (valid_release_receipt(receipt, target, c.state['destination_id'], record.get('release_feedback_id'))
                 and placement_review_matches(review, receipt, status='no')
@@ -336,13 +406,11 @@ class TransferRecovery:
                 and (ctx.get('release_opening_feedback') or {}).get('event_id') == receipt['observation_id']
                 and (ctx.get('latest_capture') or {}).get('observation_id') == review['observation_id'])
 
-    async def clear_pickup(self,target,*,detach):
-        c,ctx=self.controller,self.context
+    async def clear_pickup(self, target):
+        c, ctx = self.controller, self.context
         holding = ctx.get('holding') or c.holding_state or {}
-        if detach and holding.get('attached'):
-            detached = await c.call_algorithm(c.algorithms.detach_carrying)
-            if detached.get('attached') is not False or detached.get('ok') is not True:
-                raise DiagnosticError('recovery_detach_unconfirmed', {'target_id': target})
+        if holding.get('verified') or holding.get('attached'):
+            raise DiagnosticError('observation_motion_requires_empty_hands', {'target_id': target})
         c.spatial_memory.invalidate([target])
         c.holding_state = None
         ctx.pop('holding', None)
@@ -362,11 +430,9 @@ class TransferRecovery:
         if c.state['destination_id'] != destination:
             raise DiagnosticError('recovery_binding_unavailable', {'target_id': target, 'destination_id': destination})
         verified = await self.pickup_and_verify(target)
-        if name == 'plan_place':
-            return await self.call(name, args)
         if name == 'verify_grasp':
             return verified
-        # The transfer subgraph has returned. Produce a new opening before retrying its consumer.
+        # The corrected release receives its own current-pose review and observation budget.
         await self.needed('plan_place')
         await self.needed('execute_place')
         await self.needed('verify_release', {'release_mode': self.destination_args[target]['release_mode']})

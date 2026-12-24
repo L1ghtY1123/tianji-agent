@@ -1,4 +1,4 @@
-"""Bind the requested destination and obtain object-frame candidates before grasp selection."""
+"""Bind release candidates to a measured destination, a frozen pick frame and the selected grasp."""
 import asyncio
 from collections import Counter
 from copy import copy, deepcopy
@@ -7,9 +7,11 @@ from time import monotonic, time
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from ..planning.place import DEMO_POLICY, OBJECT_POLICY
+from ..planning.place import DEMO_POLICY, HEIGHT_OFFSETS_M, OBJECT_POLICY
 from ..planning.grasp.poses import open_finger_dimensions
-from ..planning.place.object_goals import demo_release_candidate, object_pose, support_plane
+from ..planning.carrying import selected_grasp_pose
+from ..planning.place.release_pose import sphere_array
+from ..planning.place.object_goals import demo_release_candidates, object_pose, support_plane, transform_spheres
 from ..planning.place.relations import _vertices
 from ..planning.place.containers import container_release_reference
 from .grounding import _check_capture
@@ -21,12 +23,13 @@ from ..planning.place.zone import perceive_placement_zone
 
 
 def discard_pose_request(context):
+    context.pop('pose_inputs', None)
     task = context.pop('pose_request', None)
     if task is not None:
         if not task.done():
             task.cancel()
         elif not task.cancelled():
-            task.exception()  # A failed grasp may abandon an already completed request.
+            task.exception()  # A failed grasp may abandon a completed request.
 
 
 def invalidate_placement(controller, context, *, zone=False):
@@ -130,12 +133,13 @@ def placement_inputs(controller, record, zone):
         for ref in live if ref in entities}})
 
 
-def previous_pose_rejections(context, evidence):
-    """Keep only failures attributable to specific proposals from this transfer."""
+def previous_pose_rejections(context, evidence, spheres, plane):
+    """Keep the original proposals and separate batch errors from proven per-pose rejections."""
     zone = context.get('placement_zone')
     if not zone or zone['policy'] != OBJECT_POLICY or not zone.get('release_candidates'):
         return None
-    search = evidence.get('details', {}).get('placement_search', {})
+    details = evidence.get('details') or {}
+    search = details.get('placement_search', {})
     resolution = context.get('placement_resolution')
     screening = resolution or search
     reasons = {row['candidate_index']: row['reason'] for row in screening.get('candidate_failures', [])
@@ -146,18 +150,70 @@ def previous_pose_rejections(context, evidence):
             if row.get('code') == 'release_goal_unreachable':
                 goal = resolution['candidates'][row['candidate_index']]['goal']
                 reasons[goal['candidate_index']] = row['code']
-    poses = []
+    # A failed batch alone cannot tell us which waypoints are infeasible.
+    proposals, poses = [], []
     for candidate in zone['release_candidates']:
         index = candidate['candidate_index']
-        if index not in reasons:
+        original = candidate['height_offset_m'] == 0
+        if not original and index not in reasons:
             continue
         pose = np.asarray(candidate['T_world_object'])
-        poses.append({'candidate_index': index, 'reason': reasons[index], 'xyz_m': pose[:3, 3].tolist(),
-                      'quaternion_xyzw': Rotation.from_matrix(pose[:3, :3]).as_quat().tolist()})
-    if not poses:
-        return None
+        reference = {'proposal_index': candidate['proposal_index'], 'xyz_m': pose[:3, 3].tolist(),
+                     'quaternion_xyzw': Rotation.from_matrix(pose[:3, :3]).as_quat().tolist()}
+        if original:
+            proposals.append(reference)
+        if index in reasons:
+            gaps = transform_spheres(pose, spheres) @ plane[:3] + plane[3] - spheres[:, 3]
+            poses.append({**reference, 'candidate_index': index, 'reason': reasons[index],
+                          'attachment_support_gap_m': float(gaps.min())})
     return {'target_id': zone['semantic_evidence']['binding']['target_id'], 'destination_id': zone['destination_id'],
-            'observation_id': zone['observation_id'], 'poses': poses}
+            'observation_id': zone['observation_id'], 'proposals': proposals, 'poses': poses,
+            'batch_reason': details.get('reason'), 'solver_status': details.get('status')}
+
+
+async def start_pose_request(controller, context, capture, measurement, masks):
+    started = asyncio.Event()
+
+    async def request_poses():
+        started.set()
+        # Keep the audit callback bound to this run. The HTTP client and locked response cache are shared.
+        client = copy(controller.compiler)
+        client.audit, done = controller.visual_audit_sink()
+        try:
+            result = await controller.call_algorithm(client.propose_object_poses, capture,
+                                                     measurement=measurement, masks=masks)
+            return result, height_variants(result['poses'])
+        finally:
+            done.set()
+
+    context['pose_request'] = asyncio.create_task(request_poses())
+    await started.wait()
+
+
+async def retry_placement(controller, context, evidence):
+    """Reuse the bound pick frame. The verified attachment is now known in the same object frame."""
+    from .skill_effects import evaluate
+
+    zone = context['placement_zone']
+    capture, measurement, masks = context['pose_inputs']
+    record = controller.task_progress.records[controller.state['target_id']]
+    if (not all(evaluate(controller, context, ['holding_target', 'destination_bound', 'release_region']).values())
+            or measurement['target_id'] != controller.state['target_id']
+            or any(zone[k] != measurement[k] for k in ('scene_token', 'observation_id', 'generation', 'destination_id'))
+            or zone['semantic_evidence']['placement_inputs'] != placement_inputs(controller, record, zone)):
+        raise ValueError('placement_scene_changed')
+    holding = context['holding']
+    grasp = selected_grasp_pose(holding, attached=True)
+    tool = sphere_array(holding['attachment_evidence']['attachment_spheres_tool_m'])
+    object_from_tool = np.linalg.inv(zone['T_world_object_at_pick']) @ grasp
+    spheres = np.column_stack((transform_spheres(object_from_tool, tool), tool[:, 3]))
+    rejected = previous_pose_rejections(context, evidence, spheres, measurement['support_plane_world_n_dot_p_plus_d'])
+    retry = {**measurement, 'attachment_spheres_object_m': spheres.tolist(),
+             'T_object_tcp': object_from_tool.tolist(), 'planning_failure': evidence.get('reason'),
+             'previous_rejections': rejected}
+    invalidate_placement(controller, context)
+    context['placement_zone'] = {k: v for k, v in zone.items() if k != 'release_candidates'}
+    await start_pose_request(controller, context, capture, retry, masks)
 
 
 async def perceive_for_controller(controller, context):
@@ -220,40 +276,40 @@ async def perceive_for_controller(controller, context):
     demo = context['destination']['placement_mode'] == DEMO_POLICY
     zone.update(scene_token=scene['scene_token'], policy=DEMO_POLICY if demo else OBJECT_POLICY)
     grounding = {'source': zone['policy'], 'binding': confirmed, 'model_called': not demo}
-    rejected = context.pop('previous_rejections', None)
     if demo:
-        zone['release_candidates'] = [demo_release_candidate(observation, target, destination, zone)]
+        zone['release_candidates'] = demo_release_candidates(observation, target, destination, zone)
     else:
         capture = context['latest_capture']
         _check_capture(controller, context, capture, controller.run_id)
         grounding['placement_inputs'] = placement_inputs(controller, record, zone)
         measurement = placement_measurement(observation, scene, zone, target, destination, local,
             record.get('placement_goal'), context['planning_settings']['trajectory_collision_clearance_m'])
-        if rejected and rejected['target_id'] == target and rejected['destination_id'] == destination_id:
-            measurement['previous_rejections'] = rejected
         masks = {key: view.get('identity_masks', view.get('instance_masks', {}))
                  for key, view in observation['views'].items()}
         zone['T_world_object_at_pick'] = object_pose(observation, observed_object(observation, target)).tolist()
-        started = asyncio.Event()
-
-        async def request_poses():
-            started.set()
-            # Keep the audit callback bound to this run. The HTTP client and locked response cache are shared.
-            client = copy(controller.compiler)
-            client.audit, done = controller.visual_audit_sink()
-            try:
-                return await controller.call_algorithm(client.propose_object_poses, capture,
-                                                       measurement=measurement, masks=masks)
-            finally:
-                done.set()
-
-        context['pose_request'] = asyncio.create_task(request_poses())
-        await started.wait()
+        context['pose_inputs'] = capture, measurement, masks
+        await start_pose_request(controller, context, capture, measurement, masks)
     zone.update(semantic_scope='entire_region', semantic_evidence=grounding)
     context['placement_zone'] = zone
     record.update(placement_intent=deepcopy(zone['intent']))
     return {'status': 'success', 'intent': zone['intent'], 'placement_zone': zone,
             'semantic_scope': zone['semantic_scope'], 'evidence': grounding}
+
+
+def height_variants(poses):
+    """Keep model ranking within each world-Z layer. Each pose still describes the object."""
+    candidates = []
+    for height in HEIGHT_OFFSETS_M:
+        for row in poses:
+            transform = deepcopy(row['T_world_object'])
+            transform[2][3] += height
+            candidates.append({'proposal_index': row['candidate_index'],
+                               'height_offset_m': height, 'T_world_object': transform})
+    # The four proposals can start at different heights. Rank the object, not the offset or TCP.
+    candidates.sort(key=lambda row: (round(row['T_world_object'][2][3], 9), row['proposal_index']))
+    for index, candidate in enumerate(candidates):
+        candidate['candidate_index'] = index
+    return candidates
 
 
 async def resolve_placement(controller, context):
@@ -264,7 +320,7 @@ async def resolve_placement(controller, context):
     pending = context.get('pose_request')
     if pending is not None:
         start = monotonic()
-        result = await pending
+        result, candidates = await pending
         wait_s = monotonic() - start
         controller.check_generation()
         record = controller.task_progress.records[controller.state['target_id']]
@@ -272,18 +328,19 @@ async def resolve_placement(controller, context):
                 or zone['semantic_evidence']['placement_inputs'] != placement_inputs(controller, record, zone)
                 or not evaluate(controller, context, ['release_region'])['release_region']):
             raise ValueError('placement_scene_changed')
-        context.pop('pose_request')
         grounding = dict(zone['semantic_evidence'], request_hash=result['request_hash'],
-                         generated_count=len(result['poses']), wait_s=wait_s)
+                         generated_count=len(result['poses']), candidate_count=len(candidates), wait_s=wait_s)
         controller.emit('placement_poses_ready', '接收本件放置候选', {
             'target_id': controller.state['target_id'], 'destination_id': controller.state['destination_id'],
             'observation_id': zone['observation_id'], 'request_hash': result['request_hash'],
-            'generated_count': len(result['poses']), 'wait_s': wait_s, 'status': result['status']})
+            'generated_count': len(result['poses']), 'candidate_count': len(candidates),
+            'wait_s': wait_s, 'status': result['status']})
         if not result['poses']:
             unknown = result['status'] == 'unknown'
             return {'status': 'unknown' if unknown else 'failure', 'evidence': grounding,
                     'reason': 'placement_region_semantics_unknown' if unknown else 'placement_no_object_pose'}
-        context['placement_zone'] = {**zone, 'semantic_evidence': grounding, 'release_candidates': result['poses']}
+        context.pop('pose_request')
+        context['placement_zone'] = {**zone, 'semantic_evidence': grounding, 'release_candidates': candidates}
     if not evaluate(controller, context, ['placement_candidates'])['placement_candidates']:
         raise ValueError('placement_candidates_unconfirmed')
 

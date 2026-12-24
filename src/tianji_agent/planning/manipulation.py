@@ -11,22 +11,28 @@ import yaml
 
 from .services import AlgorithmError, Algorithms
 from .grasp.poses import (
-    cad_contact, measured_finger_obstacles, open_finger_contact, open_finger_geometry, MEASUREMENT_RESERVE_M,
+    cad_contact, open_finger_contact, open_finger_geometry,
     prepare_graspgen_candidates, screen_pad_opening,
 )
 from ..task_graph.evidence_versions import digest
 from .grasp.sampling import grasp_candidate_count
-from ..robot.frames import TCP_FRAMES, front_tcp_offset, rigid_matrix, tcp_position_evidence
+from ..robot.frames import TCP_FRAMES, front_tcp_offset, rigid_matrix
 from ..robot.kinematics import link_poses
-from .place.surfaces import measured_object_geometry
+from ..robot.gripper_geometry import MEASUREMENT_RESERVE_M
+from .place.surfaces import PlacementError, measured_object_geometry
 from ..perception.geometry.observation_geometry import observed_object
 from .settings import PlanningSettings
 from .tcp_orientation import screen_tcp_poses, tcp_axis_check, tcp_pose_limits
-from ..robot.errors import joint_feedback_matches
-from ..robot_skills.placement_selection import (
-    check_goal_workspace,
-)
 from ..scene.update import SCENE_INVALIDATION_SOURCES
+
+
+def _check_goal_workspace(lookup, arm, position):
+    """Check the final gripper-front XYZ, after release height has been resolved."""
+    rows = lookup(arm, [position])
+    if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
+            or rows[0].get('position_world_m') != position or type(rows[0].get('reachable')) is not bool):
+        raise AlgorithmError('invalid place workspace result', code='algorithm_invalid_response')
+    return rows[0]
 
 
 @lru_cache(maxsize=2)
@@ -83,49 +89,26 @@ class ManipulationPlanner(Algorithms):
                 status['open_grasp_geometry'] = {'ready': False, 'error': str(error)}
         return status
 
-    def evaluate_reachability(self, snapshot, target_id, destination_id=None, *, requested_arm=None,
-                              planning_settings=None):
+    def evaluate_reachability(self, snapshot, target_id, destination_id, *, placement_zone, requested_arm=None):
         from .transfer_reachability import evaluate_transfer_workspace
 
-        if destination_id is None:
-            raise ValueError('single_arm_transfer_requires_destination')
-        return evaluate_transfer_workspace(self.workspace_lookup, snapshot, target_id, destination_id,
-            requested_arm=requested_arm)
+        return evaluate_transfer_workspace(self.workspace, snapshot, target_id, destination_id,
+            placement_zone, requested_arm=requested_arm)
 
     def verify_release(self, capture, binding, reference, instruction=""):
         return self.perception.verify_release(capture, binding, reference, instruction)
 
-    @staticmethod
-    def _grasp_pose_validation(nominal, achieved, settings):
-        position = tcp_position_evidence(achieved, nominal)
-        rotation = float(np.arccos(np.clip((np.trace(nominal[:3, :3].T @ achieved[:3, :3]) - 1) / 2, -1, 1)))
-        reasons = []
-        if not position["position_within_tolerance"]:
-            reasons.append("nominal_position_tolerance_exceeded")
-        if rotation > settings["ik_rotation_threshold_rad"] + 1e-9:
-            reasons.append("nominal_rotation_tolerance_exceeded")
-        return {"accepted": not reasons, "reason": "accepted" if not reasons else ";".join(reasons),
-                **position, "rotation_error_rad": rotation,
-                "rotation_threshold_rad": settings["ik_rotation_threshold_rad"],
-                "reference": "prepared_tianji_front_tcp_after_insertion"}
-
-
-    def _grasp_plan_evidence(self, candidate, item, phases, snapshot, target_id, arm, scene, settings, obstacles):
+    def _grasp_plan_evidence(self, candidate, item, phases, snapshot, target_id, arm, scene, obstacles):
+        """Use FK for physical finger geometry only. cuRobo owns Cartesian convergence."""
         endpoint = item.get("grasp_endpoint_fk")
         side = "L" if arm == "A" else "R"
         achieved = self._bound_tool_fk(endpoint, phases["grasp"]["positions_rad"][-1],
             [f"Joint{i}_{side}" for i in range(1, 8)], arm, scene)
-        validation = self._grasp_pose_validation(rigid_matrix(candidate["nominal_T_world_tcp"]),
-            achieved, settings)
-        axis_check = tcp_axis_check(achieved, arm, tcp_pose_limits(PlanningSettings.model_validate(settings)))
-        validation.update(axis_check)
-        if axis_check['exceeded']:
-            validation.update(accepted=False, reason='grasp_tcp_axis_limit')
-        if validation['accepted']:
-            contact = open_finger_contact(achieved, arm, obstacles)
-            if contact:
-                validation.update(accepted=False, reason='non_target_at_open_finger', finger_contact=contact)
-        if validation['accepted'] and candidate.get('cad_fingertip_check'):
+        validation = {'accepted': True, 'reason': 'accepted'}
+        contact = open_finger_contact(achieved, arm, obstacles)
+        if contact:
+            validation.update(accepted=False, reason='non_target_at_open_finger', finger_contact=contact)
+        elif candidate.get('cad_fingertip_check'):
             contact = _contact_for_cad(snapshot, target_id, candidate, achieved)
             validation['cad_contact'] = contact
             if contact['reason'] == 'gripper_sweep_table_collision':
@@ -135,7 +118,7 @@ class ManipulationPlanner(Algorithms):
             if not contact['accepted']:
                 validation.update(accepted=False, reason=contact['reason'])
         if not validation["accepted"]:
-            raise AlgorithmError("planned grasp endpoint failed geometry or pose validation",
+            raise AlgorithmError("planned grasp endpoint failed finger geometry validation",
                                  code="planning_grasp_endpoint_rejected", details=validation)
         return {key: deepcopy(candidate[key]) for key in (
             "nominal_T_world_tcp", "source_ik_fk", "fk_goal_validation", "ik",
@@ -150,11 +133,9 @@ class ManipulationPlanner(Algorithms):
             if (cad.get('instance_id') != target['id'] or any(cad.get(key) != snapshot.get(key)
                     for key in ('observation_id', 'generation'))):
                 raise ValueError('cad_pose_binding_stale')
-            if cad.get('pose_validation', {}).get('accepted') is not True:
-                raise ValueError('cad_pose_not_validated')
             mesh = _registered_grasp_mesh(cad['asset_id'], cad['mesh_key'], cad['source_sha256'], cad['mesh_sha256'])
             vertices = np.unique(mesh.vertices, axis=0)
-            transform = rigid_matrix(cad['T_world_object'])
+            transform = np.asarray(cad['T_world_object'])
             return vertices @ transform[:3, :3].T + transform[:3, 3]
         return measured_object_geometry(target)
 
@@ -230,7 +211,7 @@ class ManipulationPlanner(Algorithms):
                                  code='no_grasp_within_tcp_axis_limits', details=evidence)
         if observation is not None and any(
                 observation.get(k) != generated.get(k) for k in ('observation_id', 'generation')):
-            raise AlgorithmError('grasp obstacle measurements changed', code='planning_stale_evaluation')
+            raise AlgorithmError('grasp measurements changed', code='planning_stale_evaluation')
         evidence['axis_accepted_count'] = len(candidates)
         if generated.get('source') == 'cad_offline_library':
             clear = []
@@ -252,25 +233,9 @@ class ManipulationPlanner(Algorithms):
         if not candidates:
             raise AlgorithmError('No candidate fits the measured target at the Tianji finger pads',
                                  code='no_tianji_contact_candidate', details=evidence)
-        if observation is not None:
-            poses = [candidate['T_world_tcp'] for candidate in candidates]
-            obstacles = measured_finger_obstacles(observation, generated['target_id'], arm, poses)
-            clear = []
-            for candidate in candidates:
-                contact = open_finger_contact(rigid_matrix(candidate['T_world_tcp']), arm, obstacles)
-                if contact:
-                    evidence['rejected_candidates'].append({'index': candidate['index'],
-                        'reason': 'non_target_at_open_finger', 'finger_contact': contact})
-                else:
-                    clear.append(candidate)
-            candidates = clear
-            evidence.update(accepted_count=len(clear), rejected_count=len(evidence['rejected_candidates']))
-            if not clear:
-                raise AlgorithmError('Every open grasp endpoint intersects another measured surface',
-                                     code='no_clear_open_grasp_endpoint', details=evidence)
         replay = {**generated['candidate_replay'], 'stage': 'before_ik', 'arm': arm,
                   'pose_filter': evidence, 'candidates_before_ik': candidates,
-                  'goalset_candidate_indices': [candidate['index'] for candidate in candidates]}
+                  'batch_candidate_indices': [candidate['index'] for candidate in candidates]}
         return {**generated, 'arm': arm, 'tcp_frame': TCP_FRAMES[arm], 'candidates': candidates,
                 'candidate_count': len(candidates), 'pose_filter': evidence, 'candidate_replay': replay}
 
@@ -287,45 +252,6 @@ class ManipulationPlanner(Algorithms):
         if not isinstance(result.get("scene_token"), str) or not result["scene_token"]:
             raise AlgorithmError("scene invalidation did not return a scene token")
         return {**scene, **result}
-
-    def plan_dual_vla_motion(self, observation, scene, goals, *, planning_settings=None, cancelled=None):
-        """Use the dual joint planner and validate its already interpolated command."""
-        self._check_cancelled(cancelled)
-        self._binding(observation, scene["target_id"], scene)
-        if scene.get("exclusion_state") != "observation" and not scene.get("return_after_place"):
-            raise AlgorithmError("VLA motion requires a retained target-inclusive scene")
-        if not isinstance(goals, dict) or set(goals) != {"A", "B"}:
-            raise ValueError("VLA motion requires both seven-joint goals in degrees")
-        goals = {arm: np.asarray(goals[arm], dtype=float) for arm in ("A", "B")}
-        if any(q.shape != (7,) or not np.isfinite(q).all() for q in goals.values()):
-            raise ValueError("VLA goals must contain seven finite angles per arm")
-        goals = {arm: q.tolist() for arm, q in goals.items()}
-        settings = PlanningSettings.model_validate(planning_settings or {}).model_dump()
-        result = self.request("/tools/plan_dual_observation", {
-            "scene_token": scene["scene_token"], "planning_settings": settings,
-            "return_after_place": bool(scene.get("return_after_place")),
-            "start_joints_deg": {a: np.rad2deg(observation["arms"][a]["joints_rad"]).tolist() for a in ("A", "B")},
-            "goal_joints_deg": goals,
-            "gripper_joint_positions_rad": {a: observation["arms"][a]["gripper_position_rad"] for a in ("A", "B")}})
-        self._check_cancelled(cancelled)
-        if result.get("scene_token") != scene["scene_token"] or result.get("attached") is not False:
-            raise AlgorithmError("dual VLA plan returned stale or attached geometry")
-        try:
-            paths = {a: np.deg2rad(result["trajectories"][a]) for a in ("A", "B")}
-            dt = float(result["sample_dt_s"])
-            if (not np.isfinite(dt) or dt <= 0 or paths["A"].shape != paths["B"].shape
-                    or any(q.ndim != 2 or q.shape[1] != 7 or len(q) < 2 or not np.isfinite(q).all()
-                           for q in paths.values())):
-                raise ValueError("invalid paired trajectories")
-        except (KeyError, TypeError, ValueError) as error:
-            raise AlgorithmError("dual VLA plan returned invalid trajectories") from error
-        if any(not joint_feedback_matches(paths[a][-1], np.deg2rad(goals[a])) for a in ("A", "B")):
-            raise AlgorithmError("VLA trajectory does not reach the requested joint posture")
-        paths = {a: q.tolist() for a, q in paths.items()}
-        check = self.validate_dual_observation(observation, scene, paths, planning_settings=settings)
-        self._check_cancelled(cancelled)
-        return {"paths": paths, "dt": dt, "scene_token": scene["scene_token"], "command_check": check,
-                "goal_joints_deg": goals, "planning_settings": settings}
 
     @staticmethod
     def gripper_release_spheres(observation, arm):
@@ -391,15 +317,14 @@ class ManipulationPlanner(Algorithms):
         self._check_cancelled(cancelled)
         candidates = resolution['candidates']
         matrices = [candidate['goal']['T_world_tcp'] for candidate in candidates]
-        payload = self._release_motion_request(observation, arm, scene, matrices[0], settings, binding)
-        payload['release_goalset_world'] = matrices
         if progress:
             progress('planning_start', 'cuRoboV2-Fast 求解带载放置轨迹',
                      {'arm': arm, 'candidate_count': len(candidates),
                       'candidate_indices': [row['goal']['candidate_index'] for row in candidates],
                       'candidate_ids': [row['candidate_id'] for row in candidates], 'release_goalset_world': matrices})
         started = time.monotonic()
-        self._check_cancelled(cancelled)
+        payload = self._release_motion_request(observation, arm, scene, matrices[0], settings, binding)
+        payload['release_goalset_world'] = matrices
         response = self.request('/tools/plan_place', payload)
         self._check_cancelled(cancelled)
         if response.get('scene_token') != scene['scene_token']:
@@ -411,39 +336,42 @@ class ManipulationPlanner(Algorithms):
         selected = group.get('goalset_index')
         if (type(selected) is not int or not 0 <= selected < len(candidates)
                 or group.get('candidate_count') != len(candidates)
-                or set(response.get('phases') or {}) != {'approach', 'place'}):
+                or group.get('batches') != [list(range(len(candidates)))]
+                or set(response.get('phases') or {}) != {'approach', 'place', 'retreat'}):
             raise AlgorithmError('Invalid placement selection or trajectory', code='algorithm_invalid_response')
+        failures = group['candidate_failures']
         candidate = candidates[selected]
         goal = candidate['goal']
-        phases, checks = self._complete_place_candidate(observation, arm, scene, binding,
-            self._native_phases(response['phases'], arm), settings, cancelled=cancelled)
+        phases = self._place_phases(response['phases'], arm, settings['time_scale'], scene['scene_token'])
         indices = [row['goal']['candidate_index'] for row in candidates]
-        rejected = {row['candidate_index'] for row in group['candidate_failures']}
+        rejected = {row['candidate_index'] for row in failures}
         evidence = resolution['placement_zone'].get('semantic_evidence', {})
         selection = {'candidate_id': candidate['candidate_id'], 'candidate_index': goal['candidate_index'],
                      'request_hash': evidence.get('request_hash'),
                      'generated_count': evidence.get('generated_count', len(candidates)),
                      'wait_s': evidence.get('wait_s', 0.), 'screened_indices': indices,
-                     'goalset_batches': [[indices[i] for i in batch] for batch in group['batches']],
+                     'goalset_batches': [indices], 'height_offset_m': goal['release_reference']['height_offset_m'],
                      'unverified_indices': [index for i, index in enumerate(indices) if i != selected and i not in rejected],
                      'verified_indices': [goal['candidate_index']],
-                     'goalset_index': selected, 'rule': 'held_release_goalset', 'retreat_checked': True,
-                     'retreat_source': 'reversed_place',
-                     'solver_attempts': len(group['batches']), 'solver_failures': group['candidate_failures'],
+                     'goalset_index': selected, 'rule': 'held_release_goalset',
+                     'retreat_source': 'curobo_batch_lift',
+                     'solver_attempts': 1, 'solver_failures': failures,
                      'release_mode': placement_request['release_mode'], 'orientation_policy': goal['source'],
                      'candidate_count': len(candidates), 'duration_s': time.monotonic()-started,
                      'resolution': deepcopy(resolution['selection_evidence'])}
         if progress:
-            progress('planning_complete', 'cuRoboV2-Fast 已核验带载放置轨迹', selection)
-        feedback_check.update(authorization='current_mode_specific_trajectory_checks',
+            progress('planning_complete', 'cuRoboV2-Fast 已规划三段带载放置轨迹', selection)
+        feedback_check.update(authorization='curobo_batch_place',
                               reference_endpoint_proof_current=bool(feedback_check['consistent']))
         return {'arm': arm, 'target_id': target_id, 'destination_id': destination_id,
                 'observation_id': observation['observation_id'], 'generation': observation['generation'],
                 'scene_token': scene['scene_token'], 'phases': phases, 'goal': goal, 'carrying_binding': binding,
-                'collision_evidence': collision, 'holding_reference': deepcopy(holding['points_tool_m']),
-                'command_checks': checks, 'retreat_requires_replan': False, 'planning_settings': settings,
+                'collision_evidence': response['collision_evidence'], 'holding_reference': deepcopy(holding['points_tool_m']),
+                'descent_end_z_m': group['path_selection']['descent_end_z_m'],
+                'retreat_requires_replan': False, 'planning_settings': settings,
                 'time_scale': settings['time_scale'], 'candidate_count': len(candidates),
-                'attempted_candidate_count': len(candidates), 'candidate_failures': resolution['candidate_failures'],
+                'attempted_candidate_count': len(candidates),
+                'candidate_failures': resolution['candidate_failures'],
                 'selection_evidence': selection, 'placement_request': deepcopy(placement_request),
                 'semantic_selection': deepcopy(resolution.get('semantic_selection')),
                 'resolution_feedback_check': feedback_check, 'placement_zone': deepcopy(resolution['placement_zone']),
@@ -491,11 +419,14 @@ class ManipulationPlanner(Algorithms):
                                       'release_outside_bound_region', 'release_outside_measured_support',
                                       'release_violates_relation'}:
                     raise
-                failures.append({'candidate_index': index, 'reason': str(error)})
+                failure = {'candidate_index': index, 'reason': str(error)}
+                if isinstance(error, PlacementError):
+                    failure['support_clearance'] = error.details
+                failures.append(failure)
                 continue
             pose = rigid_matrix(goal['T_world_tcp'])
             axes = tcp_axis_check(pose, arm, limits)
-            workspace = check_goal_workspace(self.workspace_lookup, arm, pose[:3, 3].tolist())
+            workspace = _check_goal_workspace(self.workspace.query, arm, pose[:3, 3].tolist())
             if axes['exceeded'] or not workspace['reachable']:
                 failures.append({'candidate_index': index, 'reason': 'place_tcp_axis_limit'
                                  if axes['exceeded'] else 'place_goal_workspace_rejected'})
@@ -503,8 +434,14 @@ class ManipulationPlanner(Algorithms):
             goal['release_reference'].update(tcp_axis_check=axes, goal_workspace=workspace)
             candidates.append({'candidate_id': f'placement-{index}', 'goal': goal})
         if not candidates:
-            raise AlgorithmError('No placement satisfies the current attachment and scene', code='place_no_valid_candidate',
-                                 details={'candidate_failures': failures})
+            message = 'No placement satisfies the current attachment and scene'
+            if len(failures) == 1 and (gap := failures[0].get('support_clearance')):
+                message = (f"释放位姿预检未通过，支撑面净距要求 ≥ {gap['required_m'] * 1000:.2f} mm。"
+                           f"挂载球 {gap['attachment_gap_m'] * 1000:.2f} mm，"
+                           f"物体模型 {gap['model_gap_m'] * 1000:.2f} mm，"
+                           f"夹爪 {gap['gripper_gap_m'] * 1000:.2f} mm。尚未规划放置轨迹。")
+            raise AlgorithmError(message, code='place_no_valid_candidate',
+                                 details={'scope': 'release_pose_screening', 'candidate_failures': failures})
         return candidates, failures
 
     def _release_motion_request(self, observation, arm, scene, tcp, settings, binding):

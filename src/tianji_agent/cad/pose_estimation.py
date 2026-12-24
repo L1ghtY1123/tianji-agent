@@ -1,8 +1,4 @@
-"""SAM3 -> FoundationPose pose estimates from frozen registered camera views.
-
-CAD poses are hypotheses only. This module never changes collision geometry,
-placement regions, objects identity, or robot execution.
-"""
+"""Express native FoundationPose output in the world and source CAD frames."""
 import numpy as np
 from foundationpose_service.contracts import PoseError, validate_pose
 
@@ -57,17 +53,14 @@ class CadPoseEstimator:
             result = self.pose_client.estimate(view['rgb'], view['depth_m'], mask, K, **options)
         else:
             seed = {key: tracking_seed[key] for key in ('instance_id', 'source_sha256', 'observation_id')}
-            seed['T_camera_object'] = (np.linalg.inv(view['T_world_camera']) @ validate_pose(
-                tracking_seed['T_world_object'])).tolist()
+            seed['T_camera_object'] = (np.linalg.inv(view['T_world_camera']) @ tracking_seed['T_world_object']).tolist()
             result = self.pose_client.track(view['rgb'], view['depth_m'], mask, K, seed=seed, **options)
         if result.get("capture_id") != view["frame_id"] or result.get("camera_id") != view["camera_id"]:
             raise PoseError("provenance_mismatch")
-        camera_pose = validate_pose(result["T_camera_object"])
-        source_from_canonical = validate_pose(result["T_source_canonical_m"])
-        world_pose = view["T_world_camera"] @ camera_pose
-        return {**result,"T_world_object":world_pose.tolist(),
-                "T_world_source":(world_pose @ np.linalg.inv(source_from_canonical)).tolist(),
+        world_pose = view["T_world_camera"] @ result["T_camera_object"]
+        return {**result, "T_world_object": world_pose.tolist(),
+                "T_world_source": (world_pose @ np.linalg.inv(result["T_source_canonical_m"])).tolist(),
                 "calibration_id":view["calibration_id"],
                 "robot_generation":view["robot_generation"],
                 "depth_transport":view["depth_transport"],
-                "capture_time":view["capture_time"],"usage":"pose_hypothesis_only"}
+                "capture_time":view["capture_time"]}

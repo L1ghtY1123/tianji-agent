@@ -1,11 +1,17 @@
 {
   "id": "bind_next_transfer",
-  "description": "核对本阶段实际交付，把已声明的下一阶段取件要求绑定到唯一永久 ID。",
-  "capability": "Compiler-only phase boundary. Join confirmed placements to this run's completed receipts before selecting an item. No observation or motion.",
-  "call_when": "仅由 from_task 在相邻搬运阶段之间展开。上一阶段全部完成，all 还须有来源清空证据。",
+  "description": "核对上一阶段每件交付回执与永久 ID。按本次实验的确认事件顺序绑定目标。同帧复用核对代次、观测与请求哈希，只沿用身份、框及支撑。后续阶段按粉件、左盒、桌面 A 点三条件重新核对 demo。",
+  "capability": "Explicit boundary between consecutive delivery phases. Join confirmed placements to this run's completed receipts before selecting an item. No observation or motion.",
+  "call_when": "由 Responses 在 then_transfers 的相邻搬运阶段间显式调用，phase 从 2 递增。上一阶段全部完成，all 还须有来源清空证据。",
   "preconditions": ["roles_bound", "no_held_target", "no_pending_release"],
   "expected_effects": ["selection_known"],
   "requires": {"task_grounded": true, "grasp_held": false, "more_inputs": false},
+  "requires_after": {
+    "place_execution_completed": {
+      "release_verified": true,
+      "place_verification_completed": true
+    }
+  },
   "provides": [],
   "inputs": ["task_spec", "operation_history"],
   "outputs": ["phase", "selected_id", "proof"],

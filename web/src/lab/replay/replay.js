@@ -5,12 +5,15 @@ import { renderFailureReport, loadArchivedFailureReport } from '../../shared/fai
 import { request } from '../../shared/api.js';
 import { createTraceList } from '../../shared/trace.js';
 import { buildExecutionGraph } from '../graph/execution-graph.js';
+import { censusEvidence, runtimeRecoveryEpisodes } from '../graph/replay-graph-evidence.js';
+import { recoveryReason, recoveryResult } from './replay-recovery.js';
 import { taskProgressSummary } from '../../shared/run-evidence.js';
 import { renderArchiveObjects } from './replay-objects.js';
 import { createReplayEvidence } from './replay-evidence.js';
 import { createReplayPolicy } from './replay-policy.js';
-import { renderTimings, runSeconds, modelTotal } from './replay-timing.js';
-import { factSummary, SKILL_LABELS } from './replay-labels.js';
+import { renderTimings, runSeconds, modelTimes } from './replay-timing.js';
+import { eventName } from '../../task/action-names.js';
+import { archivedEntityLabels, displayEntityName, factSummary, SKILL_LABELS, sourceLabel } from './replay-labels.js';
 import { baseTrajectoryTimings, modelCallInfo, objectsSnapshots, renderReplayStages } from './replay-story.js';
 
 export function clampReplayTime(value, duration = Infinity) {
@@ -55,7 +58,11 @@ export function artifactReferences(value) {
   return [...paths];
 }
 
-const REPLAY_VIEWS = ['graph', 'timing', 'video', 'observations', 'visual', 'collision', 'data'];
+const REPLAY_VIEWS = ['graph', 'timing', 'video', 'observations', 'visual', 'collision', 'attachment', 'data'];
+const geometryViews = {
+  collision: () => import('./replay-collision.js'),
+  attachment: () => import('./replay-attachment.js'),
+};
 
 export function decisionObservations(events = []) {
   const records = new Map(events.filter(event => event.kind === 'observation_recorded')
@@ -127,14 +134,20 @@ export function mountReplayPage(root, parameters) {
     onVersion(id) { state.policyId = id; state.scopeId = null; updateUrl(); },
   });
   byId('policy-plan').addEventListener('replay-scope', event => { state.scopeId = event.detail; updateUrl(); });
-  let collisionReplay = null, collisionOperation = 0;
-  async function showCollision() {
-    const operation = ++collisionOperation, runId = state.runId;
-    const {createCollisionReplay} = await import('./replay-collision.js');
-    if (!active || operation !== collisionOperation || runId !== state.runId || state.view !== 'collision') return;
-    collisionReplay?.dispose();
-    collisionReplay = createCollisionReplay(root, {load: path => request(fileUrl(runId, path))});
-    await collisionReplay.update(state.events);
+  let geometryReplay = null, geometryOperation = 0;
+  function clearGeometry() {
+    geometryOperation++;
+    geometryReplay?.dispose();
+    geometryReplay = null;
+    renderedViews.delete('collision');
+    renderedViews.delete('attachment');
+  }
+  async function showGeometry(view) {
+    const operation = ++geometryOperation, runId = state.runId;
+    const {createReplay} = await geometryViews[view]();
+    if (!active || operation !== geometryOperation || runId !== state.runId || state.view !== view) return;
+    geometryReplay?.dispose();
+    geometryReplay = createReplay(byId(`view-${view}`), state.events, path => request(fileUrl(runId, path)));
   }
   root.classList.toggle('graph-only', initialUrl.searchParams.get('standalone') === '1');
 
@@ -178,7 +191,7 @@ export function mountReplayPage(root, parameters) {
     const hash = `#replay?${params}`;
     if (location.hash !== hash) window.history.replaceState(null, '', hash);
     byId('standalone-graph').href = '#replay';
-    byId('standalone-graph').textContent = root.classList.contains('graph-only') ? '退出全宽' : '全宽查看任务图';
+    byId('standalone-graph').textContent = root.classList.contains('graph-only') ? '退出全宽' : '全宽查看';
   }
 
   const renderedViews = new Set();
@@ -192,10 +205,11 @@ export function mountReplayPage(root, parameters) {
     if (view === 'observations') renderObservations();
     if (view === 'data') { renderFiles(); if (state.file) previewFile(state.file).catch(showError); }
     if (view === 'video') loadVideos();
-    if (view === 'collision') showCollision().catch(error => { renderedViews.delete('collision'); showError(error); });
+    if (geometryViews[view]) showGeometry(view).catch(error => { renderedViews.delete(view); showError(error); });
   }
 
   function setView(view) {
+    if (view !== state.view && geometryViews[state.view]) clearGeometry();
     state.view = view;
     byId('replay-timeline').hidden = view !== 'video';
     for (const name of REPLAY_VIEWS) {
@@ -205,7 +219,6 @@ export function mountReplayPage(root, parameters) {
     }
     updateUrl();
     renderActiveView();
-    if (view !== 'collision') { collisionOperation++; collisionReplay?.dispose(); collisionReplay = null; renderedViews.delete('collision'); }
   }
 
   const { filteredExperiments, canDelete, renderSelectionControls, renderList } = createLibraryList({
@@ -226,7 +239,7 @@ export function mountReplayPage(root, parameters) {
       if (key !== videoCaptureKey) {
         videoCaptureKey = key;
         showGroundingImages(observation, 'responses_boxes',
-          `Responses 原框 · 观测定格 ${formatReplayTime(observation?.time)}`, byId('video-boxes'));
+          `Responses 原始框 · 观测定格 ${formatReplayTime(observation?.time)}`, byId('video-boxes'));
       }
     }
     byId('playback-time').textContent = formatReplayTime(state.time);
@@ -255,7 +268,7 @@ export function mountReplayPage(root, parameters) {
     const manifest = state.manifest;
     if (!manifest) return;
     const status = typeof manifest.video_status === 'string' ? manifest.video_status : manifest.video_status?.status;
-    const label = manifest.record_video === false ? '本次未录制视频，仍可查看观测图、任务图与数据。' : VIDEO_NAMES[status] ?? `视频状态：${status ?? '未提供'}`;
+    const label = manifest.record_video === false ? '本次未录制视频，仍可查看观测图、Graph 与数据。' : VIDEO_NAMES[status] ?? `视频状态：${status ?? '未提供'}`;
     const ready = tracks.filter(track => track.available && track.video.readyState > 0 && !track.video.error);
     byId('video-status').textContent = `${label}${manifest.busy ? '；正在写入实验，完成后可保存或导出。' : ''}`;
     byId('play-pause').disabled = ready.length === 0;
@@ -291,7 +304,7 @@ export function mountReplayPage(root, parameters) {
         detail.textContent = `${track.path} · 等待媒体信息`;
       } else {
         message.hidden = true;
-        detail.textContent = `${track.path} · ${Number.isFinite(track.video.duration) ? `${track.video.duration.toFixed(3)} s` : '时长未提供'}${track.video.duration + 0.1 < state.duration ? ' · 录制短于任务，末尾保持最后画面' : ''}`;
+        detail.textContent = `${track.path} · ${Number.isFinite(track.video.duration) ? `${track.video.duration.toFixed(3)} 秒` : '时长未提供'}${track.video.duration + 0.1 < state.duration ? ' · 录制短于任务，末尾保持最后画面' : ''}`;
       }
     }
   }
@@ -346,7 +359,7 @@ export function mountReplayPage(root, parameters) {
     metrics.replaceChildren();
     const elapsed = runSeconds(state.events) ?? manifest.duration_s;
     for (const [label, value] of [['任务用时', Number.isFinite(elapsed) ? `${elapsed.toFixed(1)} 秒` : '未归档'],
-      ['Responses', modelTotal(calls, 'Responses')], ['Decisions', modelTotal(calls, 'Decisions')]]) {
+      ['Responses', modelTimes(calls, 'Responses')], ['Decisions', modelTimes(calls, 'Decisions')]]) {
       const metric = element('div', 'replay-metric');
       metric.append(element('span', 'muted', label), element('strong', '', value));
       metrics.append(metric);
@@ -567,7 +580,7 @@ export function mountReplayPage(root, parameters) {
     }
     if (provider === 'SAM3') showGroundingImages(observation, 'sam3_box_masks', 'SAM3 掩码与提示框');
     if (provider === 'Responses' && !calls.length)
-      showGroundingImages(observation, 'responses_boxes', '归档观测上的 Responses 框');
+      showGroundingImages(observation, 'responses_boxes', 'Responses 返回的观测框');
     select.disabled = !observation?.calls.length;
     byId('observation-seek').disabled = !Number.isFinite(observation?.time);
     if (!observation) {
@@ -577,16 +590,22 @@ export function mountReplayPage(root, parameters) {
     }
     state.observationId = id;
     byId('observation-select').value = id;
-    byId('observation-meta').textContent = `${id} · ${observation.calls.length} 次模型调用`;
+    byId('observation-meta').replaceChildren();
     if (!calls.length) {
       updateUrl();
       if (!byId('grounding-images').childElementCount) byId('observation-model-evidence').textContent = `本次观测没有归档 ${provider} 证据。`;
       select.onchange = null;
       return;
     }
+    const names = archivedEntityLabels(state.events);
+    const object = id => id === 'table-position-A' ? '桌面 A 位' : displayEntityName(id, names, '物体') + ' #' + id;
+    const episodes = runtimeRecoveryEpisodes(state.events);
+    const recoveryIds = new Set(episodes.flatMap(item => item.steps.map(step => step.event.invocation_id)));
     for (const event of calls) {
       const info = modelCallInfo(event);
-      const option = element('option', '', `#${event.id} · ${info.type} · ${info.purpose}`);
+      const target = event.data.model_call?.target_id;
+      const option = element('option', '', [recoveryIds.has(event.invocation_id) && '恢复', info.purpose, target && object(target), Number.isFinite(info.elapsed) && info.elapsed.toFixed(2) + ' 秒',
+        '请求 #' + event.id, info.failed && '失败'].filter(Boolean).join(' · '));
       option.value = String(event.id);
       select.append(option);
     }
@@ -595,51 +614,101 @@ export function mountReplayPage(root, parameters) {
     const show = () => {
       const event = observation.calls.find(item => String(item.id) === select.value);
       state.decisionCallId = select.value;
-      const related = kind => event.data.request_hash && state.events.find(item =>
-        item.kind === kind && item.data?.request_hash === event.data.request_hash)?.data;
-      const review = related('placement_review');
-      const info = modelCallInfo(event);
-      const call = event.data.model_call;
+      const related = kind => state.events.find(item => item.kind === kind && event.data.request_hash
+        && item.data?.request_hash === event.data.request_hash
+        && (!item.data.observation_id || item.data.observation_id === event.data.observation_id));
       const meta = byId('observation-meta');
-      const outcome = {yes:'放置已确认', no:'放置未达成', unknown:'证据不足'};
-      const lines = [info.purpose];
-      if (Number.isFinite(info.elapsed)) lines.push(info.elapsed.toFixed(2) + ' 秒');
-      if (review) lines.push('ID ' + review.target_id + ' → ' + review.destination_id + ' · ' + outcome[review.status]);
-      const change = review?.transport_load_change;
-      if (change) lines.push('搬运夹爪开度 ' + change.baseline_position_counts + ' → ' + change.position_counts + ' 计数');
-      const identity = related('delivery_identity');
-      if (identity) {
-        const matched = Object.keys(identity.boxes_by_id);
-        if (matched.length) lines.push('已关联 ID ' + matched.join('、'));
-        if (identity.unbound_ids.length) lines.push('本帧未绑定 ID ' + identity.unbound_ids.join('、'));
-        if (identity.unbound_ids.count) lines.push('本帧未绑定 ' + identity.unbound_ids.count + ' 件');
-      }
-      const poses = related('placement_poses_ready');
-      if (poses) {
-        lines.push('生成 ' + poses.generated_count + ' 个 · 规划等待 ' + poses.wait_s.toFixed(2) + ' 秒');
-        const plan = related('planning_complete');
+      meta.replaceChildren();
+      const call = event.data.model_call;
+      const review = related('placement_review')?.data;
+      const identity = related('delivery_identity')?.data;
+      const poses = related('placement_poses_ready')?.data;
+      const details = element('details');
+      const detail = text => details.append(element('p', '', text));
+      const result = text => meta.append(element('strong', '', text));
+      if (review) {
+        const target = object(review.target_id);
+        const destination = object(review.destination_id);
+        const relations = review.relations ?? [];
+        const goal = relations.find(r => r.reference_id === review.destination_id);
+        const action = (goal?.relation === 'in' ? '放入' : '放到') + destination;
+        if (review.status === 'yes') result('验放通过，' + target + ' 已' + action + '。');
+        else if (review.status === 'no') result('验放未通过，' + target + ' 没有按要求' + action + '。');
+        else result('需要重新观测，暂时无法确认' + target + ' 是否已' + action + '。');
+        if (identity?.boxes_by_id?.[review.target_id]) meta.append(' 已确认是刚才搬运的同一件。');
+        for (const r of relations) {
+          const place = object(r.reference_id) + (r.relation === 'in' ? ' 内' : r.reference_id === 'table-position-A' ? '' : ' 上');
+          const position = r.relation === 'on' && r.reference_id !== 'table-position-A' ? '直接放在' : '在';
+          detail(target + ' ' + (r.value == null ? '未确认是否' : r.value ? '确认' : '未') + position + place + '。');
+        }
+        const change = review.transport_load_change;
+        if (change) detail('搬运时夹爪开度从 ' + change.baseline_position_counts + ' 变为 ' + change.position_counts + ' 计数。');
+      } else if (poses) {
+        result(object(poses.target_id) + ' → ' + object(poses.destination_id) + '，Responses 生成 ' + poses.generated_count + ' 个 6D 放置位姿。');
+        const plan = related('planning_complete')?.data;
         if (plan?.goalset_batches) {
-          lines.push('初筛通过 ' + plan.screened_indices.length + ' 个');
-          lines.push('批次 ' + plan.goalset_batches.map(group => '[' + group.join(', ') + ']').join(' → '));
-          lines.push('轨迹验证通过 #' + plan.candidate_index);
-          if (plan.unverified_indices.length) lines.push('未单独验证 #' + plan.unverified_indices.join('、#'));
+          const count = plan.screened_indices.count ?? plan.screened_indices.length;
+          meta.append(element('p', '', 'Agent 按高度扩展为 ' + poses.candidate_count + ' 个候选，' + count + ' 个通过初筛，cuRobo 选中候选 #' + plan.candidate_index + '。'));
+          detail('cuRobo 每批候选数　' + plan.goalset_batches.map(group => group.count ?? group.length).join('、'));
+          const unverified = plan.unverified_indices?.count ?? plan.unverified_indices?.length;
+          if (unverified) detail('其中 ' + unverified + ' 个候选未单独验证。');
         }
+        if (Number.isFinite(poses.wait_s)) detail('位姿在后台生成，开始放置规划后等待了 ' + poses.wait_s.toFixed(2) + ' 秒。');
+      } else if (event.data.purpose === 'compile_task') {
+        result('根据任务指令和三路相机图像识别物体，编排任务 Graph。');
+      } else if (call?.needs?.includes('station_review')) {
+        result('用验放后的新图像确认上一件是否已从 A 位取走，同时定位下一件。');
+      } else if (call?.skill === 'check_remaining_inputs') {
+        result('重新检查来源区还有没有待搬物体，并寻找下一件。');
+      } else if (event.data.purpose === 'verify_grasp_held') {
+        const grip = call?.answers?.object_held;
+        if (grip === 'empty' || grip === 'held') result(grip === 'empty' ? '空抓' : '夹爪持有物体');
       }
-      meta.textContent = lines.join('　');
-      if (call?.preconditions && call.expected_effects) {
-        const checks = factSummary(Object.keys(call.preconditions), call.preconditions);
-        const grip = event.data.purpose === 'verify_grasp_held' && call.answers?.object_held;
-        const answer = grip === 'empty' ? '验握结果　空抓' : grip === 'held' ? '验握结果　持物'
-          : '信息判明情况　' + factSummary(Object.keys(call.expected_effects), call.expected_effects, {}, true);
-        meta.append(element('br'), '前置条件　' + checks, element('br'), answer);
-        if (review?.relations) {
-          const facts = review.relations.map(r => {
-            const status = r.value === null ? '未知' : r.value ? '成立' : '不成立';
-            const relation = r.relation === 'in' ? ' 内' : ' 上';
-            return 'ID ' + review.target_id + ' 在 ID ' + r.reference_id + relation + '（' + status + '）';
-          });
-          meta.append(element('br'), '环境事实　' + facts.join('　'));
+      const census = state.events.find(item => {
+        const data = censusEvidence(item);
+        return data?.request_hash && data.request_hash === event.data.request_hash
+          && data.observation_id && data.observation_id === event.data.observation_id;
+      });
+      const reused = census?.invocation_id && census.invocation_id !== event.invocation_id
+        && state.events.some(item => item.invocation_id === census.invocation_id
+          && item.kind === 'skill_start' && item.title === 'check_remaining_inputs');
+      const caller = reused ? census.invocation_id : event.invocation_id;
+      const recovery = caller && episodes.find(item => item.entry.data.kind === 'observation'
+        && item.entry.data.fault_invocation_id === caller);
+      const survey = (reused || recovery) && sourceLabel(censusEvidence(census));
+      if (reused || recovery) {
+        const note = element('p', '', reused ? '清点余件复用了本次' + (review ? '验放' : '观测') + '结果。' : '');
+        if (survey) note.append(survey + '。');
+        if (recovery) {
+          const reason = recoveryReason(recovery);
+          const outcome = recoveryResult(recovery);
+          if (reason && reason !== survey) note.append(reason + '。');
+          if (outcome) note.append('恢复后' + outcome + '。');
+          const link = element('a', '', '查看观测恢复');
+          link.href = '#replay?' + new URLSearchParams({view: 'graph', run: state.runId, scope: recovery.id});
+          note.append(' ', link);
         }
+        meta.append(note);
+      }
+      if (identity) {
+        const matched = Object.keys(identity.boxes_by_id).filter(id => id !== review?.target_id);
+        if (matched.length) detail('还识别到 ' + matched.map(object).join('、') + '。');
+        const missing = identity.unbound_ids;
+        if (missing.length) detail('画面中未找到与 ' + missing.map(object).join('、') + ' 对应的物体。');
+        if (missing.count) detail('有 ' + missing.count + ' 件物体未找到对应的图像。');
+      }
+      if (call?.preconditions) detail('调用条件　' + factSummary(Object.keys(call.preconditions), call.preconditions));
+      if (call?.expected_effects) {
+        const fields = Object.keys(call.expected_effects);
+        const known = fields.filter(key => call.expected_effects[key] === true);
+        const unknown = fields.filter(key => call.expected_effects[key] !== true);
+        if (known.length) detail('已得到答案　' + factSummary(known));
+        if (unknown.length) detail('尚未确认　' + factSummary(unknown));
+      }
+      if (call?.skill) detail('调用方　' + call.skill);
+      if (details.childElementCount) {
+        details.prepend(element('summary', '', '查看判断依据和调用条件'));
+        meta.append(details);
       }
       updateUrl();
       if (!validFilePath(event.data.artifact) && !validFilePath(event.artifact)) {
@@ -647,7 +716,7 @@ export function mountReplayPage(root, parameters) {
         byId('observation-model-evidence').textContent = '调用事件已记录，原始请求与响应文件未归档。';
         return;
       }
-      void observationEvidence.show(state.runId, [event]);
+      void observationEvidence.show(state.runId, [event], {displayedSurvey: survey});
     };
     select.onchange = show;
     show();
@@ -660,7 +729,7 @@ export function mountReplayPage(root, parameters) {
     updateUrl();
     const events = event ? [event] : node.events;
     const model = event?.kind === 'vision_model_call' ? modelCallInfo(event) : null;
-    byId('node-title').textContent = model ? `${model.type} · ${model.purpose}` : event?.title ?? node.title;
+    byId('node-title').textContent = model ? `${model.type} · ${model.purpose}` : eventName(event?.title ?? node.title);
     byId('node-meta').textContent = `${node.callId ? `算法调用 ${node.callId}` : node.invocationId ? `调用 ${node.invocationId}` : `事件 ${events[0]?.id ?? '—'}`}${node.parentInvocationId ? ` · 父调用 ${node.parentInvocationId}` : ''} · ${events.length} 条记录`;
     const time = event ? event.t_s : node.startTime;
     byId('seek-node').hidden = !Number.isFinite(time);
@@ -694,7 +763,7 @@ export function mountReplayPage(root, parameters) {
       byId('node-artifacts').append(button);
     }
     if (!event && calls.length) {
-      byId('node-meta').textContent = `${Number.isFinite(node.duration) ? `阶段用时 ${node.duration.toFixed(2)} 秒 · ` : ''}下列为实际发生的技能调用`;
+      byId('node-meta').textContent = `${Number.isFinite(node.duration) ? `阶段用时 ${node.duration.toFixed(2)} 秒 · ` : ''}Skill 调用记录`;
       const list = element('div', 'skill-sequence');
       for (const call of calls.filter(item => item.invocationId)) {
         const button = element('button', 'stage-button', `${SKILL_LABELS[call.title] ?? call.title}${Number.isFinite(call.duration) ? ` · ${call.duration.toFixed(2)} 秒` : ''}`);
@@ -715,7 +784,7 @@ export function mountReplayPage(root, parameters) {
       objects.addEventListener('click', () => setView('visual'));
       byId('node-artifacts').append(objects);
     }
-    const inspect = element('button', 'button primary', '查看图片、SAM3 与抓取候选');
+    const inspect = element('button', 'button primary', '查看图片、SAM3 掩码与抓取候选');
     inspect.addEventListener('click', () => {
       inspect.disabled = true;
       evidence.show(state.runId, events).catch(showError).finally(() => { inspect.disabled = false; });
@@ -873,9 +942,7 @@ export function mountReplayPage(root, parameters) {
       if (state.playing) updateUrl();
       stopPlayback();
       window.clearTimeout(state.poll);
-      if (state.view === 'collision') {
-        collisionOperation++; collisionReplay?.dispose(); collisionReplay = null; renderedViews.delete('collision');
-      }
+      if (geometryViews[state.view]) clearGeometry();
     } else if (active) { scheduleRefresh(); renderActiveView(); }
   });
 
@@ -907,6 +974,7 @@ export function mountReplayPage(root, parameters) {
     observationEvidence.clear();
     policy.clear();
     releaseVideoFiles();
+    clearGeometry();
     state.runId = runId;
     state.manifest = null;
     state.selectedNode = null;
@@ -1027,6 +1095,7 @@ export function mountReplayPage(root, parameters) {
   }
 
   function clearDeletedReplay() {
+    clearGeometry();
     stopPlayback();
     releaseVideoFiles();
     window.clearTimeout(state.poll);
@@ -1129,7 +1198,7 @@ export function mountReplayPage(root, parameters) {
       canvas.height = Math.ceil(image.height * scale);
       canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
       const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-      if (!png) throw new Error('PNG 导出失败，请使用 SVG 导出。');
+      if (!png) throw new Error('PNG 导出失败，请改用 SVG 导出。');
       downloadBlob(png, `${filename}.png`);
     } finally { URL.revokeObjectURL(url); }
   }
@@ -1252,7 +1321,7 @@ export function mountReplayPage(root, parameters) {
       if (!active) {
         routeVersion++;
         stopPlayback(); window.clearTimeout(state.poll);
-        collisionOperation++; collisionReplay?.dispose(); collisionReplay = null; renderedViews.delete('collision');
+        clearGeometry();
       } else {
         scheduleRefresh();
         renderActiveView();

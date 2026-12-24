@@ -6,7 +6,6 @@ import numpy as np
 
 from ..memory.contracts import ObjectRecord, ProductRegistration, valid_product_creation, valid_timed_unpack, valid_unpack_input
 from ..runtime.diagnostics import DiagnosticError
-from ..robot.motion_sequence import CONTROLLER_DT_S, controller_points
 from ..robot.errors import joint_feedback_matches
 from ..workcell.unpack import vla_processing_effect, vla_unpack_configuration
 
@@ -63,6 +62,7 @@ class ProcessingSkills:
                        'destination_id': release.get('destination_id'), 'verified': True}
         work_area_id = self.task_progress.object_tasks.get(target, self.task_spec).work_area_ref
         if (context.get('holding') or verification.get('success') is not True
+                or verification.get('placement_outcome') != 'visually_confirmed'
                 or release.get('status') != 'released' or release.get('target_id') != target
                 or release.get('destination_id') != work_area_id or not work_area_id
                 or pending.get('target_id') != target or pending.get('destination_id') != work_area_id
@@ -81,7 +81,12 @@ class ProcessingSkills:
             raise ValueError('unpack_requires_selected_input_and_empty_hands')
         if spec.work_area_ref:
             release = self._verified_processing_release(context)
-            return {'table_release_feedback_id': release['release_feedback_id']}
+            review = self.task_progress.records[target].get('placement_review') or {}
+            proof = review.get('observed_input') or {}
+            if (review.get('status') != 'yes' or review.get('release_feedback_id') != release['release_feedback_id']
+                    or review.get('observation_id') != observation_id or review.get('request_hash') != proof.get('request_hash')):
+                raise ValueError('unpack_requires_current_table_evidence')
+            return {'table_release_feedback_id': release['release_feedback_id'], 'observed_input': copy.deepcopy(proof)}
 
         record = self.task_progress.records[target]
         proof = record.get('observed_support') or {}
@@ -97,80 +102,42 @@ class ProcessingSkills:
             raise ValueError('unpack_requires_current_input_observation')
         return {'observed_input': copy.deepcopy(proof)}
 
-    async def _released_input_on_table(self, context, staged, release_id):
-        from ..task_graph.decisions import JudgmentRequest
-
-        target = self.state['target_id']
-        question = JudgmentRequest(name='input_on_table', instructions=(
-            'Is the same pink package identified by the target reference now resting directly on the work table? '
-            'Use all current RGB views together. One clear wrist view can suffice. No fixed XY or orientation. '
-            'Answer yes only if both this identity and its support are clear. Answer no if this input is clearly '
-            'elsewhere or the table is visibly empty. Use unknown for occlusion, ambiguous identity, conflicting '
-            'views or insufficient coverage. A different pink package, a release receipt or an intended location '
-            'cannot establish presence.'))
-        from ..runtime.placement_review import PLACEMENT, placement_subject, record_review
-        from ..runtime.grounding import _check_capture
-
-        subject = placement_subject(self, context, staged)
-        from ..orchestration.visual_contracts import visual_needs
-        needs = visual_needs(self.registry, 'prepare_unpack')
-        run_id = self.run_id
-        answer = await self._judge_scene_conditions(context, [PLACEMENT, question], extra={
-            'verification_scope': 'unpack_input', 'target_id': target, 'release_feedback_id': release_id,
-            'needs': needs, 'subject': subject})
-        _check_capture(self, context, staged, run_id)
-        self.check_generation()
-        evidence = answer['evidence']
-        if (evidence.get('purpose') != 'verify_unpack_input' or not evidence.get('request_hash')
-                or evidence.get('observation_id') != staged['observation_id']
-                or sorted(evidence.get('camera_ids', ())) != ['1', '2', '3']
-                or self.state['target_id'] != target or self.state['generation'] != staged['generation']
-                or self._verified_processing_release(context)['release_feedback_id'] != release_id):
-            raise ValueError('unpack_response_binding_changed')
-        states = {answer['judgments'][name]['status'] for name in ('placement', 'input_on_table')}
-        status = 'no' if 'no' in states else 'unknown' if 'unknown' in states else 'yes'
-        record_review(self, context, staged, {'judgments': {'placement': {'status': status}},
-            'evidence': evidence}, needs)
-        return {'source': 'verify_unpack_input', 'target_id': target, 'release_feedback_id': release_id,
-                'generation': staged['generation'], 'observation_id': staged['observation_id'],
-                'request_hash': evidence['request_hash'], 'status': status}
-
     def _prepared_unpack_input(self, context):
         preparation = context.get('vla_pose_execution') or {}
         before = preparation.get('before_unpack') or {}
         binding = self._unpack_input(context, before.get('observation_id'))
         recorded = preparation.get('input_evidence') or {}
-        if 'table_release_feedback_id' in binding:
-            binding['observed_input'] = recorded.get('observed_input')
         target, generation = self.state['target_id'], self.state['generation']
         if (preparation.get('target_id') != target or preparation.get('generation') != generation
                 or recorded != binding or not valid_unpack_input(binding, target, generation, before.get('observation_id'))):
             raise ValueError('unpack_requires_completed_vla_pose')
         return binding
 
-    def _require_vla_preparation(self, context):
+    def _require_vla_preparation(self):
         config = vla_unpack_configuration()
         feedback = self.simulation.joint_feedback(self.state['generation'], refresh=True)
         if feedback.get('enable_state') != {'A': 0, 'B': 0} or feedback.get('active_commands'):
             raise ValueError('vla_preparation_disable_unconfirmed')
-        for arm, degrees in config['preparation_joints_deg'].items():
+        for arm in ('A', 'B'):
             actual = feedback.get('arms', {}).get(arm, {}).get('joints_rad')
-            if not joint_feedback_matches(actual, np.deg2rad(degrees)):
+            if not joint_feedback_matches(actual, np.deg2rad(config['preparation_joints_deg'][arm])):
                 raise ValueError('vla_preparation_pose_changed:' + arm)
 
     async def _prepare_unpack(self, context, input_mode):
-        binding = self._unpack_input(context, (context.get('observation') or {}).get('observation_id'))
+        staged = context['latest_capture']
+        binding = self._unpack_input(context, staged['observation_id'])
         released = 'table_release_feedback_id' in binding
         if input_mode != ('released' if released else 'observed'):
             raise ValueError('unpack_input_mode_mismatch')
         if released:
-            from ..runtime.recovery_view import empty_return_map
-            feedback = await asyncio.to_thread(self.simulation.joint_feedback, self.state['generation'], refresh=True)
-            staged = await empty_return_map(self, context, self.state['target_id'], 'vla_staged', feedback)
-            scene = self.spatial_memory.scene | {'return_after_place': True}
+            from ..runtime.recovery_view import publish_empty_return_map
+
+            if (not self._delivery_view_ready(context)
+                    or context['delivery_view'].get('next_capture_id') != staged['observation_id']
+                    or self._scene_capture_rejection(context, staged)):
+                raise DiagnosticError('unpack_reference_frame_incomplete', {'observation_id': staged['observation_id']})
         else:
             await self.verify_scene(context)
-            staged = context['latest_capture']
             scene = self.spatial_memory.scene
             frame = binding['observed_input']['observation_id']
             if (scene.get('mapping_strategy', {}).get('requested_scope') != 'global'
@@ -179,18 +146,8 @@ class ProcessingSkills:
                     or staged.get('observation_id') != frame or staged.get('generation') != self.state['generation']):
                 raise ValueError('unpack_requires_current_input_map')
             self.require_grasp_view(context, staged)
-            for key in ('pending_transfer', 'post_place_capture', 'post_place_verification_input', 'delivery_view'):
-                context.pop(key, None)
-        if (set(staged['views']) != {'1', '2', '3'} or any(
-                view.get('rgb') is None or (released and view.get('capture_time', 0) <= feedback['time'])
-                for view in staged['views'].values())):
+        if set(staged['views']) != {'1', '2', '3'} or any(v.get('rgb') is None for v in staged['views'].values()):
             raise DiagnosticError('unpack_reference_frame_incomplete', {'observation_id': staged['observation_id']})
-        if released:
-            context.setdefault('capture_epochs', {})[staged['observation_id']] = self.observation_epoch
-            await self.capture_observation(context, capture=staged)
-            self.record_observation(staged, 'before_unpack')
-            binding['observed_input'] = await self._released_input_on_table(
-                context, staged, binding['table_release_feedback_id'])
         proof = binding['observed_input']
         self.emit('unpack_input_observation', '核对本件粉色包装是否在桌面上', proof)
         if proof.get('status') != 'yes':
@@ -200,47 +157,53 @@ class ProcessingSkills:
                     'target_id': self.state['target_id'], 'details': proof}
         if not valid_unpack_input(binding, self.state['target_id'], self.state['generation'], staged['observation_id']):
             raise ValueError('unpack_requires_current_table_evidence')
+        if released:
+            # Update avoidance from the same head depth used for the verified handoff.
+            await publish_empty_return_map(self, context, self.state['target_id'], 'vla_staged', staged)
+            scene = self.spatial_memory.scene | {'return_after_place': True}
         before = {'observation_id': staged['observation_id'], 'generation': staged['generation'],
                   'session_id': staged['session_id'], 'time': staged['time'],
                   'bridge_instance_id': staged['bridge_instance_id'], 'geometry_revision': staged['geometry_revision'],
                   'rgb': {camera: view['rgb'] for camera, view in staged['views'].items()}}
-        if not released:
+        if released:
+            before['input_boxes'] = copy.deepcopy(self.task_progress.records[self.state['target_id']]['placement_review']['boxes'])
+        else:
             entity = context['observation']['scene_entities'][self.state['target_id']]
             proposal = entity.get('current_identity_proposal') or {}
             if (proposal.get('observation_id') != before['observation_id']
                     or proposal.get('generation') != before['generation'] or not proposal.get('boxes')):
                 raise ValueError('unpack_input_boxes_not_current')
             before['input_boxes'] = copy.deepcopy(proposal['boxes'])
-        observation = self.measured_state(context, motion_only=True)
         goals = vla_unpack_configuration()['preparation_joints_deg']
-        plan = await self.call_algorithm(self.algorithms.plan_dual_vla_motion,
-            observation, scene, goals, planning_settings=context['planning_settings'])
-        feedback = self.simulation.robot_snapshot()
-        paths = {}
-        for arm in ('A', 'B'):
-            path = np.asarray(plan['paths'][arm], float)
-            current = feedback['arms'][arm]['joints_rad']
-            if not joint_feedback_matches(current, path[0]):
-                raise ValueError('vla_pose_trajectory_start_changed')
-            paths[arm] = controller_points(np.vstack((current, path)), plan['dt']).tolist()
-        await self.call_algorithm(self.algorithms.validate_dual_observation,
-            self.measured_state(context), scene, paths, planning_settings=context['planning_settings'])
-        result = await self.execution_stage(context, 'vla_pose_AB', self.motor,
-            self.simulation.execute_dual_trajectory, paths, CONTROLLER_DT_S)
-        self._require_vla_preparation(context)
-        context['vla_pose_execution'] = {'execution': result, 'target_id': self.state['target_id'],
+        plans, moves = await self._move_to_vla_start(context, scene, goals)
+        for key in ('pending_transfer', 'post_place_capture', 'post_place_verification_input', 'delivery_view',
+                    '_release_depth_evidence'):
+            context.pop(key, None)
+        context['vla_pose_execution'] = {'execution': moves, 'target_id': self.state['target_id'],
             'input_evidence': binding, 'generation': self.state['generation'],
             'goal_joints_deg': goals, 'before_unpack': before}
         self.state['facts'].update(observation_pose_ready=False, grasp_view_ready=False, observation_map_ready=False,
             observed=False, views_ready=False, scene_ready=False)
-        return {'success': True, 'plan': plan, 'execution': result, 'rgbd_remapped': released,
+        return {'success': True, 'plan': plans, 'execution': moves, 'rgbd_remapped': released,
                 'goal_joints_deg': goals, 'input_evidence': binding}
+
+    async def _move_to_vla_start(self, context, scene, goals):
+        await self.verify_scene(context)
+        observation = self.measured_state(context, motion_only=True)
+        targets = {arm: np.deg2rad(goals[arm]) for arm in ('A', 'B')}
+        plan = await self.call_algorithm(self.algorithms.plan_dual_observation_motion,
+            observation, scene, targets, planning_settings=context['planning_settings'])
+        if any(not joint_feedback_matches(plan['paths'][arm][-1], target) for arm, target in targets.items()):
+            raise ValueError('vla_pose_trajectory_goal_mismatch')
+        execution = await self.dispatch_observation_path(context, scene, plan, 'vla_pose_AB', goals=targets)
+        self._require_vla_preparation()
+        return {'AB': plan}, {'AB': execution}
 
     async def _vla_unpack(self, context):
         binding = self._prepared_unpack_input(context)
         if context.get('processing_action'):
             raise ValueError('processing_action_already_dispatched')
-        self._require_vla_preparation(context)
+        self._require_vla_preparation()
         self.check_generation()
         step = self.state.get('current_step')
         if step is not None:
@@ -265,7 +228,7 @@ class ProcessingSkills:
         self.spatial_memory.invalidate([self.state['target_id']])
         self.state['facts'].update(vla_pose_ready=False, pink_on_table=False, scene_ready=False,
                                    scene_available=False, observation_map_ready=False)
-        self.emit('base_vla_completed', 'VLA 策略已结束，等待拆包验收', receipt)
+        self.emit('base_vla_completed', 'VLA 已停机，等待在当前位置验收拆包', receipt)
         return {'success': True, 'receipt': receipt, 'unpack_pending': True}
 
     def _stopped_unpack(self, context):
@@ -290,17 +253,17 @@ class ProcessingSkills:
 
     async def _verify_unpack(self, context):
         from ..memory.objects import restored_object_record
-        from ..runtime.grounding import prepare_grounding
+        from ..runtime.grounding import prepare_grounding, review_followup
 
         action, binding, before = self._stopped_unpack(context)
         target, generation = self.state['target_id'], self.state['generation']
         receipt = action['provenance']
         feedback = await asyncio.to_thread(self.simulation.joint_feedback, generation, refresh=True)
         if (not feedback.get('arms_idle') or feedback.get('active_commands') or feedback.get('readiness_errors')
-                or feedback.get('session_id') != receipt['expected_session_id']):
+                or feedback.get('session_id') != receipt['expected_session_id'] or feedback.get('generation') != generation):
             raise DiagnosticError('unpack_stop_feedback_unconfirmed', {'process_id': action['process_id']})
         after_time = max(feedback['time'], receipt['post_stop_sample_mono_us'] / 1e6)
-        self.emit('unpack_visual_start', '采集策略结束后的三图，验收拆包效果', {
+        self.emit('unpack_visual_start', '采集停机后的同步三图，验收拆包效果', {
             'target_id': target, 'action_id': action['action_id'], 'after_time': after_time})
         capture = await self.capture_observation(context, after_time=after_time)
         if (capture.get('generation') != generation or capture['observation_id'] == before.get('observation_id')
@@ -311,18 +274,23 @@ class ProcessingSkills:
                 or any(view.get('capture_time', 0) <= after_time for view in capture['views'].values())):
             raise DiagnosticError('unpack_verification_frame_stale', {'observation_id': capture.get('observation_id')})
         self.record_observation(capture, 'verify_unpack')
+        view = {'source': 'policy_stop', 'action_id': action['process_id'], 'generation': generation,
+                'session_id': capture['session_id'], 'feedback_time': after_time,
+                'epoch': self.observation_epoch, 'next_capture_id': capture['observation_id']}
         pending = {'input_entity_id': target, 'process_id': action['process_id'], 'generation': generation,
-                   'before_unpack': before}
-        task = self.task_progress.object_tasks.get(target, self.task_spec)
-        final_processing = not task.destination_ref
-        survey_source = final_processing and self.task_spec.scope == 'all'
-        visual = await prepare_grounding(self, context, capture, scene_only=not survey_source,
-                                         next_input=survey_source, unpack_check=pending)
+                   'before_unpack': before, 'action_view': view}
+        pending.update(review_followup(self, target, processing=action['processing_skill']))
+        outstanding = pending['review_context']['outstanding_if_verified']
+        if outstanding.get('destination_id'):
+            pending['transfer_destination_id'] = outstanding['destination_id']
+        locate = pending['next_input']
+        visual = await prepare_grounding(self, context, capture, scene_only=not locate,
+                                         next_input=locate, unpack_check=pending)
         visual.update(input_entity_id=target, owner_id=self.run_id, process_id=action['process_id'])
         self.emit('unpack_visual_result', 'Responses 拆包视觉验收与产物定位', visual)
-        if visual['verdict'] == 'NOT_UNPACKED':
+        if visual['verdict'] == 'FAIL':
             raise DiagnosticError('unpack_visual_not_completed', visual)
-        if visual['verdict'] != 'UNPACKED' or not visual['product_group'] or not visual['boxes']:
+        if visual['verdict'] != 'PASS' or not visual['product_group'] or not visual['boxes']:
             raise DiagnosticError('unpack_visual_unconfirmed', {**visual, 'status': 'unknown'})
 
         self.check_generation()
@@ -341,27 +309,18 @@ class ProcessingSkills:
                 group['history'] = product['id']
         self.emit('product_created', '拆包已视觉确认，黑色 CAD 产物已登记', {
             **copy.deepcopy(product['creation_evidence']), 'product_entity': copy.deepcopy(product)})
-        for key in ('pending_transfer', 'post_place_capture', 'post_place_verification_input', 'delivery_view'):
-            context.pop(key, None)
-        # A final return, if requested by the root, can use this same post-action exposure.
-        release_area = None
-        if final_processing and action.get('table_release_feedback_id'):
-            release_area = {'action': action, 'release': context['place_verification']['visual_evidence'],
-                            'endpoint': context['release_endpoint_evidence']}
         self.reset_transfer(context)
         context['pending_unpack_product'] = {'id': product['id'], 'input_entity_id': target,
             'process_id': action['process_id'], 'generation': generation, 'associated_frame': capture['observation_id'],
             'request_hash': visual['request_hash']}
-        if final_processing:
-            context['delivery_view'] = {
-                'source': 'post_process', 'process_id': action['process_id'], 'processed_input_id': target,
-                'epoch': self.observation_epoch, 'generation': generation, 'session_id': capture['session_id'],
-                'feedback_time': after_time, 'next_capture_id': capture['observation_id']}
-            if release_area:
-                context['unpack_release'] = release_area
+        if not outstanding:
+            context['delivery_view'] = {**view, 'processed_input_id': target, 'process_id': action['process_id'],
+                'review_observation_id': capture['observation_id'], 'request_hash': visual['request_hash']}
+            if pending['questions']:
+                context['placement_conditions_result'] = answer['task_conditions']
         self.state['target_id'] = product['id']
         self.state['facts'].update(grasp_view_ready=False, observation_map_ready=False,
-                                   observed=False, scene_available=False, needs_place=not final_processing)
+                                   observed=False, scene_available=False, needs_place=bool(outstanding.get('destination_id')))
         return {'success': True, 'product_id': product['id'], 'output_entity_id': product['id'],
                 'input_entity_id': target, 'process_id': action['process_id'],
                 'completion_method': 'responses_visual_verification', 'visual_evidence': visual}

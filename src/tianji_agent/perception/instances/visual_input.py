@@ -7,6 +7,8 @@ from io import BytesIO
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from ...robot.contracts import WRIST_CAMERAS
+
 CAMERA_ROLES = {'1': 'right wrist, arm B', '2': 'left wrist, arm A', '3': 'head'}
 
 
@@ -138,7 +140,7 @@ def subject_detail_content(capture, camera, label, mask, *, role='current'):
 
 def gripper_detail_content(capture, arm):
     """Camera-calibrated close view of the hand; no object identity is assumed."""
-    camera = {'A': '2', 'B': '1'}[arm]
+    camera = WRIST_CAMERAS[arm]
     view = capture.get('views', {}).get(camera, {})
     tcp = capture.get('arms', {}).get(arm, {}).get('tcp')
     if tcp is None or any(key not in view for key in ('rgb', 'T_world_camera', 'intrinsics')):

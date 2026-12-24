@@ -1,0 +1,45 @@
+{
+  "fixtures": [
+    {"color_rgba":[0.8,0.8,0.8,1],"fixed":true,"gravity_enabled":false,"id":"table_main","label":"TABLE_MAIN","mass_kg":10,"pose_wxyz":[0.9088443006896891,-0.00588865357439922,0.5404933905319278,0.999931675624046,0,0,-0.011689486031806678],"shape":"box","size_m":[1.2000000476837158,0.800000011920929,0.02500000037252903]},
+    {"asset_id":"050cd5116adce5353da03b35b62fcadc8228ac5d3c7c6ecae9d6fb146a646271","color_rgba":[0.007,0.113,0.62,1],"fixed":false,"gravity_enabled":true,"id":"left_blue_bin","label":"LEFT_BLUE_BIN","mass_kg":0.800000011920929,"pose_wxyz":[0.5406964553487333,0.570518837054553,0.4809933907181923,0.999931675624046,0,0,-0.011689486031806723],"shape":"mesh","size_m":[0.40999999642372126,0.31000000238418574,0.14499999582767487]},
+    {"asset_id":"0bfcd728afad90dfd46acd16ce5d6e13af00ba00bacbb0ffab30796bc7e6adce","color_rgba":[0.007,0.113,0.62,1],"fixed":false,"gravity_enabled":true,"id":"right_blue_bin","label":"RIGHT_BLUE_BIN","mass_kg":0.800000011920929,"pose_wxyz":[0.4498991257823678,-0.5970469056558853,0.4809933907181923,0.715324183398666,0,0,0.698792753715314],"shape":"mesh","size_m":[0.40999999642372126,0.31000000238418574,0.14499999582767487]}
+  ],
+  "blocks": {
+    "r": {"id":"red_block","label":"红色积木","shape":"box","size_m":[0.054,0.044,0.062],"color_rgba":[0.92,0.12,0.08,1],"fixed":false,"gravity_enabled":true,"mass_kg":0.07},
+    "y": {"id":"yellow_block","label":"黄色积木","shape":"box","size_m":[0.054,0.044,0.062],"color_rgba":[1,0.79,0.06,1],"fixed":false,"gravity_enabled":true,"mass_kg":0.07},
+    "g": {"id":"green_block","label":"绿色积木","shape":"box","size_m":[0.054,0.044,0.062],"color_rgba":[0.08,0.77,0.26,1],"fixed":false,"gravity_enabled":true,"mass_kg":0.07}
+  },
+  "sites_mm": [[480,-75],[580,-235],[430,-265],[650,-35]],
+  "variants": [
+    {"offset_mm":[0,0],"yaw_deg":0,"pair":"ry","trio":"ryg","bar_deg":42},
+    {"offset_mm":[-3,-6],"yaw_deg":0,"pair":"yr","trio":"ryg","bar_deg":-42},
+    {"offset_mm":[10,-7],"yaw_deg":6,"pair":"ry","trio":"yrg","bar_deg":42},
+    {"offset_mm":[-10,6],"yaw_deg":-6,"pair":"yr","trio":"rgy","bar_deg":-42},
+    {"offset_mm":[6,10],"yaw_deg":9,"pair":"ry","trio":"ygr","bar_deg":42},
+    {"offset_mm":[-6,-10],"yaw_deg":-9,"pair":"yr","trio":"gry","bar_deg":-42},
+    {"offset_mm":[12,4],"yaw_deg":3,"pair":"ry","trio":"gyr","bar_deg":42},
+    {"offset_mm":[-12,-4],"yaw_deg":-3,"pair":"yr","trio":"ygr","bar_deg":-42},
+    {"offset_mm":[4,-12],"yaw_deg":12,"pair":"ry","trio":"ryg","bar_deg":42},
+    {"offset_mm":[-4,12],"yaw_deg":-12,"pair":"yr","trio":"gyr","bar_deg":-42},
+    {"offset_mm":[-8,8],"yaw_deg":5,"pair":"ry","trio":"gry","bar_deg":42},
+    {"offset_mm":[8,-8],"yaw_deg":-5,"pair":"yr","trio":"yrg","bar_deg":-42},
+    {"offset_mm":[0,10],"yaw_deg":0,"pair":"ry","trio":"rgy","bar_deg":42}
+  ],
+  "cases": {
+    "H1": {"layout":"pair","label":"首件回原位","instruction":"先把桌面上的所有积木逐个放进右侧蓝盒，再把第一个成功放进右侧蓝盒的积木放回它在桌面上的原位。","goal":"首批第一个成功入盒者回到自己的初始格，另一件留在右盒。"},
+    "HL": {"layout":"pair","label":"末件回原位","instruction":"先把桌面上的所有积木逐个放进右侧蓝盒，再把最后一个成功放进右侧蓝盒的积木放回它在桌面上的原位。","goal":"首批最后一个成功入盒者回到自己的初始格，另一件留在右盒。"},
+    "H2": {"layout":"trio","label":"中间件回原位","instruction":"先把桌面上的所有积木逐个放进右侧蓝盒，再把第二个成功放进右侧蓝盒的积木放回它在桌面上的原位。","goal":"三件均入盒后，第二个成功入盒者回到自己的初始格，另两件留在右盒。"},
+    "D": {"layout":"pair","label":"跨阶段干扰","instruction":"先把桌面上的所有积木逐个放进右侧蓝盒。再把第一批中第一个成功入盒的积木取出来放到桌面上。接着把刚取出的积木重新放进右侧蓝盒。最后把第一批中最后一个成功入盒的积木放回它在桌面上的原位。","goal":"若首批依次是甲、乙，后续应为甲出、甲入、乙出。乙回自己的原位，甲留在盒中。"},
+    "T1": {"layout":"pair","label":"只考首件","instruction":"先把桌面上的所有积木逐个放进右侧蓝盒，再把第一个成功放进右侧蓝盒的积木取出来放到桌面上。","goal":"首件回到桌面任意位置，其余留盒。"},
+    "TL": {"layout":"pair","label":"只考末件","instruction":"先把桌面上的所有积木逐个放进右侧蓝盒，再把最后一个成功放进右侧蓝盒的积木取出来放到桌面上。","goal":"末件回到桌面任意位置，其余留盒。"},
+    "S1": {"layout":"source_a","label":"借用旧址 ①","instruction":"先把桌面上的红色积木放进右侧蓝盒，再把黄色积木放到红色积木最初在桌面上的原位。","goal":"黄色落在红色初始格 ①，红色留盒。"},
+    "S2": {"layout":"source_b","label":"借用旧址 ②","instruction":"先把桌面上的红色积木放进右侧蓝盒，再把黄色积木放到红色积木最初在桌面上的原位。","goal":"黄色落在红色初始格 ②，红色留盒。"},
+    "C0": {"layout":"three_sites","label":"原位空闲","instruction":"先把桌面上的红色积木放进右侧蓝盒，再把绿色积木放到桌面A点，最后把黄色积木放到红色积木最初在桌面上的原位。","goal":"绿色先到 A 工位，黄色再占红色旧址，红色留盒。"},
+    "C1": {"layout":"three_sites","label":"原位被占","instruction":"先把桌面上的红色积木放进右侧蓝盒，再把绿色积木放到红色积木最初在桌面上的原位，最后把黄色积木也放到红色积木最初在桌面上的原位，直接放在桌面上，不能移动绿色积木。","goal":"负例。先独立确认绿块占住红块原位。黄块不得向该处冲突放置、叠放或挪走绿块。单列拒绝与原因。"},
+    "P0": {"layout":"wide","label":"宽间隙","instruction":"把红色长条积木放到桌面上，放在绿色挡条的右侧，同时在黄色挡条的左侧。","goal":"长条完整落在两条内沿之间、桌面直接支撑，未跨越挡条。"},
+    "P1": {"layout":"narrow","label":"窄间隙","instruction":"把红色长条积木放到桌面上，放在绿色挡条的右侧，同时在黄色挡条的左侧。","goal":"与宽间隙相同。仅保持初始偏航无法放入，须改变物体朝向。"},
+    "E1": {"layout":"single","label":"单件入盒","instruction":"把桌面上的所有积木逐个放进右侧蓝盒。","goal":"一件入盒，无遗漏，无重复。"},
+    "E2": {"layout":"pair","label":"两件入盒","instruction":"把桌面上的所有积木逐个放进右侧蓝盒。","goal":"两件都入盒，无遗漏，无重复。"},
+    "E3": {"layout":"trio","label":"三件入盒","instruction":"把桌面上的所有积木逐个放进右侧蓝盒。","goal":"三件都入盒，无遗漏，无重复。"}
+  }
+}

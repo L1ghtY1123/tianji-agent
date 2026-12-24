@@ -73,10 +73,9 @@ def mask_candidates(view, valid, camera, hint, rows, segment_query, capture, att
             score = float(proposal['score'])
             if not np.isfinite(score) or not 0 <= score <= 1:
                 raise ValueError('invalid_sam3_score')
-            clipped = any(side.any() for side in (mask[0], mask[-1], mask[:, 0], mask[:, -1]))
             found.append({'sam3_area_px': area_px, 'mask': depth_mask,
                 'silhouette_mask': mask, 'raw_sam3_mask': raw,
-                'sparse_depth': bool(sparse), 'score': score, 'fraction': count / int(mask.sum()), 'count': count, 'clipped': clipped,
+                'sparse_depth': bool(sparse), 'score': score, 'fraction': count / int(mask.sum()), 'count': count,
                 'prompt': prompt, 'retrieval_sources': [source]})
     # Text retrieval and neighboring boxes can return the same instance in this image.
     distinct = []

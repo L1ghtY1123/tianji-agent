@@ -2,8 +2,8 @@
   "id": "move_to_observe",
   "preconditions": ["no_held_target", "return_map"],
   "expected_effects": ["observation_pose"],
-  "call_when": "左盒粉件到 A 点演示的每次释放、初次空选复核或任务终态要求观测位，或当前视角无法核实必要事实时调用。已取得当前到位与全开证据就跳过。",
-  "description": "Check both arms against the configured observation pose. Join measured starts smoothly, then check both synchronized paths for joint and wrist limits. With empty hands and a current map, execute a collision-checked return only if a joint differs by more than three degrees. After arrival, collision-check and open any gripper that is not fully open. Require fresh Base measurements at least 10000 on both sides before completing the return, even if neither arm moved.",
+  "call_when": "实测尚未到观测位，且即将进入 demo、根任务收尾或授权补观测时才空手回位。入口准备与授权的观测恢复同样要有有效避障图。禁止持物回位。",
+  "description": "每段以 cuRobo 原始 q、v、a 和 dt 做一次五次 Hermite 插值。Agent 和 Base 保留全部点及顺序，核对起点、关节限制和碰撞后原样下发。单臂及双臂回位都按双爪全开建模。仅空手双臂关节规划耗尽且原图两端通过硬检查时，以独立双臂规划器复核一次。固定恢复也必须核对空手、有效回位图、运动回执与实测到位效果。持物规划失败不能触发回位。Compare each arm with its configured observation pose. Move only arms with a joint error greater than 1 degree. Check the measured start, joint and wrist limits, and collisions. Use the same 1 degree per-joint arrival tolerance as grasp and place. After arrival, collision-check and open any gripper that is not fully open. Require fresh Base measurements at least 10000 on both sides before completing the return, even if neither arm moved.",
   "inputs": [
     "current_robot_feedback",
     "latest_collision_scene",
@@ -19,7 +19,7 @@
   "provides": [
     "observation_pose_ready"
   ],
-  "capability": "Use a current return map. Verify both arms at observation, then open any gripper below full opening and confirm both at least 10000. Acquire a new grasp view separately.",
+  "capability": "After release or VLA stop, require the matching local map with workspace_environment enabled. Confirm both arms are stationary and disabled, each joint is within 1 degree of its configured angle, and both grippers are open. A review after motion requires a fresh triplet.",
   "outputs": [
     "viewpoint",
     "observation_view",
@@ -31,7 +31,7 @@
     "precondition_not_satisfied",
     "missing_measurement_or_evidence",
     "service_or_execution_failure",
-    "observation_release_evidence_insufficient"
+    "observation_return_evidence_insufficient"
   ],
   "invalidates_observation": true,
   "planning_effects": {

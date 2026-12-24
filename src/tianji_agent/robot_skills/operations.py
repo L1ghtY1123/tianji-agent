@@ -5,6 +5,7 @@ import copy
 import numpy as np
 
 from ..planning.services import AlgorithmError
+from ..planning.place import OBJECT_POLICY
 from ..planning.grasp.sampling import (
     grasp_input_identity,
     round_evidence,
@@ -124,9 +125,21 @@ class RobotOperations(ProcessingSkills, Runner):
         return {**result, "sampling_evidence": copy.deepcopy(context["sampling_evidence"])}
 
     @staticmethod
+    def grasp_sampling_limit(context):
+        pool = context.get('generated_grasps') or {}
+        ordinary = (context.get('placement_zone') or {}).get('policy') == OBJECT_POLICY
+        return 2 if ordinary and pool.get('graspgen_input_source') else 1
+
+    def grasp_generation_input(self, context):
+        observation = context['observation']
+        return (self.state['target_id'], observation['generation'], observation['observation_id'],
+                (context.get('_observation_analysis') or {}).get('key'),
+                self.spatial_memory.object_geometry_revision, digest(context['planning_settings']))
+
+    @staticmethod
     def _grasp_generation_result(generated):
         return {key: generated[key] for key in ('target_id', 'observation_id', 'tcp_frame',
-                'raw_candidate_count', 'candidate_count', 'candidate_preparation')}
+                'sampling_round', 'raw_candidate_count', 'candidate_count', 'candidate_preparation')}
 
     async def filter_bound_grasps(self, context, observation):
         binding = self.motion_plan_binding(context, observation=observation)
@@ -135,7 +148,7 @@ class RobotOperations(ProcessingSkills, Runner):
                 or generated['generation'] != observation['generation']):
             raise AlgorithmError('stale generated grasp pool', code='planning_stale_evaluation')
         grasps = await self.call_algorithm(self.algorithms.filter_grasp_poses,
-            generated, binding.arm, context['planning_settings'], observation=observation)
+            generated, binding.arm, self._grasp_settings(context), observation=observation)
         self.check_generation()
         binding.require_current(self.motion_plan_binding(context))
         context['grasp_sampling_input'] = {'binding': binding, 'input': grasp_input_identity(grasps)}
@@ -146,15 +159,14 @@ class RobotOperations(ProcessingSkills, Runner):
         sampling_input = context['grasp_sampling_input']
         grasps = context['grasps']
         scene = self.spatial_memory.scene
-        settings = context['planning_settings']
-        sampling_round = 1
+        settings = self._grasp_settings(context)
+        sampling_round = grasps['sampling_round']
 
         def check_current():
             self.check_generation()
             sampling_input['binding'].require_current(self.motion_plan_binding(context))
         check_current()
-        if (grasps.get('sampling_round') != sampling_round
-                or sampling_input['input'] != grasp_input_identity(grasps)):
+        if sampling_input['input'] != grasp_input_identity(grasps):
             raise AlgorithmError('grasp_pool_changed_or_already_spent', code='planning_stale_evaluation')
         if grasps['candidates']:
             evaluations = await self.evaluate_grasp_candidates(snapshot, target, arm, context)
@@ -166,7 +178,7 @@ class RobotOperations(ProcessingSkills, Runner):
         else:
             evaluation = {'valid_candidates': [], 'tested_count': 0}
         record = round_evidence(grasps, evaluation, sampling_round)
-        evidence = {'rounds': [record], 'maximum_sampling_rounds': 1, 'arm': arm,
+        evidence = {'rounds': [record], 'maximum_sampling_rounds': self.grasp_sampling_limit(context), 'arm': arm,
                     'target_id': target, 'scene_token': scene['scene_token'],
                     'total_requested_candidate_count': record['requested_candidate_count'],
                     'total_tested_count': record['tested_count'],
@@ -242,9 +254,7 @@ class RobotOperations(ProcessingSkills, Runner):
             analysis = (context.get('_observation_analysis') or {}).get('key')
             if analysis and context.get('capture_epochs', {}).get(observation['observation_id']) != getattr(self, 'observation_epoch', None):
                 raise ValueError('grasp_view_changed')
-            # The graph's generation node always requests round one. Recovery has a new measured frame.
-            generation_input = (target, observation['generation'], observation['observation_id'], analysis,
-                self.spatial_memory.object_geometry_revision, digest(context['planning_settings']))
+            generation_input = self.grasp_generation_input(context)
             generated = context.get('generated_grasps')
             same_pool = bool(analysis and generated and context.get('_grasp_generation_input') == generation_input)
             if skill == 'filter_grasp_poses':
@@ -257,8 +267,8 @@ class RobotOperations(ProcessingSkills, Runner):
                     self.emit('grasp_computation_reused', '复用同一候选池的姿态筛选结果',
                               {'skill': skill, 'target_id': target, 'observation_id': observation['observation_id']})
                     return context['grasps']
-            elif same_pool:
-                self.emit('grasp_computation_reused', '复用当前物体的首轮抓姿候选',
+            elif same_pool and (self.state['current_step'].get('trigger') or {}).get('kind') != 'planning':
+                self.emit('grasp_computation_reused', '复用当前物体的抓姿候选',
                           {'skill': skill, 'target_id': target, 'observation_id': observation['observation_id']})
                 return self._grasp_generation_result(generated)
 
@@ -270,7 +280,7 @@ class RobotOperations(ProcessingSkills, Runner):
                 context.pop('generated_grasps', None)
                 generated = await self.call_algorithm(self.algorithms.generate_grasps, observation, target,
                     planning_settings=context['planning_settings'],
-                    sampling_round=1, report_progress=True)
+                    sampling_round=generated['sampling_round'] + 1 if same_pool else 1, report_progress=True)
                 self.check_generation()
                 if (target != self.state['target_id'] or generated.get('target_id') != target
                         or generated['observation_id'] != context['observation']['observation_id']

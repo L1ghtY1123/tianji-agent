@@ -6,27 +6,28 @@ import { archiveEntityName } from './replay-objects.js';
 const PURPOSES = {
   description_instance: '初始描述绑定', physical_instance: '额外物体确认',
   object_held: '夹持检查', held_object_is_target: '持物目标身份',
-  scene_identity_and_roles: '跨视角分组、原件和任务角色判定',
-  locate_and_assign_instances: '当前框、实例身份与任务角色',
-  current_camera_boxes: '当前三相机框选', compile_task: '首帧任务编排与场景定位',
+  scene_identity_and_roles: '识别物体并匹配任务目标', update_object_memory: '更新物体记忆',
+  locate_and_assign_instances: '定位物体并确认身份', current_camera_boxes: '在三路图像中框出物体',
+  compile_task: '初始编排', evaluate_graph_condition: '检查分支条件', verify_task_visual_conditions: '检查额外视觉要求',
+  verify_unpack_input: '检查拆包前的位置', verify_placement_location: '验放', unpack_return_hands: '检查回位前的夹爪状态',
   current_instance_correspondence: '跨相机掩码对应', instance_temporal: '跨时刻实例对应',
   instance_archive: '历史档案身份恢复', instance_novelty: '新实例确认',
-  initialize_objects: '登记初始实例与任务图', associate_objects: '关联当前观测与时间记忆',
+  initialize_objects: '登记初始实例与 Graph', associate_objects: '关联当前观测与时间记忆',
   associate_completed_objects: '核对已放置物体的身份',
   verify_release_result: '确认放置与松爪', verify_unpacking: '确认拆包产物',
-  judge_predicate: '单个视觉条件', verify_placement: '放置效果核验', propose_object_poses: '物体放置位姿', verify_placement_conditions: '放置与附加视觉条件', verify_grasp_held: '腕图验握',
+  judge_predicate: '单个视觉条件', verify_placement: '放置效果核验', propose_object_poses: '生成放置位姿', verify_placement_conditions: '放置与附加视觉条件', verify_grasp_held: '腕图验握',
   verify_right_bin_drop: '确认目的地投放',
   verify_bin_drop: '确认物体入盒', semantic_judgments: '核验任务条件', task_completion: '核验最终完成条件',
 };
 const STATUS_NAMES = { complete: '完成', failed: '失败', warning: '需关注', incomplete: '未记录结束', recorded: '已记录', cancelled: '已取消' };
 const PHASES = {
-  observe: ['Scan', 'observe_scene', 'observe', 'bind_objects'],
-  global_map: ['Global Map', 'global_map'],
-  local_map: ['Local Map', 'local_map'],
-  grasp: ['Grasp', 'identify_target', 'identify_destination', 'choose_arm', 'build_scene', 'generate_grasps', 'filter_grasp_poses', 'evaluate_arms', 'plan_grasp', 'plan_grasp_and_place', 'execute_approach', 'execute_grasp', 'close_gripper', 'execute_lift', 'verify_grasp'],
-  place: ['Place', 'plan_place', 'execute_place', 'verify_release', 'verify_placement', 'verify_place', 'observe_result'],
-  unpack: ['Unpack', 'prepare_unpack', 'vla_unpack', 'verify_unpack'],
-  return: ['Return to View', 'move_to_observe'],
+  observe: ['观测', 'observe_scene', 'observe', 'bind_objects'],
+  global_map: ['全局建图', 'global_map'],
+  local_map: ['局部建图', 'local_map'],
+  grasp: ['抓取', 'identify_target', 'identify_destination', 'choose_arm', 'build_scene', 'generate_grasps', 'filter_grasp_poses', 'evaluate_arms', 'plan_grasp', 'plan_grasp_and_place', 'execute_approach', 'execute_grasp', 'close_gripper', 'execute_lift', 'verify_grasp'],
+  place: ['放置', 'plan_place', 'execute_place', 'verify_release', 'verify_placement', 'verify_place', 'observe_result'],
+  unpack: ['拆包', 'prepare_unpack', 'vla_unpack', 'verify_unpack'],
+  return: ['回观测位', 'move_to_observe'],
   system: ['任务记录'],
 };
 
@@ -63,10 +64,24 @@ export function modelCallInfo(event) {
   const questionName = (data.request?.questions ?? data.questions)?.[0]?.name;
   let purpose = PURPOSES[questionName] ?? PURPOSES[data.purpose] ?? data.purpose ?? '用途未归档';
   if (type === 'Decisions' && data.purpose === 'initialize_objects') purpose = '核对分割提议与实例记忆';
-  if (type === 'Responses' && data.model_call?.trigger) purpose = data.model_call.trigger;
-  if (type === 'Responses' && data.missing_required_subjects?.length) purpose = '首帧必需物体可见性';
+  if (type === 'Responses' && ['locate_and_assign_instances', 'scene_identity_and_roles'].includes(data.purpose)) {
+    purpose = data.model_call?.needs?.includes('station_review') ? '核对 A 位与下一件'
+      : SKILL_LABELS[data.model_call?.skill] ?? purpose;
+  }
+  if (type === 'Responses' && data.missing_required_subjects?.length) purpose = '首帧未看到任务物体';
   return { type, purpose, elapsed: data.elapsed_s,
     failed: Boolean(data.error) || (Number.isFinite(data.http_status) && data.http_status >= 400) };
+}
+
+export function responseLink(document, runId, event, {prefix, reused} = {}) {
+  const {purpose, elapsed, failed} = modelCallInfo(event);
+  const link = document.createElement('a');
+  link.href = '#replay?' + new URLSearchParams({view: 'observations', run: runId,
+    observation: event.data.observation_id ?? 'request-' + event.id, call: event.id});
+  link.textContent = reused ? '复用' + purpose + '结果 #' + event.id
+    : [prefix, purpose, '#' + event.id, Number.isFinite(elapsed) && elapsed.toFixed(2) + ' 秒',
+    failed && '请求失败'].filter(Boolean).join(' · ');
+  return link;
 }
 
 export function buildReplayStages(graph) {
@@ -105,7 +120,8 @@ export function buildReplayStages(graph) {
     if (stage.phase === 'unpack') {
       const visual = stage.events.findLast(event => event.kind === 'unpack_visual_result')?.data;
       if (visual) {
-        const titles = { UNPACKED: '拆包视觉验收通过', NOT_UNPACKED: '拆包未完成', UNKNOWN: '拆包视觉证据不足' };
+        const titles = { PASS: '拆包视觉验收通过', FAIL: '拆包未完成', REOBSERVE: '拆包需要补观测',
+          UNPACKED: '拆包视觉验收通过', NOT_UNPACKED: '拆包未完成', UNKNOWN: '拆包视觉证据不足' };
         stage.title = titles[visual.verdict] ?? stage.title;
       }
     }
@@ -113,7 +129,7 @@ export function buildReplayStages(graph) {
       const progress = graph.events.findLast(event => event.data?.task_progress)?.data.task_progress;
       const entities = new Map(memoryEntities(progress).map(item => [item.id, item]));
       const targetIds = [...new Set(stage.events.map(event => event.target_id ?? event.data?.target_id).filter(id => entities.get(id)?.kind === 'object'))];
-      if (targetIds.length === 1) stage.title = `Grasp #${targetIds[0]} ${archiveEntityName(entities.get(targetIds[0]))}`;
+      if (targetIds.length === 1) stage.title = `抓取 #${targetIds[0]} ${archiveEntityName(entities.get(targetIds[0]))}`;
     }
     const times = stage.events.map(event => event.t_s).filter(Number.isFinite);
     stage.startTime = times.length ? Math.min(...times) : null;
@@ -171,6 +187,17 @@ const QUESTION_NAMES = { placement: '放置效果', place_result: '放置结果'
   object_held: '夹持检查', held_object_is_target: '持物目标身份',
   unpack_result: '处理产物核验', current_item_added: '本次投放结果' };
 
+const VIEW_LABELS = {complete_top: '完整俯视', complete_oblique: '完整斜视', partial: '局部', uncertain: '不确定'};
+
+function groupedBoxes(views, category) {
+  return Object.entries(views).flatMap(([camera, view]) => {
+    if (view == null) return [];
+    const [quality, bbox] = Array.isArray(view) ? [null, view]
+      : 'bbox' in view ? [view.visibility, view.bbox] : Object.entries(view)[0];
+    return bbox ? [{camera, bbox, category: [category, VIEW_LABELS[quality]].filter(Boolean).join(' · ')}] : [];
+  });
+}
+
 function currentCameraBoxes(output, request = {}) {
   if (!output || typeof output !== 'object' || Array.isArray(output)) return null;
   const parts = (request.input ?? []).flatMap(message => message.content ?? [])
@@ -192,9 +219,8 @@ function currentCameraBoxes(output, request = {}) {
   const scale = usesThousandths(request.text?.format?.schema) || parts.some(text => /0\.\.1000 scale/i.test(text)) ? 1000 : 1;
   let detections = output.detections;
   if (Array.isArray(output.groups)) {
-    detections = output.groups.flatMap(group => Object.entries(group.views)
-      .filter(([, bbox]) => bbox !== null)
-      .map(([camera, bbox]) => ({camera, category: categories[group.category]?.phrase, bbox, group: group.group})));
+    detections = output.groups.flatMap(group => groupedBoxes(group.views, categories[group.category]?.phrase)
+      .map(row => ({...row, group: group.group})));
   }
   if (!Array.isArray(detections)) {
     const views = Object.entries(output);
@@ -247,7 +273,7 @@ export function modelResult(archive) {
       if (typeof sourceEmpty === 'boolean') result.sourceEmpty = sourceEmpty;
       if (archive.purpose === 'locate_and_assign_instances') {
         result.objects = answer;
-        if (['HAS_MATCH', 'EMPTY_CONFIRMED'].includes(views.source_state)) result.sourceEmpty = views.source_state === 'EMPTY_CONFIRMED';
+        result.scene = views;
       }
     }
     catch { /* A failed or incomplete call still has an audit record. */ }
@@ -273,11 +299,11 @@ export function modelResult(archive) {
   }
   const inventory = returnedInventory ?? result.objects?.scene_inventory;
   if (archive.endpoint?.endsWith('/responses') && Array.isArray(inventory)) {
-    const boxes = inventory.filter(item => item?.bbox != null).map(item => ({
+    const boxes = inventory.flatMap(item => item.views ? groupedBoxes(item.views, item.description) : !item.bbox ? [] : [{
       camera: String(item.camera_id), bbox: item.bbox,
       category: [item.proposal_id, item.description ?? item.scene_quote].filter(Boolean).join(' · '),
-    }));
-    if (boxes.length) result.cameraBoxes = currentCameraBoxes({detections: boxes});
+    }]);
+    if (boxes.length) result.cameraBoxes = currentCameraBoxes({detections: boxes}, inventory[0].views ? archive.request : undefined);
     else if (!inventory.length) result.cameraBoxes = [];
   }
   return result;

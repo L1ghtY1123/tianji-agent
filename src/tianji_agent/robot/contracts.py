@@ -5,6 +5,7 @@ import numpy as np
 
 from .errors import BaseFeedbackError, BaseTimeout
 
+WRIST_CAMERAS = {'A': '2', 'B': '1'}
 CAMERA_ROLES = {"1": "right_wrist", "2": "left_wrist", "3": "head"}
 
 

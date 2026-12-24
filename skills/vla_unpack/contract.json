@@ -3,9 +3,9 @@
   "preconditions": ["no_held_target", "pink_on_table", "unpack_ready"],
   "expected_effects": ["process_stopped", "unpacked_product"],
   "verify_by": {"unpacked_product": ["verify_unpack"]},
-  "call_when": "任务要求拆包，同一 ID 的粉件已确认在桌上，双臂实测处于拆包专用起始位且已下使能。每件执行一次。策略结束后交给 verify_unpack 验收。",
+  "call_when": "任务要求拆包，同一 ID 的粉件已确认在桌上，启动前重新核对双臂实测关节与拆包专用起始位逐轴偏差均不超过 1°、无活动命令且双臂已下使能。每件执行一次。确认停机后保持当前位置，成功退出后由调用方显式执行 verify_unpack。",
   "processing_effect": true,
-  "description": "Require the same pink package on the table, the dedicated start joints and both arms disabled. Submit only the task prompt to the selected Base VLA Client when idle. The Agent times 60 seconds from the first observed inference. Require accepted action frames and a confirmed end of this policy run. Position hold may remain enabled. Preserve the Base error on an early stop. Only a confirmed end goes to verify_unpack.",
+  "description": "Require the same pink package on the table, the dedicated start joints and both arms disabled. Submit only the task prompt to the selected Base VLA Client when idle. The Agent times 60 seconds from the first observed inference. Require accepted action frames and a confirmed end of this policy run. Position hold may remain enabled. Preserve the Base error on an early stop. A confirmed stop permits current-pose review. Keep the input pending until verification.",
   "capability": "Call the independent VLA service on the selected Base. Only verify_unpack can confirm the product.",
   "inputs": [
     "bound_preparation_input",
@@ -17,7 +17,8 @@
     "pink_on_table": true,
     "vla_pose_ready": true,
     "unpack_pending": false,
-    "grasp_held": false
+    "grasp_held": false,
+    "collision_map_initialized": true
   },
   "provides": [
     "unpack_pending"
