@@ -250,8 +250,7 @@ class Algorithms:
             require_published_obb(selected, current_object_obb(snapshot, target))
         return selected
 
-    def build_scene(self, snapshot, target_id, *, planning_settings=None, exclusion_state="selected",
-                    head_only=False):
+    def build_scene(self, snapshot, target_id, *, planning_settings=None, exclusion_state="selected"):
         from ..perception.geometry.cameras import letterbox_view
         from ..scene.objects import mapping_strategy
         from ..scene.semantic_transport import encode_project_semantic_request
@@ -262,74 +261,35 @@ class Algorithms:
             raise AlgorithmError('synthetic_scene_geometry_unsupported:reobserve_required')
         if snapshot.get("source") != "rgbd":
             raise AlgorithmError("scene requires registered RGBD observation")
-        # Observation maps include measured instances from the requested views.
-        if exclusion_state == "observation":
-            target_id = None
-            head_only = head_only or tuple(snapshot['views']) == ('3',)
-        demo_background = snapshot.get("demo_background_mapping") is True
-        if demo_background:
-            if exclusion_state != "observation":
-                raise AlgorithmError("demo background bootstrap requires an observation map")
-            head_only = False
-        held_surface = snapshot.get("held_surface_world_m") if exclusion_state == "held" else None
-        no_target = exclusion_state == 'observation' and not target_id
-        target = self._target(snapshot, target_id) if held_surface is None and not no_target else None
+        if exclusion_state not in {'observation', 'selected'} or (exclusion_state == 'selected') != bool(target_id):
+            raise AlgorithmError('collision_mapping_invalid_binding')
+        target = self._target(snapshot, target_id) if target_id else None
         settings = PlanningSettings.model_validate(planning_settings or {}).model_dump()
-        entities = snapshot.get('scene_entities') or snapshot['objects']
-        if isinstance(entities, dict):
-            entities = list(entities.values())
-        from ..scene.occupancy import completed_deliveries
-        objects = {entity['id']: entity for entity in entities}
-        delivered = completed_deliveries(objects)
-        lifecycle = dict(snapshot.get('mapping_lifecycle', {}))
-        # Retire collision geometry only. The physical ID and delivery stay in the task ledger.
-        lifecycle['retired_entity_ids'] = sorted(set(lifecycle.get('retired_entity_ids', ())) | delivered.keys())
+        lifecycle = dict(snapshot['mapping_lifecycle'])
         mapping_strategy(**{key: lifecycle[key] for key in
             ('requested_scope', 'strategy_source', 'scope_reason') if key in lifecycle})
-        if lifecycle.get('requested_scope') == 'local' and not lifecycle.get('previous_scene_token'):
-            raise AlgorithmError('local_collision_update_requires_complete_global_parent')
-        if exclusion_state in {'observation', 'selected'}:
-            unresolved = snapshot.get('mapping_unresolved', [])
-            unseen_rows = [row for row in unresolved
-                if row.get('status') == 'unseen' and not row.get('candidates')
-                and row.get('previous_id') in objects
-                and row['previous_id'] not in lifecycle.get('retired_entity_ids', [])]
-            unresolved = [row for row in unresolved if row not in unseen_rows]
-            if unresolved:
-                raise AlgorithmError('semantic_scene_identity_unresolved', code='semantic_scene_identity_unresolved',
-                    details={'unresolved': unresolved})
+        declared_ids = set(lifecycle['required_entity_ids'])
+        current_ids = {row['id'] for row in snapshot['geometry_objects']
+                       if row['observation_id'] == snapshot['observation_id']}
+        for obj in snapshot['objects']:
+            if obj['id'] in current_ids and obj.get('cad') is None:
+                current_object_obb(snapshot, obj)
+        lifecycle.update(database_revision=snapshot['database_revision'],
+                         request_hash=snapshot['visual_identity']['evidence']['request_hash'])
+        # Only an empty observation of a known ID is resolved here. Ambiguous candidates remain blocking.
+        known = declared_ids.union(snapshot['scene_entities'], lifecycle['retired_entity_ids'], lifecycle['lost_entity_ids'])
+        unresolved = [row for row in snapshot.get('mapping_unresolved', ())
+                      if row.get('status') != 'unseen' or row.get('candidates') or row.get('previous_id') not in known]
+        if unresolved:
+            raise AlgorithmError('semantic_scene_identity_unresolved', code='semantic_scene_identity_unresolved',
+                details={'unresolved': unresolved})
         views = {}
         coverage_views = {}
-        stationary_capture = snapshot.get("stationary_capture") if not head_only else None
+        stationary_capture = snapshot.get("stationary_capture")
         camera_capture_metadata = {}
-        parent = snapshot.get('collision_parent')
-        if lifecycle.get('requested_scope') == 'local' and parent is None:
-            raise AlgorithmError('local_collision_update_requires_head_depth_and_parent')
-        if parent is not None:
-            if (exclusion_state != 'observation' or lifecycle.get('requested_scope') != 'local'
-                    or parent['scene_token'] != lifecycle['previous_scene_token'] or snapshot['objects']
-                    or any(view.get('instance_masks') for view in snapshot['views'].values())):
-                raise AlgorithmError('local_collision_parent_mismatch')
-            declared_ids = set(parent['declared_geometry_ids']) - set(lifecycle['retired_entity_ids'])
-        else:
-            evidence = (snapshot.get('visual_identity') or {}).get('evidence', {})
-            quotes = set(evidence.get('declared_scene_quotes', ()))
-            # Older captures preserve confirmed group-to-ID bindings for this observation.
-            confirmed_ids = set(evidence.get('committed_group_ids', {}).values())
-            declared_ids = set()
-            for key, entity in objects.items():
-                if key in delivered or entity.get('status') == 'removed':
-                    continue
-                query = entity.get('segmentation_query') or {}
-                original = (entity.get('initial_reference') or {}).get('declaration') or {}
-                quote = query.get('scene_quote') or original.get('scene_quote')
-                if quote and entity.get('kind') not in {'marker', 'table'}:
-                    if quote in quotes or ('declared_scene_quotes' not in evidence and key in confirmed_ids):
-                        declared_ids.add(key)
         if target_id and target_id not in declared_ids:
             raise AlgorithmError('target_missing_task_declaration')
-        map_ids = set() if parent is not None else declared_ids
-        for camera_id in (("3",) if head_only else ("1", "2", "3")):
+        for camera_id in ("1", "2", "3"):
             captured_view = snapshot["views"][camera_id]
             view = letterbox_view(captured_view)
             coverage_view = view
@@ -351,20 +311,6 @@ class Algorithms:
                 "letterbox_offset_rc": [(view["depth_m"].shape[0] - captured_depth.shape[0]) // 2,
                                         (view["depth_m"].shape[1] - captured_depth.shape[1]) // 2],
             }
-            if held_surface is not None:
-                from scipy.spatial import cKDTree
-
-                from ..perception.geometry.cameras import deproject_view
-
-                # Remove only current measured returns near the rigid held reference.
-                # This is robot/held geometry filtering, not a new semantic observation.
-                view = deepcopy(view)
-                valid = np.asarray(view["valid_depth"], dtype=bool) & np.isfinite(view["depth_m"]) & (view["depth_m"] > 0)
-                matches = cKDTree(np.asarray(held_surface)).query(deproject_view(view))[0] <= .01
-                rows, columns = np.where(valid)
-                view["valid_depth"][rows[matches], columns[matches]] = False
-                view["depth_m"][rows[matches], columns[matches]] = 0.
-                view["instance_masks"] = {}
             k = view["intrinsics"]
             matrix = [[k["fx"], 0., k["cx"]], [0., k["fy"], k["cy"]], [0., 0., 1.]]
             views[camera_id] = {"camera_id": camera_id, "stereo_sequence": snapshot["generation"],
@@ -375,7 +321,7 @@ class Algorithms:
                                 "robot_joints_at_capture": view["robot_joints_deg"],
                                 "rgb_size": [k["width"], k["height"]], "left_to_rgb": np.eye(4).tolist(),
                                 "instance_masks": {key: mask for key, mask in view['instance_masks'].items()
-                                                   if key in map_ids}}
+                                                   if key in current_ids}}
             coverage_views[camera_id] = {**views[camera_id],
                 'depth_left_m': np.asarray(coverage_view['depth_m'], dtype=np.float32),
                 'valid_left_mask': np.asarray(coverage_view['valid_depth'], dtype=np.uint8)}
@@ -389,39 +335,22 @@ class Algorithms:
         semantic = {"observation_set_id": snapshot["observation_id"],
                     "sam3_generation": snapshot["generation"], "confirmed_instance_id": target_id or '',
                     "selection_generation": snapshot["generation"], "views": views}
-        if held_surface is not None or demo_background:
-            semantic.update(mapping_mode="background", confirmed_instance_id="", sam3_generation=0)
-            for view in (*views.values(), *coverage_views.values()):
-                view['instance_masks'] = {}
         transport = {"exclusion_state": exclusion_state, "timestamp_matched": stationary_capture is not None}
         payload = encode_project_semantic_request(semantic, **transport)
         payload['coverage_rgbd'] = encode_project_semantic_request(
             {**semantic, 'views': coverage_views}, **transport)
         if stationary_capture is not None:
             payload['stationary_capture'] = stationary_capture
-        lifecycle.setdefault('required_entity_ids', [obj['id'] for obj in entities
-            if obj.get('kind') not in {'marker', 'table'} and not obj.get('retired', False)])
         payload['mapping_lifecycle'] = lifecycle
         payload['declared_geometry_ids'] = sorted(declared_ids)
-        lifecycle['required_entity_ids'] = sorted(set(lifecycle['required_entity_ids']) & declared_ids)
 
-        visible_ids = set().union(*(set(view['instance_masks']) for view in views.values()))
-        if 'retained_visible_sources' in lifecycle:
-            lifecycle['retained_visible_sources'] = {key: frame for key, frame in lifecycle['retained_visible_sources'].items()
-                                                     if key in visible_ids}
-        payload['geometry_objects'] = []
-        for obj in snapshot['objects']:
-            if obj.get('kind') in {'table', 'marker'} or obj['id'] not in visible_ids:
-                continue
-            geometry = ({'cad': deepcopy(obj['cad'])} if obj.get('cad') is not None
-                        else {'geometry_type': 'obb', 'obb': current_object_obb(snapshot, obj)})
-            payload['geometry_objects'].append({'id': obj['id'], 'kind': obj['kind'],
-                'observation_id': snapshot['observation_id'], 'generation': snapshot['generation'], **geometry})
-        if snapshot.get("demo_mapping") is True or demo_background:
+        visible_ids = set().union(*(view['instance_masks'] for view in views.values()))
+        if visible_ids != current_ids:
+            raise ValueError('geometry_instance_masks_mismatch')
+        payload['geometry_objects'] = snapshot['geometry_objects']
+        if snapshot.get("demo_mapping") is True:
             payload["demo_mapping"] = True
             payload["demo_tables"] = snapshot.get("demo_tables")
-        if held_surface is not None:
-            payload["held_instance_id"] = target_id
         radius = 0.
         for obj in snapshot['objects']:
             if obj is not target and (obj['id'] not in declared_ids or obj.get('kind') == 'bin'):
@@ -438,7 +367,7 @@ class Algorithms:
                                 and 'floor_z_m' in obj.get('placement_reference', {})},
                             "camera_capture_metadata": camera_capture_metadata,
                             "checkpoint": snapshot.get("checkpoint"),
-                            "full_observation_complete": lifecycle['requested_scope'] == 'global',
+                            "full_observation_complete": True,
                             "mapping_max_sphere_radius_m": float(np.ceil(radius / .05) * .05),
                             "exclusion_state": exclusion_state, "gripper_joint_positions_rad": {
                                 arm: float(state["gripper_position_rad"])
@@ -450,18 +379,18 @@ class Algorithms:
                 or workspace.get('camera_ids') != ['3'] or workspace.get('integrated') is not True
                 or workspace.get('observation_id') != snapshot['observation_id']):
             raise AlgorithmError('planner_did_not_confirm_declared_geometry_policy')
-        if parent is not None and (workspace.get('parent_scene_token') != parent['scene_token']
-                or workspace.get('historical_cells_retained') is not True or workspace.get('depth_filter') != 'robot_only'
+        if (workspace.get('historical_cells_retained') is not False
+                or workspace.get('depth_filter') != 'robot_and_registered_models'
                 or not workspace.get('head_depth_pixels', {}).get('valid_in_workspace')):
             raise AlgorithmError('return_geometry_unconfirmed', code='return_geometry_unconfirmed',
-                details={'observation_id': snapshot['observation_id'], 'parent_scene_token': parent['scene_token'],
-                         'head_depth_pixels': workspace.get('head_depth_pixels')})
+                details={'observation_id': snapshot['observation_id'], 'head_depth_pixels': workspace.get('head_depth_pixels')})
+        if (result.get('ok') is not True or result.get('target_id') != (target_id or '')
+                or result.get('exclusion_state') != exclusion_state
+                or any(result.get(k) != snapshot[k] for k in ('generation', 'observation_id', 'mapping_world'))
+                or any(result.get(k) != lifecycle[k] for k in ('database_revision', 'request_hash'))):
+            raise AlgorithmError('collision_publication_source_mismatch')
         result.pop('tsdf_surfaces', None)
-        for obj in payload['geometry_objects']:
-            if 'obb' in obj:
-                require_published_obb(result, obj['obb'])
-        return {**result, "generation": snapshot["generation"], "target_id": target_id,
-                "observation_id": snapshot["observation_id"], "exclusion_state": exclusion_state}
+        return {**result, 'target_id': target_id}
 
     def generate_grasps(self, snapshot, target_id, *, candidate_count=GRASPGEN_CANDIDATE_COUNT,
                         progress=None, cancelled=None):
@@ -799,7 +728,7 @@ class Algorithms:
 
     def plan_dual_observation_motion(self, observation, scene, goals, *, planning_settings=None, moving_arm=None):
         self._binding(observation, scene["target_id"], scene)
-        if scene.get("exclusion_state") != "observation" and not scene.get('return_after_place'):
+        if scene.get("exclusion_state") != "observation":
             raise AlgorithmError("observation motion requires target-inclusive scene")
         settings = PlanningSettings.model_validate(planning_settings or {}).model_dump()
         payload = {"scene_token": scene["scene_token"], "planning_settings": settings,

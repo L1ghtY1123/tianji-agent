@@ -1,6 +1,6 @@
 {
   "id": "bind_next_transfer",
-  "description": "核对上一阶段每件交付回执与永久 ID。按本次实验的确认事件顺序绑定目标。同帧复用核对代次、观测与请求哈希，只沿用身份、框及支撑。后续阶段按粉件、左盒、桌面 A 点三条件重新核对 demo。",
+  "description": "核对上一阶段每件交付回执与永久 ID。按本次实验的确认事件顺序绑定目标。同帧复用核对代次、观测与请求哈希，只沿用身份、框及支撑。后续阶段按粉件、左盒、桌面 A 点三条件重新核对 task1。",
   "capability": "Explicit boundary between consecutive delivery phases. Join confirmed placements to this run's completed receipts before selecting an item. No observation or motion.",
   "call_when": "由 Responses 在 then_transfers 的相邻搬运阶段间显式调用，phase 从 2 递增。上一阶段全部完成，all 还须有来源清空证据。",
   "preconditions": ["roles_bound", "no_held_target", "no_pending_release"],

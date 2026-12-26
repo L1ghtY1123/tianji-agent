@@ -39,11 +39,6 @@ def anonymous_gripper_support(observation):
 
 class WorkspacePerception(Perception):
 
-    def __init__(self, detector=None, *, robot_surface_classifier=None, cad_resolver=None):
-        self.demo_tables = None
-        super().__init__(detector, robot_surface_classifier=robot_surface_classifier,
-            cad_resolver=cad_resolver)
-
     @classmethod
     def from_environment(cls):
         import os
@@ -52,10 +47,6 @@ class WorkspacePerception(Perception):
 
         return cls(cad_resolver=CadGeometryResolver.from_environment()
                    if os.getenv('LUNA_GEOMETRY_MODE') == 'cad_esdf' else None)
-
-    def verify_release(self, capture, binding, reference, instruction=""):
-        from ..robot_skills.transfer_receipts import verify_release_result
-        return verify_release_result(capture, binding)
 
     def bootstrap(self, capture):
         raise PerceptionError('demo_initial_observation_required')
@@ -80,20 +71,20 @@ class WorkspacePerception(Perception):
                 'pixels_rc': _readonly(np.column_stack((rows, columns))),
                 'identity_status': 'unassociated_proposal'})
 
-    def _filter_geometry_groups(self, groups, views, *, entities=None):
+    def _filter_geometry_groups(self, groups, views, entities, tables):
         for group in groups:
-            entity = (entities or {}).get(group[0].get('entity_id'), {})
+            entity = entities.get(group[0].get('entity_id'), {})
             diameter = None
             if self.cad_resolver and entity.get('kind') == 'bin':
-                records = self.cad_resolver.matching_models(entity)
-                if len(records) == 1 and (records[0].get('placement_support') or {}).get('kind') == 'interior_floor':
-                    geometry = self.cad_resolver.catalog.geometry(records[0]['mesh_key'])
+                record = self.cad_resolver.matching_model(entity)
+                if record and (record.get('placement_support') or {}).get('kind') == 'interior_floor':
+                    geometry = self.cad_resolver.catalog.geometry(record['mesh_key'])
                     diameter = float(np.linalg.norm(np.ptp(geometry['vertices_m'], axis=0)))
             for entry in group:
                 points = np.asarray(entry['points'])
                 keep = supported_surface_points(points)
                 frame_id = views.get(entry['camera_id'], {}).get('frame_id')
-                for table in self.demo_tables['tables'].values():
+                for table in tables.values():
                     keep &= ~table_surface_mask(points, table, TABLE_MEASUREMENT_UNCERTAINTY_M)
                 if diameter is not None and keep.any():
                     # A return farther than one CAD diameter from the entire majority patch
@@ -120,103 +111,53 @@ class WorkspacePerception(Perception):
                     entry[field] = np.asarray(entry[field])[keep]
         return groups
 
-    def _table_for_entities(self, capture, hint, entities, reference, detections, *, background_points=()):
-        reference_id = (reference or {}).get('observation_id')
+    def _table_for_entities(self, capture, hint, entities, reference, detections):
         if not any(entity.get('kind') == 'table' for entity in entities.values()):
-            # A measured lift reference does not own a collision layer or any head-depth pixels.
-            self.demo_tables = {'source_observation_id': capture['observation_id'], 'primary_table_id': None, 'tables': {}}
             return super()._table_for_entities(capture, hint, entities, reference, detections)
-        cached = (self.demo_tables or {}).get('tables', {})
-        if (not cached or self.demo_tables['source_observation_id'] != reference_id
-                or any(table.get('surface_height_camera_id') != '3' for table in cached.values())):
-            measurement = capture
-            historical = reference_id != capture['observation_id']
-            if historical:
-                measurement = hint.get('reference_capture')
-                if (not measurement or measurement.get('observation_id') != reference_id
-                        or measurement.get('generation') != capture.get('generation')):
-                    raise PerceptionError('table_reference_capture_mismatch')
-            excluded_by_camera = {}
-            for camera, view in measurement['views'].items():
-                if camera != '3':
-                    continue
-                excluded = np.zeros(view['depth_m'].shape, bool)
-                for detection in detections if not historical else ():
-                    if detection['camera_id'] == camera and detection['kind'] != 'table':
-                        excluded |= detection['mask']
-                if historical:
-                    # These boxes only discard foreground from the historical table fit;
-                    # they never generate object masks, identity or occupied-map geometry.
-                    rows, columns = np.indices(excluded.shape)
-                    height, width = excluded.shape
-                    for entity in entities.values():
-                        if entity.get('kind') == 'table' or entity.get('reference_camera_id') != camera:
-                            continue
-                        box = entity.get('bbox')
-                        if box is not None:
-                            excluded |= ((columns >= box[0] * width) & (columns < box[2] * width)
-                                         & (rows >= box[1] * height) & (rows < box[3] * height))
-                excluded_by_camera[camera] = excluded
-
-            def without_robot(masks):
-                ownership = self.table_robot_surface_classifier(measurement, masks)
-                if ownership.get('status') == 'not_applied' and self.robot_surface_classifier is None:
-                    return masks
-                if ownership.get('status') != 'measured':
-                    raise PerceptionError('demo_table_robot_feedback_required')
-                return {key: mask & ~ownership.get('masks', {}).get(key, np.zeros(mask.shape, bool))
-                        for key, mask in masks.items()}
-
-            tables = {}
-            for identifier, entity in entities.items():
-                if entity.get('kind') != 'table':
-                    continue
-                dated = reference.get('identity_references', {}).get(identifier, {})
-                views = dated.get('views', {})
-                previous = cached.get(identifier, {})
-                if previous.get('surface_height_camera_id') != '3':
-                    previous = {}
-                if (hint.get('local_geometry_only') and previous
-                        and previous.get('measurement_generation') == capture['generation']
-                        and identifier not in hint.get('invalid_geometry_ids', ())):
-                    tables[identifier] = previous
-                    continue
-                if dated.get('observation_id') != measurement['observation_id']:
-                    if (hint.get('local_geometry_only') and identifier not in hint.get('invalid_geometry_ids', ())
-                            and previous.get('measurement_generation') == capture['generation'] and previous.get('measurement_observation_id') == dated.get('observation_id')):
-                        tables[identifier] = deepcopy(previous)
-                        continue
-                    raise PerceptionError('table_reference_capture_mismatch')
-                camera = '3'
-                view = measurement['views'].get(camera)
-                head_mask = views.get(camera, {}).get('mask')
-                if view is None or head_mask is None or np.count_nonzero(head_mask & view['valid_depth']) < 100:
-                    raise PerceptionError('table_reference_mask_insufficient')
-                rows, columns = np.indices(view['depth_m'].shape)
-                height, width = rows.shape
-                table_mask = views[camera]['mask']
-                box = mask_box(table_mask)
-                seed_mask = ((columns >= box[0] * width) & (columns < box[2] * width)
-                    & (rows >= box[1] * height) & (rows < box[3] * height)
-                    & ~excluded_by_camera[camera] & view['valid_depth'])
-                seed_mask &= table_mask
-                clean_seed = without_robot({camera: seed_mask})[camera]
-                fitted = fit_objects_table(view, box, ~clean_seed)
-                fitted.update(measurement_observation_id=measurement['observation_id'],
-                    measurement_generation=measurement['generation'], surface_height_camera_id=camera,
-                    foreground_exclusion_source='reference_rgb_boxes' if historical else 'current_sam3_masks')
-                tables[identifier] = fitted
-            primary = next(iter(tables), None)
-            if primary not in tables:
-                raise PerceptionError('support_table_entity_missing')
-            if not self.demo_tables or self.demo_tables['tables'] != tables or self.demo_tables['primary_table_id'] != primary:
-                self.demo_tables = {'source_observation_id': reference_id, 'primary_table_id': primary, 'tables': tables}
-        primary = self.demo_tables['tables'][self.demo_tables['primary_table_id']]
+        frame = capture['observation_id']
+        view = capture['views']['3']
+        excluded = np.zeros(view['depth_m'].shape, bool)
+        for detection in detections:
+            if detection['camera_id'] == '3' and detection['kind'] != 'table':
+                excluded |= detection['mask']
+        tables = {}
+        for identifier, entity in entities.items():
+            if entity.get('kind') != 'table':
+                continue
+            dated = reference.get('identity_references', {}).get(identifier, {})
+            mask = dated.get('views', {}).get('3', {}).get('mask')
+            previous = (entity.get('geometry_reference') or {}).get('table')
+            measured = (identifier not in hint['grounded_observation']['head_fragments']
+                        and dated.get('observation_id') == frame and mask is not None
+                        and np.count_nonzero(mask & view['valid_depth']) >= 100)
+            if (previous and previous['surface_height_camera_id'] == '3'
+                    and previous['measurement_generation'] == capture['generation']
+                    and identifier not in hint['invalid_geometry_ids']
+                    and (not measured or previous['measurement_observation_id'] == frame)):
+                tables[identifier] = previous
+                continue
+            if not measured:
+                raise PerceptionError('table_reference_mask_insufficient')
+            seed = mask & ~excluded & view['valid_depth']
+            ownership = self.table_robot_surface_classifier(capture, {'3': seed})
+            if ownership.get('status') != 'measured' or '3' not in ownership.get('masks', {}):
+                raise PerceptionError('demo_table_robot_feedback_required')
+            clean = seed & ~ownership['masks']['3']
+            fitted = fit_objects_table(view, mask_box(mask), ~clean)
+            fitted.update(measurement_observation_id=frame, capture_time_s=view['capture_time'],
+                measurement_generation=capture['generation'], surface_height_camera_id='3',
+                foreground_exclusion_source='current_sam3_masks')
+            tables[identifier] = fitted
+        primary_id = next(iter(tables))
+        primary = tables[primary_id]
         model = primary['model']
-        return {'position': [*model['pose'][:2], primary['surface_height_m']],
+        surface = {'position': [*model['pose'][:2], primary['surface_height_m']],
                 'size': [*model['dims'][:2], .006], 'surface_height_m': primary['surface_height_m'],
                 'normal': primary['normal'], 'plane_offset_m': primary.get('plane_offset_m'),
                 'uncertainty_m': TABLE_MEASUREMENT_UNCERTAINTY_M, 'estimated': True, 'source': primary['source']}
+
+        return surface, {'source_observation_id': primary['measurement_observation_id'],
+                         'primary_table_id': primary_id, 'tables': tables}
 
     def observe(self, capture, *, instruction='', checkpoint=None, source_hint=None):
         hint = deepcopy(source_hint or {})
@@ -229,7 +170,7 @@ class WorkspacePerception(Perception):
                      {'completed_timings_s': dict(observation['perception_timings_s'])})
         reference = observation['visual_reference']
         observation.update(object_memory_snapshot=deepcopy((reference or {}).get('object_memory_snapshot', {})),
-                           demo_mapping=True, demo_tables=deepcopy(self.demo_tables))
+                           demo_mapping=True)
         tables = observation['demo_tables']['tables']
         if not tables:
             observation['anonymous_gripper_support'] = anonymous_gripper_support(observation)

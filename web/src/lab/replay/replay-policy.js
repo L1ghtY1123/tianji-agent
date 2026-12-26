@@ -104,8 +104,15 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
     const responses = events.filter(event => event.kind === 'vision_model_call'
       && event.data?.endpoint?.endsWith('/responses'));
     const proposals = responses.filter(event => event.data.purpose === 'compile_task');
-    const sources = [...(proposals.length ? proposals : rejected.slice(0, 1)), ...accepted];
-    container.replaceChildren(element(container, 'p', sources.length ? '正在读取归档编排…' : '此实验尚未归档 Responses 编排。', 'muted'));
+    const grounding = responses.find(event => event.data.purpose === 'initial_scene');
+    const route = events.find(event => event.kind === 'task_route');
+    const decision = events.find(event => event.kind === 'vision_model_call' && event.data.purpose === 'route_task');
+    const sources = grounding ? accepted : [...(proposals.length ? proposals : rejected.slice(0, 1)), ...accepted];
+    container.replaceChildren(element(container, 'p', sources.length ? '正在读取归档 Graph…' : '此实验尚未生成可执行的 Graph。', 'muted'));
+    if (!sources.length) {
+      for (const event of [decision, grounding].filter(Boolean))
+        container.append(responseLink(container.ownerDocument, runId, event));
+    }
     const versions = await Promise.all(sources.map(async (event, index) => {
       const proposed = !['skill_program', 'terminal_recovery_started'].includes(event.kind);
       const path = proposed ? event.data?.artifact ?? event.artifact : event.artifact;
@@ -144,10 +151,10 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
       } catch (failure) { error = failure.message; }
       const end = index + 1 < sources.length ? events.indexOf(sources[index + 1]) : events.length;
       const execution = proposed ? null : events.slice(events.indexOf(event), end);
-      // The request that created this Graph predates its first executable node.
+      // Routing and the first triplet precede execution, and are not Graph nodes.
       if (event.kind === 'skill_program') {
-        const compile = proposals.findLast(call => call.id < event.id);
-        if (compile) execution.unshift(compile);
+        const initial = grounding ?? proposals.findLast(call => call.id < event.id);
+        execution.unshift(...[decision, route, initial].filter(call => call && call.id < event.id));
       }
       if (execution && runEnd && end < events.length && !execution.includes(runEnd)) {
         // The final task outcome applies to all executed versions. Its active node belongs to the last version.
@@ -173,7 +180,8 @@ export function createReplayPolicy(container, { request, fileUrl, selection = ()
     }
     container.replaceChildren();
     const modelCalls = element(container, 'details', '', 'graph-model-calls');
-    modelCalls.append(element(container, 'summary', `Responses · 初始编排 ${proposals.length} 次 · 执行期间 ${responses.length - proposals.length} 次`));
+    const initial = grounding ? '固化图首帧定位 1 次' : `在线编排 ${proposals.length} 次`;
+    modelCalls.append(element(container, 'summary', `Responses · ${initial} · 执行期间 ${responses.length - proposals.length - Number(Boolean(grounding))} 次`));
     for (const call of responses) modelCalls.append(responseLink(container.ownerDocument, runId, call));
     const select = element(container, 'select', '', 'graph-version');
     select.setAttribute('aria-label', 'Graph 版本');

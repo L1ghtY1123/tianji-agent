@@ -92,7 +92,7 @@
             <p id="algorithm-pending" class="run-warning" hidden>后台算法调用尚未返回。结果不会触发后续动作；返回前不能开始新任务，仍可重置任务。</p>
           </section>
           <section id="task-object-list" class="object-list" aria-label="任务实体与处理关联清单" hidden></section>
-          <details class="log-guide"><summary>记录说明与性能</summary><p class="panel-description">Responses 编排任务、关联物体，并按任务要求验收放置位置。抓取抬升后，只有执行臂实测开度小于 300 才调用 Decisions 查看该臂腕图。释放由 Base 实测开度确认。</p><div id="performance-summary" class="performance-summary" aria-label="视觉模型性能摘要" hidden><div><span>Responses / Decisions 调用</span><strong id="metric-count">—</strong></div><div><span>已记录平均耗时</span><strong id="metric-mean">—</strong></div><div><span>已记录累计耗时</span><strong id="metric-total">—</strong></div><div><span>整轮耗时</span><strong id="metric-run">—</strong></div></div></details>
+          <details class="log-guide"><summary>记录说明与性能</summary><p class="panel-description">Decisions 从任务文本选择固化 Graph 或在线编排。首帧 Responses 定位并关联物体，在线模式同时编排 Graph。放置由 Responses 验收。抓取抬升后，只有执行臂实测开度小于 300 才调用 Decisions 查看该臂腕图。释放由 Base 实测开度确认。</p><div id="performance-summary" class="performance-summary" aria-label="视觉模型性能摘要" hidden><div><span>Responses / Decisions 调用</span><strong id="metric-count">—</strong></div><div><span>已记录平均耗时</span><strong id="metric-mean">—</strong></div><div><span>已记录累计耗时</span><strong id="metric-total">—</strong></div><div><span>整轮耗时</span><strong id="metric-run">—</strong></div></div></details>
           <div id="trace-list" class="trace-list"><div class="trace-empty"><strong>等待第一条指令</strong><p>运行事件按时间记录于此。</p></div></div>
           <details id="facts-section" class="facts-section" hidden><summary>运行事实 / 验证 / 性能</summary><pre id="facts-content"></pre></details>
         </div>
@@ -147,13 +147,42 @@
   <header class="grasp-heading"><div><h2>抓取/放置姿态限制</h2><p>指端 TCP · 基座坐标系 · 按执行臂检查抓取与放置</p></div>
     <div class="grasp-arms" role="group" aria-label="显示夹爪"><button type="button" data-arm="both" aria-pressed="true">双臂</button><button type="button" data-arm="A" aria-pressed="false">左臂 A</button><button type="button" data-arm="B" aria-pressed="false">右臂 B</button></div>
   </header>
-  <div class="grasp-guides" role="group" aria-label="显示限制范围">
-    <label><input type="checkbox" data-guide="roll" checked><i class="x"></i> 绕指端 +Z 滚转 ±<output data-limit="0"></output></label>
-    <label><input type="checkbox" data-guide="sector" checked><i class="z"></i> +Z 前下扇区容差 <output data-limit="1"></output></label>
-    <label><input type="checkbox" data-guide="outward" checked><i class="out"></i> +Z 外偏上限 <output data-limit="2"></output></label>
-  </div>
+  <form class="grasp-limits">
+    <fieldset disabled>
+      <div class="grasp-profiles">
+        <div class="grasp-columns" aria-hidden="true">
+          <span>预览</span><span>姿态限制</span><span>绕指端 +Z 滚转</span><span>+Z 前下扇区容差</span><span>+Z 外偏上限</span>
+        </div>
+        <div class="grasp-profile">
+          <label><input type="radio" name="profile" value="ordinary" checked>普通任务</label>
+          <label class="grasp-switch"><input type="checkbox" name="grasp_tcp_limits_enabled" role="switch" aria-label="普通任务姿态限制"><span></span></label>
+          <label><span>绕指端 +Z 滚转</span>±<input type="number" name="grasp_tcp_roll_limit_deg" aria-label="普通任务滚转上限（度）">°</label>
+          <label><span>+Z 前下扇区容差</span><input type="number" name="grasp_tcp_z_sector_limit_deg" aria-label="普通任务前下扇区容差（度）">°</label>
+          <label><span>+Z 外偏上限</span><input type="number" name="grasp_tcp_z_outward_limit_deg" aria-label="普通任务外偏上限（度）">°</label>
+        </div>
+        <div class="grasp-profile">
+          <label><input type="radio" name="profile" value="task1">task 1</label>
+          <span class="grasp-required" title="左盒粉件送至桌面 A 点，姿态限制不可关闭">始终开启</span>
+          <label><span>绕指端 +Z 滚转</span>±<input type="number" name="grasp_tcp_task1_roll_limit_deg" aria-label="task 1 滚转上限（度）">°</label>
+          <label><span>+Z 前下扇区容差</span><input type="number" name="grasp_tcp_task1_z_sector_limit_deg" aria-label="task 1 前下扇区容差（度）">°</label>
+          <label><span>+Z 外偏上限</span><input type="number" name="grasp_tcp_task1_z_outward_limit_deg" aria-label="task 1 外偏上限（度）">°</label>
+        </div>
+      </div>
+      <div class="grasp-actions">
+        <button type="button" data-reload hidden>撤销</button>
+        <button type="submit" disabled>应用更改</button>
+      </div>
+    </fieldset>
+    <p data-error role="alert" hidden></p>
+  </form>
   <div class="grasp-plot"><div class="grasp-panels"><span data-caption="A">左臂 A · 朝内 −Y₀</span><span data-caption="B">右臂 B · 朝内 +Y₀</span></div></div>
   <div class="grasp-camera"><span>拖动旋转 · 滚轮缩放　｜　+X₀ 前 · +Y₀ 左 · +Z₀ 上</span>
+    <div class="grasp-guides" role="group" aria-label="三维辅助线显示">
+      辅助线
+      <label><input type="checkbox" data-guide="roll" checked><i></i>滚转</label>
+      <label><input type="checkbox" data-guide="sector" checked><i class="z"></i>前下扇区</label>
+      <label><input type="checkbox" data-guide="outward" checked><i class="out"></i>外偏</label>
+    </div>
     <label>视角 <select data-camera><option value="oblique">后斜视</option><option value="rear">背视</option><option value="side">侧视</option><option value="top">俯视</option><option value="free" disabled>自由旋转</option></select></label></div>
   <div class="grasp-controls"><label>示例姿态 <select data-preset><option value="diagonal">前下斜抓</option><option value="vertical">竖直下抓</option><option value="outside">向外侧倾斜</option><option value="roll">竖直下抓并滚转</option><option value="sector">向前上方接近</option><option value="behind">略向后下</option><option value="custom" disabled>自定义</option></select></label>
     <div class="grasp-sliders">
@@ -163,7 +192,6 @@
     </div>
   </div>
   <div class="grasp-result" role="status" aria-live="polite"><strong data-result>正在读取限制…</strong><span data-rule="0"></span><span data-rule="1"></span><span data-rule="2"></span></div>
-  <p data-error role="alert" hidden></p>
 </section>
 <section id="panel-scene" class="workbench-panel scene-page" aria-label="仿真场景" hidden>
 

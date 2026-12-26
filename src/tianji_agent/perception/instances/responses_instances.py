@@ -3,11 +3,11 @@ import hashlib
 
 import numpy as np
 
-from ..geometry.cameras import MASK_CAMERA_ORDER
 from ...task_graph.grounding import CurrentGroup, GroundingResult, HistoryMatch, with_declared_color
 
 
-def ground_assigned_instances(capture, observation, assignments, entities, proposals, subjects, *, existing_only=False):
+def ground_assigned_instances(capture, observation, assignments, entities, proposals, subjects, *,
+                              task1_pickup_groups):
     """Responses owns membership and history. Per-view masks and metric surfaces are optional evidence."""
     if (assignments['generation'], assignments['observation_id']) != (observation.generation, observation.observation_id):
         raise ValueError('responses_assignment_frame_mismatch')
@@ -32,25 +32,30 @@ def ground_assigned_instances(capture, observation, assignments, entities, propo
         members = tuple(dict.fromkeys(by_proposal[p.proposal_id] for p in visible if p.proposal_id in by_proposal
                                       and len(mask_owners[by_proposal[p.proposal_id]]) == 1))
         old = item['history']
-        anonymous = item['group'] not in role_groups and old in {'NEW', 'NO_BIND'}
-        measured = [i for i in members if rows[i]['depth_evidence']['status'] == 'measured']
+        # All views can establish identity. Exactly one view can supply metric evidence for this role.
+        task1 = item['group'] in task1_pickup_groups and subject.kind == 'object' and subject.color == 'pink'
+        camera = '2' if task1 else '3'
+        measured = [i for i in members if rows[i]['camera_id'] == camera and rows[i]['depth_evidence']['status'] == 'measured']
+        fragment = camera == '3' and item.get('head_fragment') is True
+        if fragment:
+            measured = []
         frame_id = observation.observation_id + ':group:' + hashlib.sha256(
             '|'.join(sorted(item['proposals'])).encode()).hexdigest()[:16]
-        geometry = {'frame': 'Link_Base', 'visible_surface_only': True,
+        geometry = {'frame': 'Link_Base', 'visible_surface_only': True, 'required_camera_id': camera,
                     'metric_camera_ids': [rows[i]['camera_id'] for i in measured],
                     'visual_camera_ids': list(image_boxes), 'status': 'measured' if measured else 'insufficient',
-                    'correspondence_status': 'confirmed'}
+                    'correspondence_status': 'confirmed', 'head_fragment': fragment}
         if measured:
-            camera = next(c for c in MASK_CAMERA_ORDER if c in geometry['metric_camera_ids'])
-            evidence = next(rows[i]['depth_evidence'] for i in measured if rows[i]['camera_id'] == camera)
+            evidence = rows[measured[0]]['depth_evidence']
             geometry.update(primary_camera_id=camera,
                 full_visible_bounds_world_m=evidence['full_visible_bounds_world_m'],
                 visible_surface_center_world_m=np.mean(evidence['visible_bounds_world_m'], axis=0).tolist())
-        if anonymous:
-            # Keep current visual evidence for disambiguation; its depth stays in the anonymous world.
-            outcome, identifier = 'reject', None
-        elif old == 'NO_BIND' or existing_only and old == 'NEW':
+        # A camera-only comparison without a usable surface cannot sponsor a new obstacle.
+        # Existing IDs retain their own geometry until remeasured, independent of task membership.
+        if old == 'NO_BIND':
             outcome, identifier = 'unknown', None
+        elif old == 'NEW' and item['group'] not in role_groups and not measured:
+            outcome, identifier = 'reject', None
         elif old == 'NEW':
             outcome, identifier = 'new', None
         else:
@@ -61,13 +66,19 @@ def ground_assigned_instances(capture, observation, assignments, entities, propo
         groups.append(CurrentGroup(frame_id, observation.observation_id, members, geometry))
         matches.append(HistoryMatch(frame_id, outcome, identifier, {
             'source': 'responses_scene_assignment', 'request_hash': assignments['request_hash'],
-            'proposals': item['proposals'], 'scene_quote': subject.scene_quote, 'boxes': image_boxes, 'records': []}))
+            'proposals': item['proposals'], 'scene_quote': subject.scene_quote, 'boxes': image_boxes,
+            'position_changed': item.get('position_changed') is True, 'records': []}))
         hint = {'kind': subject.kind, 'color': subject.color, 'scene_quote': subject.scene_quote,
-                'asset_id': subject.asset_id, 'prompt': with_declared_color(subject.segmentation_prompt, subject.color)}
+                'prompt': with_declared_color(subject.segmentation_prompt, subject.color)}
         metadata[frame_id] = {'kind': subject.kind, 'color': subject.color, 'description': hint['prompt'],
             'segmentation_query': hint, 'attribute_evidence': {'category_source': 'responses_scene_assignment',
                 'color_source': 'declared_visual_subject' if subject.color != 'unknown' else 'unspecified'}}
-    pending = [m.group_id for m in matches if m.outcome == 'unknown']
+        if 'cad_asset_id' in item:
+            metadata[frame_id].update(asset_id=item['cad_asset_id'], asset_source=item['asset_source'])
+        elif subject.asset_id and identifier is None:
+            source = 'unpack_product' if assignments.get('purpose') == 'verify_unpacking' else 'instruction'
+            metadata[frame_id].update(asset_id=subject.asset_id, asset_source=source)
+    pending = [m.group_id for m in matches if m.outcome in {'unknown', 'reject'}]
     scene = {'physical_metadata': metadata, 'group_names': names, 'missing_tracks': sorted(
         set(entities) - {m.entity_id for m in matches}), 'unresolved_groups': pending}
     return GroundingResult('success', observation, tuple(groups), history_matches=tuple(matches), evidence={

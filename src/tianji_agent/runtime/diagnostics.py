@@ -3,26 +3,8 @@ import math
 from collections import Counter
 from copy import deepcopy
 
-from ..robot.errors import failure_source
+from ..robot.errors import exception_details, failure_source
 from .execution_state import PolicyStopped, UnhandledSkillResult
-
-
-class DiagnosticError(ValueError):
-    def __init__(self, code, details):
-        super().__init__(code)
-        self.code = code
-        self.details = deepcopy(details)
-
-
-def exception_details(error):
-    details = deepcopy(getattr(error, 'details', None) or getattr(error, 'evidence', None) or {})
-    if not isinstance(details, dict):
-        details = {'detail': str(details)[:1000]}
-    if not details:
-        details['message'] = str(error)[:1000]
-    if notes := getattr(error, '__notes__', None):
-        details['notes'] = [str(note)[:1000] for note in notes]
-    return details
 
 
 def skill_error_result(error, state, arguments):
@@ -102,6 +84,8 @@ def _component(code, details):
         return 'curobov2fast_resource'
     if code == 'unpacked_object_outside_execution_workspace':
         return 'motion_planning'
+    if code == 'scene_depth_coverage_unconfirmed':
+        return 'perception_mapping'
     if code == 'unpack_depth_unconfirmed_after_observation':
         return 'perception_geometry'
     if code == 'explicit_observation_return_required':
@@ -257,7 +241,7 @@ def build_failure_report(code, details, state):
             if isinstance(limits, (list, tuple)) and len(limits) == 2:
                 actual['grid_min_xyz'], actual['grid_max_xyz'] = limits
             checks.append({'name': 'workspace_block_coordinates', 'status': 'failed',
-                           'attempt': number, 'parent_scene_token': details.get('parent_scene_token'),
+                           'attempt': number,
                            'actual': actual})
         next_step = '按曝光和父地图标识重放建图，核对每次更新中异常块的坐标与合法范围。'
     elif component == 'curobov2fast_gpu':
@@ -271,12 +255,20 @@ def build_failure_report(code, details, state):
         next_step = '核对分配器原始消息、常驻规划器显存及当前步骤的临时分配峰值。'
     elif component == 'perception_mapping':
         summary = '空间记忆缺少当前有效几何，需要补齐对应实例的碰撞模型。'
-        for field, label in (('missing_entity_ids', '缺少地图层'), ('stale_entity_ids', '几何已过期')):
+        for field, label in (('missing_entity_ids', '碰撞层缺失或未启用'), ('stale_entity_ids', '几何已过期'),
+                             ('unpublished_entity_ids', '碰撞层未发布'), ('required_layers_not_retained', '原障碍层未保留')):
             entities = details.get(field, [])
             if entities:
                 known.append(label + '：' + '、'.join(str(entity) for entity in entities))
         unknown.append('几何缺失本身不能确定是遮挡、分割零候选还是身份未确认；需核对当前采集证据。')
         next_step = '核对相应实体的三相机 SAM3 候选、Responses 实例归属和实测深度。'
+    elif code == 'fixed_task_instruction_mismatch':
+        summary = '首帧核对发现指令与固化 Graph 不一致，已在执行前停止。'
+        known.append('冲突内容为“' + details['clause'] + '”。')
+        next_step = '核对任务原文、Decisions 的路由选择和首帧返回的冲突内容。'
+    elif component == 'decisions' and details.get('stage') == 'route_task':
+        summary = 'Decisions 未返回有效任务路由，未进入 Graph。'
+        next_step = '核对任务文本、路由选项和 Decisions 原始返回。'
     elif component == 'decisions':
         summary = 'Decisions 请求、返回解析或判断验收未通过；具体环节见错误码和检查项。'
         if not unknown:

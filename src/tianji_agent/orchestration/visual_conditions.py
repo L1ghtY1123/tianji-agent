@@ -43,7 +43,7 @@ def evaluate_visual_conditions(client, capture, *, requests, context, reference=
              'a present visual condition. Use unknown if the available views cannot establish the answer. '
              'For branch choices select one of the declared alternatives whose condition is met. '
              'Spatial left/right/up/down uses head view 3; front is closer to the head lens.')
-    payload = {'model': client.model, 'reasoning': {'effort': client.reasoning_effort},
+    payload = {'reasoning': {'effort': client.reasoning_effort},
                'input': [{'role': 'developer', 'content': [_text(rules)]}, {'role': 'user', 'content': content}],
                'text': {'format': {'type': 'json_schema', 'name': purpose, 'strict': True, 'schema': schema}}}
 

@@ -209,8 +209,9 @@ export function candidateCloudSources(replay) {
   const selection = replay.measurement_camera_selection;
   const camera = cameraNames[selection?.selected_camera_id ?? replay.graspgen_input_cloud?.camera_id];
   const rule = {
-    head_left_right: '在合格掩码中依次选头部、左腕、右腕。',
-    demo_left_wrist_only: '演示从左盒取粉件，固定使用左腕掩码深度。',
+    head_only: '仅使用头部相机掩码深度。',
+    task1_left_wrist_only: 'task 1 从左盒取粉件，固定使用左腕掩码深度。',
+    demo_left_wrist_only: 'task 1 从左盒取粉件，固定使用左腕掩码深度。',
   }[selection?.policy] ?? '';
   const composition = {
     best_single_mask_rgbd: [camera ?? '单视角', rule + '点云中心和模型输入均由该路实测点计算。'],
@@ -346,6 +347,7 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
     const evidence = extractReplayEvidence([...values, ...loaded]);
     status.textContent = [evidence.images.length && `${evidence.images.length} 张输入图像`, evidence.segmentation.length && `${evidence.segmentation.length} 次 SAM3 查询`, evidence.candidates.length && `${evidence.candidates.length} 份候选结果`].filter(Boolean).join(' · ') || '此节点没有归档图片、分割或候选数据。';
     if (failures.length) container.append(element('p', `部分证据读取失败：${failures.join('；')}`, 'inline-warning'));
+    if (evidence.models.some(archive => archive.purpose === 'route_task')) status.remove();
     function appendModelInputs(model, provider, callImages) {
       const images = element('details', '', 'evidence-section');
       images.append(element('summary', `本次 ${provider} 输入 · ${callImages.length} 张`));
@@ -398,7 +400,7 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
               mask_pairs: grounding.mask_pairs, references: grounding.resolved_references }, null, 2), 'candidate-detail'));
           model.append(metrics);
         }
-        state.append(element('summary', '输入状态与图片元数据'),
+        state.append(element('summary', archive.purpose === 'route_task' ? '任务原文' : '输入状态与图片元数据'),
           element('pre', JSON.stringify(texts, null, 2), 'candidate-detail'));
         const questions = element('details');
         questions.append(element('summary', '问题列表'),
@@ -464,7 +466,7 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
         if (archive.purpose === 'compile_task') appendModelGraph(model, modelDeclaration(archive).graph);
         const program = element('details');
         const graph = objects.policy_graph ?? objects.graph;
-        program.append(element('summary', graph ? 'Graph 编译记录' : '结构化结果'));
+        program.append(element('summary', graph ? (archive.purpose === 'initial_scene' ? '固化 Graph 与本帧绑定' : 'Graph 编译记录') : '结构化结果'));
         if (graph && archive.graph_proposal) {
           const tree = element('div', '', 'policy-tree');
           renderPolicyGraph(tree, graph);
@@ -565,7 +567,8 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
       if (replay.pose_filter && replay.stage === 'before_ik') {
         const { input_count, axis_accepted_count, pad_accepted_count, accepted_count, rejected_count } = replay.pose_filter;
         const steps = [`输入 ${input_count}`];
-        if (Number.isInteger(axis_accepted_count)) steps.push(`姿态通过 ${axis_accepted_count}`);
+        if (replay.pose_filter.axis_limits_active === false) steps.push('姿态限制关闭');
+        else if (Number.isInteger(axis_accepted_count)) steps.push(`姿态通过 ${axis_accepted_count}`);
         if (Number.isInteger(pad_accepted_count)) steps.push(`指垫开口通过 ${pad_accepted_count}`);
         steps.push(`最终通过 ${accepted_count}`);
         item.append(element('p', `${steps.join(' → ')}，共排除 ${rejected_count} 个候选。`, 'muted'));

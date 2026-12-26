@@ -1,6 +1,6 @@
 {
   "id": "execute_place",
-  "preconditions": ["holding_target", "destination_bound", "place_path"],
+  "preconditions": ["holding_target", "destination_bound", "collision_scene", "place_path"],
   "expected_effects": ["gripper_open", "retreat_completed", "target_at_destination"],
   "verify_by": {
     "target_at_destination": [

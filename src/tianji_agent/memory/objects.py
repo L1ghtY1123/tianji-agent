@@ -31,6 +31,9 @@ class ObjectMemory:
         self._entities.update(proposed)
         self.revision += bool(proposed)
 
+    def record(self, identifier):
+        return self._entities[identifier].model_copy(deep=True)
+
     def entities(self):
         return {key: row.model_dump(mode='json', exclude_none=True) for key, row in self._entities.items()}
 
@@ -79,9 +82,17 @@ class ObjectMemory:
         record = self._entities[operation.entity_id]
         changes = operation.model_dump(exclude_unset=True, exclude={
             'entity_id', 'event_key', 'kind', 'evidence', 'transfers', 'observation_id'})
-        if operation.kind == 'release_opened':
-            # A measured opening invalidates the pregrasp view of this instance.
-            changes['visibility'] = 'unknown'
+        # The prior measurement stays in history, never as the current pose after motion.
+        if operation.last_motion_receipt is not None or operation.kind == 'processing_stopped':
+            changes['geometry_reference'] = None
+        if operation.kind in {'lift_started', 'grasp_execution_unconfirmed', 'processing_stopped'}:
+            changes.update(current_region=None, confirmed_observation_id=None,
+                           observed_support=None, transport_status='position_unconfirmed')
+        elif operation.kind == 'grasp_verified':
+            changes.update(current_region=None, observed_support=None, transport_status='held')
+        elif operation.kind == 'release_opened':
+            changes.update(visibility='unknown', current_region=None, confirmed_observation_id=None,
+                           observed_support=None, transport_status='released')
         transfers = list(record.transfers)
         seen = {row['observation_id']: row for row in transfers}
         for transfer in operation.transfers:

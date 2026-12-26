@@ -1,6 +1,6 @@
 {
   "id": "execute_grasp",
-  "preconditions": ["target_measured", "source_matched", "no_held_target", "arm_bound", "grasp_path"],
+  "preconditions": ["target_measured", "source_matched", "no_held_target", "arm_bound", "collision_scene", "grasp_path"],
   "expected_effects": ["lift_completed", "holding_target"],
   "verify_by": {"holding_target": ["verify_grasp"]},
   "call_when": "已有与本次起点及绑定一致的抓取计划且尚未执行时派发一次。抬升后交给 verify_grasp，不能因缺少验握回执重放动作。",

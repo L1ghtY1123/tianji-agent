@@ -6,7 +6,33 @@
 #panel-grasp-poses button[aria-pressed=true] {background:#1c3937;color:#96ebd8;border-color:#448b7c}
 #panel-grasp-poses .grasp-arms,#panel-grasp-poses .grasp-guides,#panel-grasp-poses .grasp-result {display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap}
 #panel-grasp-poses .grasp-guides[hidden] {display:none}
-#panel-grasp-poses .grasp-guides {padding:10px 0;font-size:.84rem;gap:6px 24px}
+#panel-grasp-poses .grasp-limits fieldset {margin:12px 0 16px;padding:0;border:0;min-width:0;display:flex;align-items:flex-end;flex-wrap:wrap;gap:10px 28px;font-size:.87rem}
+#panel-grasp-poses .grasp-profiles {width:min(100%,800px)}
+#panel-grasp-poses :is(.grasp-columns,.grasp-profile) {display:grid;grid-template-columns:1fr 1fr 1.25fr 1.35fr 1fr;gap:6px 14px;align-items:center;padding:4px 10px}
+#panel-grasp-poses .grasp-columns {color:#a2b7c6;font-size:.8rem}
+#panel-grasp-poses .grasp-profile {border-radius:6px}
+#panel-grasp-poses .grasp-profile:has(:checked[type=radio]) {background:#132931}
+#panel-grasp-poses .grasp-profile label,#panel-grasp-poses .grasp-actions {display:flex;align-items:center;gap:5px}
+#panel-grasp-poses .grasp-profile label:not(.grasp-switch) span {display:none}
+#panel-grasp-poses .grasp-profile input {margin:0;cursor:pointer}
+#panel-grasp-poses .grasp-profile input[type=number] {width:5em;min-width:0;padding:5px 6px;font:inherit;font-variant-numeric:tabular-nums;color:#e3edf5;background:#0b1720;border:1px solid #486375;border-radius:5px;cursor:text}
+#panel-grasp-poses .grasp-profile input[type=number]:invalid {border-color:#ff998c}
+#panel-grasp-poses .grasp-switch input {appearance:none;flex:none;width:34px;height:20px;border:1px solid #758a99;border-radius:11px;background:#253847;padding:2px}
+#panel-grasp-poses .grasp-switch input::before {display:block;content:"";width:14px;height:14px;border-radius:50%;background:#e4edf4}
+#panel-grasp-poses .grasp-switch input:checked {background:var(--mint);border-color:var(--mint)}
+#panel-grasp-poses .grasp-switch input:checked::before {transform:translateX(14px);background:#10302e}
+#panel-grasp-poses .grasp-required {color:var(--mint)}
+#panel-grasp-poses .grasp-actions {gap:10px;padding-bottom:4px}
+#panel-grasp-poses .grasp-actions button[type=submit]:enabled {background:var(--mint);color:#102b2b;border-color:var(--mint);font-weight:600}
+#panel-grasp-poses :is(input,button):disabled {opacity:.55;cursor:default}
+#panel-grasp-poses :is(input,button,select):focus-visible {outline:2px solid var(--mint);outline-offset:3px}
+#panel-grasp-poses .grasp-guides {gap:6px 14px}
+@media(max-width:760px){
+  #panel-grasp-poses .grasp-columns {display:none}
+  #panel-grasp-poses .grasp-profile {grid-template-columns:1fr auto;padding:9px}
+  #panel-grasp-poses .grasp-profile label:not(.grasp-switch) span {display:inline;margin-right:auto}
+  #panel-grasp-poses .grasp-profile label:has([type=number]) {grid-column:1/-1}
+}
 #panel-grasp-poses .grasp-guides label {display:inline-flex;gap:5px;align-items:center}
 #panel-grasp-poses .grasp-guides i {display:inline-block;width:17px;border-top:3px solid #fb7780}
 #panel-grasp-poses .grasp-guides .z {border-color:#64c1ff}

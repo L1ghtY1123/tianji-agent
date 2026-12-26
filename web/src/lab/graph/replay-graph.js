@@ -1,6 +1,6 @@
 import { SUCCESS_STATUSES } from '../../shared/failure-report.js';
 import { failureSourceLabel } from '../../shared/api.js';
-import { scopeName, skillName } from '../../task/action-names.js';
+import { scopeName, skillName, templateId } from '../../task/action-names.js';
 import { archivedEntityLabels, displayEntityName, factSummary, sourceLabel, stationLabel } from '../replay/replay-labels.js';
 import { responseLink } from '../replay/replay-story.js';
 import { graphEvidence, scopeVisits, policyView, statusLabel, statusColor, recoveryEpisodes, runtimeRecoveryEpisodes } from './replay-graph-evidence.js';
@@ -52,8 +52,9 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
   const evidence = graphEvidence(events, graph);
   const names = archivedEntityLabels(events ?? []);
   const scopes = [graph, ...graph.subgraphs];
-  const templateFor = scope => scope.template_id ?? templates[scope.id]?.template;
+  const templateFor = scope => templateId(scope.template_id ?? templates[scope.id]?.template);
   const scopeTitles = new Map(scopes.map(scope => [scope.id, scopeName(scope, templateFor(scope))]));
+  if (evidence.route?.choice === graph.id) scopeTitles.set(graph.id, evidence.route.name);
   const panels = graphPanels(graph, scopeTitles);
   const layers = graphLayers(graph, evidence, panels);
   const panelsByLayer = new Map();
@@ -253,8 +254,11 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
     } else if (Number.isFinite(step?.end?.data.duration_s)) {
       notes.push({text: step.end.data.duration_s.toFixed(2) + ' 秒'});
     }
-    for (const {call, reused} of responses(visit?.invocationId ?? step?.event.invocation_id)) {
-      const source = call.data.model_call?.skill === 'verify_placement' ? '复用验放' : '复用结果';
+    const invocation = visit?.invocationId ?? step?.event.invocation_id;
+    const measurement = evidence.measurements.get(invocation);
+    if (measurement) notes.push({text: measurement});
+    for (const {call, reused} of responses(invocation)) {
+      const source = {verify_placement: '复用验放', verify_unpack: '复用验拆包'}[call.data.model_call?.skill] ?? '复用结果';
       const label = reused ? source : node.event?.kind === 'recovery_enter' ? '原请求' : 'Responses';
       notes.push({text: label + ' #' + call.id, color: reused ? '#c1cfe1' : '#82ece2'});
     }
@@ -538,10 +542,13 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
     const byId = new Map(scope.nodes.map(node => [node.id, node]));
     const ui = createPanel(panel.id, caption(panel), visits.length);
     const {heading, records, selection, selectionTitle, information} = ui;
-    if (panel.id === graph.id && evidence.compile) {
-      const link = responseLink(document, runId, evidence.compile, {prefix: 'Responses'});
-      link.className = 'graph-compile';
-      heading.querySelector('h3').after(link);
+    if (panel.id === graph.id) {
+      for (const [call, prefix] of [[evidence.decision, 'Decisions'], [evidence.initial, 'Responses']]) {
+        if (!call) continue;
+        const link = responseLink(document, runId, call, {prefix});
+        link.className = 'graph-compile';
+        records.before(link);
+      }
     }
     if (templateFor(scope)) {
       const detail = html('details');
@@ -794,7 +801,7 @@ export function executableGraphSvg(container) {
     for (const [key, value] of Object.entries({x: 3, y, width: sizes[index][2] - 6,
       height: sizes[index][3] + 39, rx: 10, stroke: '#40566c', fill: 'none'})) border.setAttribute(key, value);
     root.append(border);
-    const compile = scope.querySelector('.graph-compile')?.textContent;
+    const compile = Array.from(scope.querySelectorAll('.graph-compile'), link => link.textContent).join(' · ');
     label([scope.querySelector('h3').textContent, compile].filter(Boolean).join(' · '), y + 27);
     const copy = svg.cloneNode(true); copy.setAttribute('y', y + 36); copy.setAttribute('width', sizes[index][2]); copy.setAttribute('height', sizes[index][3]);
     copy.classList.remove('has-edge-focus');

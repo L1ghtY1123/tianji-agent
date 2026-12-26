@@ -14,7 +14,7 @@ const SKILL_EVENT_LABELS = {
 };
 const SYSTEM_EVENT_LABELS = {
   planning_attempt_failed: '规划无解', observation_annotated: '观测图上的身份和几何来源',
-  responses_localization: 'Responses 已定位物体并生成任务选择器', task_grounding_evidence: 'Responses 绑定实例与任务角色',
+  responses_localization: 'Responses 已定位首帧物体并关联角色', task_grounding_evidence: 'Responses 绑定实例与任务角色',
   task_grounding_committed: '已提交 RGBD 身份与任务引用', observed_support_refreshed: '已确认当前支撑关系',
   graspgen_batch_complete: 'GraspGen 候选采样完成', current_camera_boxes: 'Responses 返回实例框、身份与角色',
 };
@@ -117,6 +117,8 @@ export function createTraceList(container, counter) {
       if (isJev && data.confidence !== null) meta.append(element('span', 'confidence', `置信度 ${confidenceLabel(data.confidence)}`));
       text.append(meta);
       const detail = event.data ?? {};
+      if (event.kind === 'task_route' && detail.incompatible_clause)
+        text.append(element('p', 'trace-event-note', '原选择 ' + detail.decision + ' 无法满足“' + detail.incompatible_clause + '”。'));
       const arrival = detail.release_endpoint?.joint_arrival;
       if (Number.isFinite(arrival?.max_error_deg) && Number.isFinite(arrival.tolerance_deg)
           && ['container_entry_confirmed', 'surface_release_confirmed'].includes(event.kind)) {

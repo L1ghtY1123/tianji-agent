@@ -50,8 +50,6 @@ def _direction(observation, frame, direction, frame_axes=None):
 def perceive_placement_zone(observation, destination_id, intent, *, frame_axes=None):
     intent = PlacementIntent.model_validate(intent).model_dump(mode='json')
     destination = observed_object(observation, destination_id)
-    if destination.get('placement_geometry_issue'):
-        raise ValueError(destination['placement_geometry_issue']['reason'] + ':' + destination_id)
     reference = destination.get('placement_reference')
     if not reference:
         raise ValueError('placement_support_geometry_missing:' + destination_id)

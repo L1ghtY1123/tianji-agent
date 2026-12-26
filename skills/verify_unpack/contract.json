@@ -5,7 +5,7 @@
   "visual_needs": ["unpack_result", "boxes", "identity", "support"],
   "call_when": "unpack_v1 成功返回后由调用方紧接本技能。本件有完整停机回执，当前位置采同步三图，拆包结果待确认。仅视觉不明可按已授权的恢复在观测位补验一次，禁止重跑策略。",
   "processing_for": "vla_unpack",
-  "description": "Use the verified handoff, process and per-input goal. Compare pre-policy and post-stop views with CAD. Require one newly exposed black CAD part from this input on the work table. Exclude old parts. Discarded pink foam may be present or absent. Bind its ID and lineage. Locate support and destination for pending delivery. When processing completes this input, include required next inputs and eligible final conditions. Only PASS consumes the input. 本件停机后在原位验收，画面证据不足时按 observation 路由只补验一次，使用晚于前次验收的新三图。禁止重放 VLA。",
+  "description": "Use the verified handoff, process and per-input goal. Compare pre-policy and post-stop views with CAD. Require one newly exposed black CAD part from this input on the work table. Exclude old parts. Discarded pink foam may be present or absent. Bind its ID and lineage. Locate support and destination for pending delivery. Keep the destination ID with the product for reobservation. When processing completes this input, include required next inputs and eligible final conditions. Only PASS consumes the input. 本件停机后在原位验收，画面证据不足时按 observation 路由只补验一次，使用晚于前次验收的新三图。禁止重放 VLA。同一次 Responses 完成拆包验收和全场定位。新工件与可见的残余包装分组，保留遮挡容器的原 ID。",
   "inputs": [
     "confirmed_table_input_and_any_requested_release",
     "bound_timed_process_receipt",

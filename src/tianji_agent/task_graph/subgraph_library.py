@@ -27,6 +27,14 @@ def _library():
     return json.loads(LIBRARY_PATH.read_text(encoding='utf-8'))['templates']
 
 
+def contract_entry(scope):
+    """The approach router is local. Its required task input belongs to prepare_unpack."""
+    entry = next(node for node in scope['nodes'] if node['id'] == scope['entry'])
+    if entry.get('rule') == 'unpack_approach':
+        return next(node for node in scope['nodes'] if node.get('skill') == 'prepare_unpack')
+    return entry
+
+
 def library_catalog(catalog):
     """Publish interfaces and allowed skills; exclude unavailable capabilities."""
     templates = _library()
@@ -52,7 +60,7 @@ def library_catalog(catalog):
         if not members <= catalog.keys():
             continue
         body = template['body']
-        entry = next(node for node in body['nodes'] if node['id'] == body['entry'])
+        entry = contract_entry(body)
         # Fixed inputs resolve here. Parameterised conditions resolve after expansion.
         inputs = entry.get('arguments', {})
         # A pose router has no skill prerequisites. The moving branch checks its own map inputs.
@@ -93,7 +101,7 @@ def bound_template(scope, templates):
     """Resolve the same input-dependent contract for graph validation and execution."""
     if not scope.get('template_id'):
         return None
-    entry = next(node for node in scope['nodes'] if node['id'] == scope['entry'])
+    entry = contract_entry(scope)
     return argument_contract(templates[scope['template_id']], entry.get('arguments', {}))
 
 
@@ -116,6 +124,17 @@ def template_schemas(catalog):
         for name, template in library_catalog(catalog).items()]
 
 
+def bind_parameters(value, arguments):
+    """Substitute declared inputs without modifying the stored graph or template."""
+    if isinstance(value, dict):
+        if set(value) == {'$parameter'}:
+            return deepcopy(arguments[value['$parameter']])
+        return {key: bind_parameters(item, arguments) for key, item in value.items()}
+    if isinstance(value, list):
+        return [bind_parameters(item, arguments) for item in value]
+    return value
+
+
 def expand_templates(scopes, *, catalog=None):
     templates = _library()
     available = library_catalog(catalog) if catalog is not None else templates
@@ -133,16 +152,7 @@ def expand_templates(scopes, *, catalog=None):
                 and arguments.get('destination_kind') != 'container'):
             raise ValueError('container_release_requires_container')
 
-        def bind(value):
-            if isinstance(value, dict):
-                if set(value) == {'$parameter'}:
-                    return deepcopy(arguments[value['$parameter']])
-                return {key: bind(item) for key, item in value.items()}
-            if isinstance(value, list):
-                return [bind(item) for item in value]
-            return value
-
-        scope = bind(template['body'])
+        scope = bind_parameters(template['body'], arguments)
         dependencies = template['dependencies']
         prefix = declaration.id + '__'
         ids = {node['id']: prefix + node['id'] for node in scope['nodes']}
@@ -164,7 +174,7 @@ def expand_templates(scopes, *, catalog=None):
                 scope['on_' + outcome]['target'] = ids[scope['on_' + outcome]['target']]
         result = [scope]
         for row in dependencies:
-            result.extend(instantiate({**bind(row), 'id': dependency_ids[row['id']]}))
+            result.extend(instantiate({**bind_parameters(row, arguments), 'id': dependency_ids[row['id']]}))
         return result
 
     result = []

@@ -22,9 +22,7 @@ from ..robot.gripper_geometry import MEASUREMENT_RESERVE_M
 from .place.surfaces import PlacementError, measured_object_geometry
 from ..perception.geometry.observation_geometry import observed_object
 from .settings import PlanningSettings
-from .tcp_orientation import screen_tcp_poses, tcp_axis_check, tcp_pose_limits
-from ..scene.update import SCENE_INVALIDATION_SOURCES
-
+from .tcp_orientation import screen_tcp_poses, tcp_axis_check
 
 def _check_goal_workspace(lookup, arm, position):
     """Check the final gripper-front XYZ, after release height has been resolved."""
@@ -94,9 +92,6 @@ class ManipulationPlanner(Algorithms):
 
         return evaluate_transfer_workspace(self.workspace, snapshot, target_id, destination_id,
             placement_zone, requested_arm=requested_arm)
-
-    def verify_release(self, capture, binding, reference, instruction=""):
-        return self.perception.verify_release(capture, binding, reference, instruction)
 
     def _grasp_plan_evidence(self, candidate, item, phases, snapshot, target_id, arm, scene, obstacles):
         """Use FK for physical finger geometry only. cuRobo owns Cartesian convergence."""
@@ -238,20 +233,6 @@ class ManipulationPlanner(Algorithms):
                   'batch_candidate_indices': [candidate['index'] for candidate in candidates]}
         return {**generated, 'arm': arm, 'tcp_frame': TCP_FRAMES[arm], 'candidates': candidates,
                 'candidate_count': len(candidates), 'pose_filter': evidence, 'candidate_replay': replay}
-
-    def invalidate_scene_entity(self, scene, target_id, action_id, source="base_vla"):
-        """Record geometry changed by an action; never invent replacement occupancy."""
-        if (not isinstance(target_id, str) or not target_id
-                or not isinstance(action_id, str) or not action_id
-                or source not in SCENE_INVALIDATION_SOURCES):
-            raise ValueError("invalid scene invalidation provenance")
-        result = self.request("/perception/update", {
-            "scene_token": scene["scene_token"], "generation": scene["generation"],
-            "target_id": target_id, "operation": "invalidate", "exclusion_state": "released",
-            "action_id": action_id, "source": source})
-        if not isinstance(result.get("scene_token"), str) or not result["scene_token"]:
-            raise AlgorithmError("scene invalidation did not return a scene token")
-        return {**scene, **result}
 
     @staticmethod
     def gripper_release_spheres(observation, arm):
@@ -406,7 +387,7 @@ class ManipulationPlanner(Algorithms):
         clearance = planning_settings['trajectory_collision_clearance_m']
         geometry = release_geometry(observation, destination, holding, placement_request, placement_zone, scene,
                                     self.gripper_release_spheres(observation, arm), clearance)
-        limits = tcp_pose_limits(PlanningSettings.model_validate(planning_settings))
+        settings = PlanningSettings.model_validate(planning_settings)
         candidates, failures = [], []
         for reference in refs:
             self._check_cancelled(cancelled)
@@ -425,7 +406,7 @@ class ManipulationPlanner(Algorithms):
                 failures.append(failure)
                 continue
             pose = rigid_matrix(goal['T_world_tcp'])
-            axes = tcp_axis_check(pose, arm, limits)
+            axes = tcp_axis_check(pose, arm, settings)
             workspace = _check_goal_workspace(self.workspace.query, arm, pose[:3, 3].tolist())
             if axes['exceeded'] or not workspace['reachable']:
                 failures.append({'candidate_index': index, 'reason': 'place_tcp_axis_limit'

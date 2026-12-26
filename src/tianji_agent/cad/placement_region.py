@@ -1,5 +1,4 @@
-"""Express the CAD catalog support plane and rim in the registered frame."""
-from copy import deepcopy
+"""Static container geometry in the CAD frame, independent of camera observations."""
 from functools import lru_cache
 
 import numpy as np
@@ -16,29 +15,25 @@ def _catalog_plane(spec):
     return anchor, normal
 
 
-def _support_facet(geometry, anchor, normal, pose):
+def _support_facet(geometry, anchor, normal, floor_from_object):
     """Find the convex catalog floor and express its boundary in the requested frame."""
     mesh = trimesh.Trimesh(vertices=geometry['vertices_m'], faces=geometry['faces'], process=True)
-    world_anchor = anchor @ pose[:3, :3].T + pose[:3, 3]
     candidates = []
     for index in np.flatnonzero(mesh.facets_normal @ normal > 1. - 1e-6):
         faces = mesh.facets[index]
         vertices = mesh.vertices[np.unique(mesh.faces[faces])]
         if np.max(np.abs((vertices - anchor) @ normal)) > 1e-6:
             continue
-        world = vertices @ pose[:3, :3].T + pose[:3, 3]
+        xy = vertices @ floor_from_object[:2, :3].T + floor_from_object[:2, 3]
         try:
-            hull = ConvexHull(world[:, :2])
+            hull = ConvexHull(xy)
         except QhullError:
             continue
-        projected_area = mesh.facets_area[index] * (pose[:3, :3] @ mesh.facets_normal[index])[2]
-        if (not np.isclose(hull.volume, projected_area, rtol=1e-5, atol=1e-9)
-                or np.any(hull.equations[:, :2] @ world_anchor[:2] + hull.equations[:, 2] > 1e-8)):
+        if (not np.isclose(hull.volume, mesh.facets_area[index], rtol=1e-5, atol=1e-9)
+                or np.any(hull.equations[:, 2] > 1e-8)):
             continue
-        candidates.append((hull.volume, index, world[hull.vertices], len(faces)))
-    if not candidates:
-        return None
-    return max(candidates, key=lambda row: row[0])
+        candidates.append((hull.volume, xy[hull.vertices]))
+    return max(candidates, key=lambda row: row[0])[1] if candidates else None
 
 
 @lru_cache(maxsize=32)
@@ -69,57 +64,4 @@ def catalog_bin_interior(root, asset_id, mesh_key, mesh_sha256):
     rim = float(np.max((geometry['vertices_m'] - anchor) @ normal))
     if not np.isfinite(rim) or rim <= 0:
         raise ValueError('invalid_box_height')
-    return object_from_floor, facet[2][:, :2], rim
-
-
-def catalog_placement_reference(target, geometry, spec):
-    """Use an asset's declared support facet, never a fabricated visible floor."""
-    cad = target['cad']
-    provenance = target.get('observation_provenance', {})
-    observation_id = target.get('observation_id', provenance.get('observation_id'))
-    generation = target.get('generation', provenance.get('generation'))
-    if (cad.get('instance_id') != target['id']
-            or not observation_id or generation is None
-            or cad.get('observation_id') != observation_id
-            or cad.get('generation') != generation
-            or cad.get('mesh_sha256') != geometry.get('mesh_sha256')
-            or spec.get('mesh_sha256') != geometry.get('mesh_sha256')):
-        raise ValueError('cad_placement_reference_binding_mismatch')
-    if spec.get('kind') != 'interior_floor' or target.get('kind') != 'bin':
-        return target
-    anchor, normal = _catalog_plane(spec)
-    pose = np.asarray(cad['T_world_object'])
-    normal_world = pose[:3, :3] @ normal
-    if normal_world[2] <= 0:
-        result = deepcopy(target)
-        result.pop('placement_reference', None)
-        result['placement_geometry_issue'] = {'reason': 'container_opening_not_upward',
-            'normal_world': normal_world.tolist(), 'observation_id': cad['observation_id'],
-            'generation': cad['generation'], 'meaning': 'The container opening does not face an incoming vertical drop.'}
-        return result
-    facet = _support_facet(geometry, anchor, normal, pose)
-    if facet is None:
-        return target
-    area, index, boundary, face_count = facet
-    center = boundary.mean(axis=0)
-    floor = float(center[2])
-    polygon = boundary[:, :2].tolist()
-    result = deepcopy(target)
-    result.pop('placement_geometry_issue', None)
-    result['placement_reference'] = {
-        'source': 'registered_cad_support_plane', 'support_entity_id': target['id'],
-        'observation_id': cad['observation_id'], 'generation': cad['generation'],
-        'floor_z_m': floor, 'position_world_m': center.tolist(),
-        'plane': {'normal_world': normal_world.tolist(), 'point_world_m': center.tolist(),
-                  'height_m': floor, 'offset_m': -float(normal_world @ center)},
-        'region_polygon_world_xy_m': polygon,
-        'region_measurement': {'method': 'registered_catalog_support_facet',
-            'surface_source': 'registered_model_prior', 'floor_height_source': 'current_registered_cad',
-            'height_rule': 'world_z_at_selected_floor_center', 'polygon_world_xyz_m': boundary.tolist(),
-            'polygon_world_xy_m': polygon, 'area_m2': float(area), 'facet_index': int(index),
-            'opening_height_m': float(np.max((geometry['vertices_m'] - anchor) @ normal)),
-            'face_count': face_count, 'catalog_support': deepcopy(spec), 'asset_id': cad['asset_id'],
-            'mesh_sha256': cad['mesh_sha256'], 'T_world_object': deepcopy(cad['T_world_object']),
-            'observation_id': cad['observation_id'], 'generation': cad['generation'],
-            'collision_checked': False, 'unseen_area_observed': False}}
-    return result
+    return object_from_floor, facet, rim

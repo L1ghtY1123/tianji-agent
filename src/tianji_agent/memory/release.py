@@ -12,7 +12,7 @@ def release_memory_changes(entity, execution, attempt, result):
                        ('success', 'release_commanded', 'released', 'execution_completed'))):
         return {}
     feedback = physical['feedback_id']
-    from ..robot_skills.transfer_receipts import valid_delivery_receipt
+    from ..robot.transfer_receipts import valid_delivery_receipt
 
     field = 'container_entry' if result.get('container_entry') else 'surface_release'
     entry = result.get(field) or {}
@@ -44,7 +44,7 @@ def release_memory_changes(entity, execution, attempt, result):
         'pre_release_measurement_observation_id': (entity.get('last_position_measurement') or {}).get('observation_id')}
     changes = {}
     visual = result.get('visual_evidence', {})
-    from ..robot_skills.transfer_receipts import release_execution_evidence_id
+    from ..robot.transfer_receipts import release_execution_evidence_id
     bound_visual = (release_execution_evidence_id(visual) and visual.get('observation_id')
         and visual.get('target_id') == target and visual.get('destination_id') == execution['destination_id']
         and visual.get('release_feedback_id') == feedback)

@@ -126,12 +126,8 @@ def outcome_state(result):
         for key in ('closed_command', 'elapsed_s', 'position_rad', 'command_position_rad'):
             if key in evidence:
                 details[key] = deepcopy(evidence[key])
-    geometry_issue = evidence.get('placement_geometry_issue')
-    if isinstance(geometry_issue, dict):
-        details['placement_geometry_issue'] = {key: deepcopy(geometry_issue[key]) for key in (
-            'reason', 'normal_world', 'observation_id', 'generation', 'meaning')
-            if key in geometry_issue}
-    for key in ('known_facts', 'unknowns', 'missing_entity_ids', 'stale_entity_ids', 'unresolved_membership'):
+    for key in ('known_facts', 'unknowns', 'missing_entity_ids', 'stale_entity_ids', 'unresolved_membership',
+                'unpublished_entity_ids', 'required_layers_not_retained'):
         if key in evidence:
             details[key] = deepcopy(evidence[key])
     if evidence.get('unassociated_candidates'):

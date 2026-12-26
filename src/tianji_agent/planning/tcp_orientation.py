@@ -39,14 +39,15 @@ def tcp_axis_angles(pose, inward_y):
             for key, value in tcp_angle_arrays(pose, inward_y).items()}
 
 
-def tcp_axis_check(pose, arm, limits):
-    return _axis_result(tcp_axis_angles(rigid_matrix(pose), ARM_INWARD_Y[arm]), limits)
+def tcp_axis_check(pose, arm, settings):
+    angles = tcp_axis_angles(rigid_matrix(pose), ARM_INWARD_Y[arm])
+    return _axis_result(angles, tcp_pose_limits(settings), settings.grasp_tcp_limits_enabled)
 
 
-def _axis_result(angles, limits):
+def _axis_result(angles, limits, enabled):
     exceeded = [axis for axis, value in angles.items()
-                if value is None or value > limits[axis] + ANGLE_TOLERANCE_DEG]
-    return {'tcp_axis_angles_deg': angles, 'exceeded': exceeded}
+                if value is None or value > limits[axis] + ANGLE_TOLERANCE_DEG] if enabled else []
+    return {'axis_limits_active': enabled, 'tcp_axis_angles_deg': angles, 'exceeded': exceeded}
 
 
 def screen_tcp_poses(candidates, arm, planning_settings, *, operation):
@@ -56,15 +57,17 @@ def screen_tcp_poses(candidates, arm, planning_settings, *, operation):
     settings = PlanningSettings.model_validate(planning_settings)
     inward_y = ARM_INWARD_Y[arm]
     limits = tcp_pose_limits(settings)
+    enabled = settings.grasp_tcp_limits_enabled
     accepted, rejected = [], []
     poses = [candidate['T_world_tcp'] for candidate in candidates]
     angles = tcp_angle_arrays(rigid_matrix(poses, batch=True), inward_y) if poses else {}
     for i, candidate in enumerate(candidates):
-        check = _axis_result({k: float(v[i]) if np.isfinite(v[i]) else None for k, v in angles.items()}, limits)
+        check = _axis_result({k: float(v[i]) if np.isfinite(v[i]) else None for k, v in angles.items()}, limits, enabled)
         if check['exceeded']:
             rejected.append({'index': candidate['index'], 'reason': f'{operation}_tcp_axis_limit', **check})
         else:
             accepted.append({**candidate, 'tcp_axis_angles_deg': check['tcp_axis_angles_deg']})
     return accepted, {'arm': arm, 'reference_frame': 'Link_Base', 'inward_y_sign': inward_y,
-                      'limits_deg': limits, 'input_count': len(candidates), 'accepted_count': len(accepted),
+                      'axis_limits_active': enabled, 'limits_deg': limits,
+                      'input_count': len(candidates), 'accepted_count': len(accepted),
                       'rejected_count': len(rejected), 'rejected_candidates': rejected}

@@ -61,7 +61,7 @@ def propose_object_poses(client, capture, *, measurement, masks):
                   'Use the measured current support for Z and the current collision bounds for clearance.')
     content = [_text({**measurement, 'cameras': rgbd_context(capture)})]
     content.extend(capture_content(capture, modalities=('rgb',), masks=masks))
-    payload = {'model': client.model, 'reasoning': {'effort': client.reasoning_effort},
+    payload = {'reasoning': {'effort': client.reasoning_effort},
         'input': [{'role': 'developer', 'content': [_text(rules)]}, {'role': 'user', 'content': content}],
         'text': {'format': {'type': 'json_schema', 'name': purpose, 'strict': True, 'schema': SCHEMA}}}
 

@@ -1,19 +1,18 @@
 """Execute frozen-frame grounding and publish accepted bindings at the runtime boundary."""
-import hashlib
 import json
 import time
 from copy import deepcopy
 
-from ..task_graph.grounding import identity_provenance
+from ..memory.references import association_digest
+from ..memory.registration import identity_provenance
 from ..memory.head_relations import current_spatial_order
 from ..perception.instances.identity import group_bound_surfaces
-from ..memory.objects import restored_object_record
 from ..robot.contracts import RobotFeedbackUnavailable
 from ..robot_skills.observation import capture_reuse_rejection, stationary_capture_reference
 from ..orchestration.role_constraints import check_initial_selection
 from ..orchestration.scene_grounding import resolved_roles, task_role_groups
 from .compiled_task import bind_compiled_task
-from .diagnostics import DiagnosticError
+from ..robot.errors import DiagnosticError
 
 
 def initial_hold_evidence(task, answer, registered_groups, bindings):
@@ -102,25 +101,27 @@ def _geometry_binding(capture, result, registration, entities, sam3_queries):
         'observation_id': capture['observation_id'], 'generation': capture['generation'],
         'registration_basis': 'responses_scene_assignment', 'identity_derivation': 'responses_boxes_and_history',
         'grounding': result.evidence, 'missing_evidence': list(result.missing_evidence)}
-    if assignment['request_hash'] is None:
-        evidence.update(component='local_map', purpose='inherit_unchanged_geometry',
-                        identity_derivation='no_current_identity_candidates')
+    if not assignment.get('request_hash'):
+        raise DiagnosticError('scene_responses_evidence_required', {'observation_id': capture['observation_id']})
     visual_masks = {camera: {} for camera in capture['views']}
     evidence['committed_group_ids'] = dict(registration['group_ids'])
     if registration.get('searched_ids') is not None:
         evidence['searched_ids'] = sorted(registration['searched_ids'])
-    evidence['association_digest'] = hashlib.sha256(json.dumps(
-        [capture['observation_id'], capture['generation'], registration['group_ids']], sort_keys=True).encode()).hexdigest()
+    evidence['association_digest'] = association_digest(capture, registration['group_ids'])
     matches = {match.group_id: match for match in result.history_matches}
-    detections, confirmed = [], []
+    detections, confirmed, fragments = [], [], []
+    measurement_cameras = {registration['group_ids'][group.group_id]: group.geometry_evidence['required_camera_id']
+                           for group in result.groups if group.group_id in registration['group_ids']}
     for group in result.groups:
         identifier = registration['group_ids'].get(group.group_id)
         if identifier is None:
             continue
+        if group.geometry_evidence.get('head_fragment'):
+            fragments.append(identifier)
         for index in group.candidate_indices:
             candidate = result.observation.candidates[index]
             visual_masks[candidate['camera_id']][identifier] = candidate['silhouette_mask']
-            if candidate['depth_evidence']['status'] != 'measured':
+            if identifier in fragments or candidate['depth_evidence']['status'] != 'measured':
                 continue
             entry = dict(candidate)
             entry.update(kind=entities[identifier]['kind'], entity_id=identifier)
@@ -136,7 +137,10 @@ def _geometry_binding(capture, result, registration, entities, sam3_queries):
     pending = set(registration['unresolved_candidates'])
     visual['unassociated_candidates'] = [
         {'group_id': group.group_id, 'kind': result.evidence['scene']['physical_metadata'][group.group_id]['kind'],
-         'camera_ids': group.geometry_evidence['visual_camera_ids']}
+         'camera_ids': group.geometry_evidence['visual_camera_ids'],
+         'measured_head_depth': any(result.observation.candidates[i]['camera_id'] == '3'
+             and result.observation.candidates[i]['depth_evidence']['status'] == 'measured'
+             for i in group.candidate_indices)}
         for group in result.groups if group.group_id in pending]
     visual.update(membership=registration['membership'], registered_entities={})
     # Unbound silhouettes can measure a surface at a fixed location without assigning an entity ID.
@@ -144,6 +148,7 @@ def _geometry_binding(capture, result, registration, entities, sam3_queries):
                for i in group.candidate_indices)
     head_table_masks = [c['silhouette_mask'] for c in unbound if c['kind'] == 'table' and c['camera_id'] == '3']
     return {'observation_id': capture['observation_id'], 'generation': capture['generation'],
+        'measurement_cameras': measurement_cameras, 'head_fragments': fragments,
         'visual_masks': visual_masks, 'unbound_head_table_masks': head_table_masks, 'confirmed_candidates': confirmed, 'visual_result': visual,
         'sam3_queries': deepcopy(sam3_queries)}
 
@@ -211,7 +216,7 @@ def review_followup(controller, target, *, destination=None, processing=None):
 
 
 async def prepare_grounding(controller, context, capture, *, initial=False, scene_only=False, initial_probe_quotes=(),
-                            next_input=False, census_only=False, unpack_check=None, placement=None):
+                            next_input=False, census_only=False, unpack_check=None, placement=None, for_motion=False):
     """No capture or robot movement occurs here. The calling graph owns those effects."""
     from ..orchestration.schema import object_task_specs
 
@@ -224,7 +229,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
     initial = initial and not controller.task_progress.input_ids
     run_id = controller.run_id
     _check_capture(controller, context, capture, run_id)
-    revision = controller.object_database.revision
+    revision = controller.memory.revision
     grounded_refs = context.get('grounded_refs', {})
     key = (capture['observation_id'], capture['generation'], revision,
            json.dumps(grounded_refs, sort_keys=True))
@@ -234,8 +239,8 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             raise DiagnosticError(cached['reason'], cached['details'])
         return cached['summary']
     perception = controller.algorithms.perception
-    memory = controller.object_registrar.entities()
-    from ..scene.occupancy import completed_deliveries
+    memory = controller.memory.active_entities()
+    from ..memory.deliveries import completed_deliveries
     settled = completed_deliveries(memory)
     reopened = set()
     if controller.task_progress.phase_history and not placement:
@@ -248,7 +253,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         # The staged input remains in the database until its visual verdict. Its before image identifies it.
         active.pop(unpack_check['input_entity_id'], None)
     history = {**active, **{key: memory[key] for key in settled}}
-    reference = controller.object_database.reference(history)
+    reference = controller.memory.reference(history)
     delivery_ids = set(settled)
     if placement:
         # Reserve the released ID for this frame's review, never for new source candidates.
@@ -259,10 +264,14 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         delivery_ids.add(reviewing)
         reference['placement_review'] = placement
     reference['delivery_ids'] = sorted(delivery_ids)
+    from ..memory.deliveries import delivery_support
+
+    reference['departure_sites'] = {key: delivery_support(receipt) for key, receipt in settled.items()
+                                    if delivery_support(receipt) in history}
     continuity = stationary_capture_reference(context.get('registered_capture'), capture)
     if continuity:
         reference['stationary_capture'] = continuity
-    retained = controller.object_memory.entities()
+    retained = controller.memory.objects.entities()
     delivered = controller.task_progress.completed_input_ids()
     if placement:
         delivered = delivered | {controller.task_progress.records[reviewing].get('root_input_id') or reviewing}
@@ -276,13 +285,6 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
     audit, done = controller.visual_audit_sink()
     origin = context['initial_capture']
     try:
-        station_reviews = {}
-        table = (context.get('observation') or {}).get('table') or {}
-        if next_input and not placement and unpack_check is None:
-            from ..memory.deliveries import delivery_station_reviews
-
-            station_reviews = delivery_station_reviews(capture, settled, memory, table)
-            reference['delivery_station_reviews'] = station_reviews
         single = context.get('single_transfer') is True
         later = single and capture['observation_id'] != origin['observation_id'] and not context.get('recovery_observation')
         recovery_id = context.get('recovery_observation', {}).get('target_id')
@@ -290,15 +292,12 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             if recovery_id not in active:
                 raise DiagnosticError('recovery_target_not_active', {'target_id': recovery_id})
             reference['recovery_target_id'] = recovery_id
-        if later and capture['observation_id'] != (context.get('delivery_view') or {}).get('next_capture_id'):
+        if later and not for_motion and capture['observation_id'] != (context.get('delivery_view') or {}).get('next_capture_id'):
             raise DiagnosticError('single_transfer_frame_unavailable', {'purpose': 'temporal_association'})
-        existing_only = later
-        reference['existing_ids_only'] = existing_only
         if later:
             reference.pop('stationary_capture', None)
         first_frame = capture['observation_id'] == origin['observation_id']
-        task_quotes = {s.scene_quote for s in task_selectors}
-        declarations = [d for d in plan.declared_objects if d.scene_quote in task_quotes]
+        declarations = list(plan.declared_objects)
         pending = unpack_check if unpack_check is not None else context.get('pending_unpack_product') or {}
         product_id = pending.get('id')
         matching_product = (not first_frame and product_id in active
@@ -306,7 +305,8 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                             and (not next_input or pending.get('associated_frame') == capture['observation_id']))
         product_view = matching_product or unpack_check is not None
         # A delivered product leaves the pickup set, but the review still needs its CAD category.
-        if product_view or any(memory[i].get('input_entity_id') for i in delivery_ids):
+        if product_view or (for_motion and controller.state['facts'].get('unpack_pending')) or any(
+                memory[i].get('input_entity_id') for i in delivery_ids):
             from ..orchestration.schema import DeclaredObject
             from ..workcell.unpack import vla_processing_effect
 
@@ -320,9 +320,9 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                 'processing_effect': 'one newly exposed black CAD part on the work table',
                 'verify_result': unpack_check is not None, 'asset_id': output['asset_id'],
                 'process_id': pending['process_id']}
+            if pending.get('transfer_destination_id'):
+                reference['current_unpack_product']['transfer_destination_id'] = pending['transfer_destination_id']
             if unpack_check is not None:
-                if unpack_check.get('transfer_destination_id'):
-                    reference['current_unpack_product']['transfer_destination_id'] = unpack_check['transfer_destination_id']
                 before = unpack_check['before_unpack']
                 if (before['generation'] != capture['generation'] or before['session_id'] != capture['session_id']
                         or before['time'] >= capture['time'] or before['observation_id'] == capture['observation_id']):
@@ -330,8 +330,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                 reference['before_unpack'] = before
                 if unpack_check['questions']:
                     reference['task_conditions'] = {k: unpack_check[k] for k in ('questions', 'condition_subjects')}
-        required = set(active)
-        reference['temporal_track_ids'] = sorted(required)
+        reference['temporal_track_ids'] = sorted(history)
         reference['geometry_only'] = not declarations and bool(settled)
         reference['completed_box_regions'] = [r for r in settled.values() if r.get('source') != 'bound_surface_release']
         last_boxes = context.get('current_camera_boxes', {})
@@ -362,13 +361,27 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         same_frame = bool(prior_result and prior_result['key'][0] == frame)
         placement_answer = prior.get('placement_review')
         product_answer = prior.get('purpose') == 'verify_unpacking'
+        review_mismatch = placement_answer and any(
+            placement_answer['evidence'].get(k) != prior.get(k) for k in ('generation', 'observation_id', 'request_hash'))
         # Check the committed request before the general same-frame lookup. An identical
         # inventory key alone cannot authorize a different answer for the same release.
         view = context.get('delivery_view') or {}
         review_frame = (view.get('review_observation_id') if view.get('processed_input_id')
                         else (context.get('post_place_capture') or {}).get('observation_id'))
         reuse_review = next_input and not placement and unpack_check is None and frame[1] == review_frame
-        if handoff or reuse_review or (same_frame and (placement_answer or product_answer)):
+        if same_frame and for_motion:
+            # A negative or inconclusive verdict still carries the scene survey for safe return.
+            action = prior_result.get('action_id')
+            reviewed_hash = view.get('request_hash') if view.get('next_capture_id') == frame[1] else None
+            if (not prior.get('request_hash') or (prior.get('generation'), prior.get('observation_id')) != frame
+                    or prior_result.get('epoch') != controller.observation_epoch
+                    or reviewed_hash and reviewed_hash != prior['request_hash']
+                    or review_mismatch
+                    or action and action not in {(context.get('release_receipt') or {}).get('release_feedback_id'),
+                                                 (context.get('processing_action') or {}).get('process_id'),
+                                                 view.get('process_id')}):
+                raise DiagnosticError('action_survey_frame_mismatch', {'observation_id': frame[1]})
+        elif handoff or reuse_review or (same_frame and (placement_answer or product_answer)):
             if handoff:
                 proof, observed = last, last['observation_id']
             elif product_answer and matching_product:
@@ -380,12 +393,11 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                     or (proof.get('generation'), observed) != frame
                     or (prior.get('generation'), prior.get('observation_id')) != frame
                     or handoff and not placement_answer
-                    or placement_answer and any(placement_answer['evidence'].get(key) != prior[key]
-                                                for key in ('generation', 'observation_id', 'request_hash'))):
+                    or review_mismatch):
                 raise DiagnosticError('next_input_frame_invalidated', {'observation_id': frame[1],
                     'reason': 'previous_phase_review_mismatch' if handoff else 'action_review_mismatch'})
-        covered = same_frame and {s.ref for s in proposals} <= prior['selector_groups'].keys()
-        shared_review = covered and (next_input or handoff) and placement_answer and not placement
+        covered = same_frame and 'selector_groups' in prior and all(s.ref in prior['selector_groups'] for s in proposals)
+        shared_review = covered and (next_input or handoff or for_motion) and placement_answer and not placement
         shared_product = covered and matching_product and product_answer and prior_result['key'][3:] == frame_state[3:]
         # Only an explicitly observation-only graph may discharge a conditional without transfer receipts.
         count_hold = (first_frame and not scene_only and plan.task.scope == 'ids'
@@ -409,25 +421,31 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                 raise DiagnosticError('initial_assignment_frame_changed', {'observation_id': frame[1]})
             assignment = {**seed, 'selector_groups': {s.ref: seed['selector_groups'][s.ref] for s in proposals},
                           'source_state': seed['source_state'] if source_requested else 'NOT_REQUESTED'}
-        elif (not locate and not placement and (shared_review or shared_product or prior_result.get('key') == frame_state)
-                and station_reviews.keys() <= prior.get('station_review', {}).keys()):
+        elif not placement and unpack_check is None and covered and (
+                for_motion or not locate and (shared_review or shared_product or scene_only
+                                              or prior_result['key'] == frame_state)):
             assignment = prior
+            controller.emit('scene_responses_reused', '沿用当前三图的 Responses 定位与身份', {
+                'observation_id': frame[1], 'request_hash': prior['request_hash'], 'purpose': prior['purpose']})
             if handoff:
                 assignment = {**assignment, 'selector_groups': {}, 'source_state': 'NOT_REQUESTED',
                               'source_match_count': None}
         else:
-            if census_only and reuse_review:
-                raise DiagnosticError('next_input_frame_invalidated', {'observation_id': frame[1],
-                    'reason': 'action_review_mismatch'})
+            # A partial answer cannot justify a second survey of the same frozen triplet.
+            if same_frame or (for_motion and (controller.state['current_step']['skill'] != 'observe_scene'
+                    or controller.state['current_step'].get('template_id') == 'unpack_v1')):
+                raise DiagnosticError('scene_responses_evidence_required', {
+                    'observation_id': frame[1], 'request_hash': prior.get('request_hash') if same_frame else None,
+                    'missing_roles': [s.ref for s in proposals if s.ref not in prior.get('selector_groups', {})]})
             controller.compiler.audit = audit
             if context.get('recovery_observation'):
                 reason = '失败恢复重新采样：' + context['recovery_observation']['reason']
             elif unpack_check is not None:
                 reason = '停机后核验拆包结果，定位本件产物'
+            elif for_motion:
+                reason = '空手运动前定位当前三图中的物体并更新避障场景'
             elif matching_product:
                 reason = '用当前图像和历史参考定位已登记的本件产物'
-            elif next_input and station_reviews:
-                reason = '确认上一件是否已从 A 位取走，并定位下一件'
             elif next_input and source_requested:
                 reason = '交付后用当前视角清点来源余件并绑定下一件'
             elif next_input:
@@ -445,8 +463,6 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             if review and any(q['name'] not in {'placement', 'input_on_table'} for q in review['questions']):
                 consumers.append('verify_task_completion')
             needs = visual_needs(controller.registry, *consumers)
-            if not station_reviews and 'station_review' in needs:
-                needs.remove('station_review')
             if placement and not any(q['name'] == 'input_on_table' for q in placement['questions']):
                 needs.remove('unpack_input')
             if unpack_check and not next_input and not any(d.kind == 'table' for d in declarations):
@@ -469,7 +485,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             if placement:
                 subject = placement['subject']
                 trigger.update(target_id=reviewing, destination_id=subject['destination_id'],
-                               trigger='验收粉件在 A 区并关联原件' if subject['operation'] == 'demo'
+                               trigger='验收粉件在 A 区并关联原件' if subject['operation'] == 'task1'
                                else '核对本件的交付关系并关联原件')
             assignment = await controller.call_algorithm(controller.compiler.assign_instances, capture,
                 [] if locate else boxes, history, reference, proposals,
@@ -490,35 +506,38 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                 controller.emit('current_camera_boxes', '同一 Responses 返回当前帧实例框、身份与角色', {
                     'observation_id': frame[1], 'generation': frame[0], 'request_hash': assignment['request_hash'],
                     'subjects': sorted(asked), 'boxes': camera_boxes})
-            context['_responses_assignment'] = {'key': frame_state, 'answer': assignment}
+            context['_responses_assignment'] = {'key': frame_state, 'answer': assignment,
+                'action_id': trigger.get('action_id'), 'epoch': controller.observation_epoch}
         reselected = set(assignment.get('reselected_ids', ())) & delivery_ids if first_frame else set()
         if reselected:
             delivery_ids -= reselected
             for identifier in reselected:
                 active[identifier] = memory[identifier]
                 settled.pop(identifier)
-            required.update(reselected)
-            reference['temporal_track_ids'] = sorted(required)
         if delivery_ids and not shared_review:
-            matches = controller.object_registrar.record_delivery_observation(capture, table, assignment, station_reviews,
+            matches, removed = controller.memory.record_delivery_observation(capture, assignment,
                 inventory=initial_inventory if first_frame else current_inventory, delivery_ids=delivery_ids,
                 expected_revision=revision)
-            revision = controller.object_database.revision
+            revision = controller.memory.revision
+            for identifier in removed:
+                history.pop(identifier)
+                settled.pop(identifier)
+                delivery_ids.remove(identifier)
             controller.emit('delivery_identity', '交付物体身份关联', {'observation_id': frame[1],
                 'generation': frame[0], 'request_hash': assignment['request_hash'], 'boxes_by_id': matches,
-                'unbound_ids': sorted(delivery_ids - matches.keys())})
+                'unbound_ids': sorted(delivery_ids - matches.keys()), 'removed_ids': sorted(removed)})
             if matches:
                 from ..perception.instances.observation_labels import registered_reference_labels
-                updated = controller.object_registrar.entities()
+                updated = controller.memory.active_entities()
                 controller.record_annotation(capture, registered_reference_labels(capture,
-                    controller.object_database.reference({i: updated[i] for i in matches})))
+                    controller.memory.reference({i: updated[i] for i in matches})))
         if placement:
             # The graph's next input step owns census validation, segmentation and registration.
-            if controller.object_database.revision != revision:
+            if controller.memory.revision != revision:
                 raise DiagnosticError('grounding_database_revision_changed', {'observation_id': frame[1]})
             return {**assignment['placement_review'], 'boxes': matches.get(reviewing, {}), 'needs': trigger['needs']}
         if unpack_check is not None:
-            # Capture and association are reusable by the next skill. Metric geometry is only needed for pickup.
+            # The next survey reuses these boxes for scene measurement, without another Responses call.
             comparison = assignment['unpack_comparison']
             name = comparison.get('accepted_group')
             selected = next((g for g in assignment['groups'] if g['group'] == name), None)
@@ -530,10 +549,16 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             return {'verdict': verdict, 'responses_verdict': reported, 'reason': comparison['reason'], 'product_group': name,
                     'boxes': boxes, 'observation_id': frame[1], 'generation': frame[0],
                     'request_hash': assignment['request_hash'], 'before_observation_id': before['observation_id']}
+        if assignment.get('additional_subjects'):
+            from ..orchestration.schema import DeclaredObject
+
+            for row in assignment['additional_subjects']:
+                declarations.append(DeclaredObject.model_validate(row))
+                asked.add(row['scene_quote'])
         if not first_frame:
             reference['temporal_box_frame'] = frame
             reference['temporal_box_quotes'] = sorted(asked)
-        # Only task roles can sponsor an ID. Other same-class objects remain visual comparisons.
+        # Roles control selection and quotas only. Keep the full physical inventory for measurement.
         task_refs = {s.ref for s in task_selectors}
         proposals = [s for s in proposals if s.ref in task_refs]
         remaining = max(0, plan.task.quantity - len(delivered)) if plan.task.scope == 'count' else None
@@ -550,7 +575,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                 evidence = collection_census(plan.task, assignment, target_refs, completed=delivered,
                     previous_refs={} if first_frame else grounded_refs)
             except DiagnosticError as error:
-                controller.object_registrar.record_missing_inputs(capture, error.details, assignment['source_state'])
+                controller.memory.record_missing_inputs(capture, error.details, assignment['source_state'])
                 raise
             controller.emit('collection_census', '本地核对来源数量与物体分组', evidence)
         # A census needs visual evidence, not pickup depth, segmentation or a new target binding.
@@ -568,16 +593,19 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             if empty:
                 controller.emit('source_survey', '来源区完整可见且没有余件', context['responses_source'])
             return context['responses_source']
-        if matching_product:
+        if matching_product and not for_motion:
             selected = [g for g in assignment['groups'] if g['history'] == product_id]
             product_boxes = {row.proposal_id for row in current_inventory if row.scene_quote in product_quotes}
             if len(selected) != 1 or not selected[0]['proposals'] or not set(selected[0]['proposals']) <= product_boxes:
                 raise DiagnosticError('unpack_product_not_localized', {'target_id': product_id,
                     'process_id': pending['process_id'], 'observation_id': frame[1], 'request_hash': assignment['request_hash']})
-        # Delivery boxes update visual history only. Never publish them as manipulable geometry.
-        reference['responses_assignments'] = {**assignment, 'groups': [
-            group for group in assignment['groups'] if group['history'] not in delivery_ids]}
-        result = await controller.call_algorithm(perception.ground, capture, entities={i: active[i] for i in required}, reference=reference,
+        # A completed delivery can no longer count as a source input, but it still occupies space.
+        reference['responses_assignments'] = assignment
+        from .support import task1_pickup_groups
+
+        reference['task1_pickup_groups'] = [] if for_motion else sorted(
+            task1_pickup_groups(plan, assignment, controller.task_progress))
+        result = await controller.call_algorithm(perception.ground, capture, entities=history, reference=reference,
             inventory=initial_inventory, current_inventory=current_inventory,
             declared_objects=declarations, initial_probe_quotes=initial_probe_quotes,
             proposal_observation_id=origin['observation_id'])
@@ -590,22 +618,22 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                     'observation_id': frame[1], 'request_hash': assignment['request_hash']})
         existing_matches = {m.entity_id: m for m in result.history_matches if m.outcome == 'existing'}
         measured_groups = {g.group_id for g in result.groups if g.geometry_evidence['status'] == 'measured'}
-        product_match = existing_matches[product_id] if matching_product else None
+        product_match = existing_matches[product_id] if matching_product and not for_motion else None
         if recovery_id:
             context['recovery_identity'] = {'target_id': recovery_id, 'observation_id': frame[1],
                 'generation': frame[0], 'request_hash': assignment.get('request_hash'),
                 'confirmed': recovery_id in existing_matches and bool(assignment.get('request_hash'))}
-        searched_ids = set(active) if settled else None
+        searched_ids = set(history) if settled or for_motion else None
         if controller.experiment is not None and capture['observation_id'] == origin['observation_id']:
             from ..perception.instances.observation_labels import boxed_mask_preview
             controller.record_annotation(*boxed_mask_preview(capture, result.observation, initial_inventory))
-        registration = controller.object_registrar.commit_grounding(capture, result, expected_revision=revision,
-            existing_ids_only=existing_only, searched_ids=searched_ids, reselected=reselected | reopened,
+        registration = controller.memory.commit_grounding(capture, result, expected_revision=revision,
+            searched_ids=searched_ids, reselected=reselected | reopened,
             inventory=initial_inventory if first_frame else ())
         if registration.get('searched_ids') is not None:
             registration['searched_ids'] = set(registration['searched_ids']) | set(registration['group_ids'].values())
         context['registered_capture'] = capture
-        registered_revision = controller.object_database.revision
+        registered_revision = controller.memory.revision
         roles = {'identifiers': {}, 'membership': {}, 'unresolved_proposals': []}
         if not scene_only:
             role_entities = {i: row for i, row in registration['entities'].items() if i not in settled}
@@ -619,7 +647,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             names = result.evidence['scene']['group_names']
             role_ids = {name: registration['group_ids'][key] for name, key in names.items() if key in registration['group_ids']}
             roles = resolved_roles(assignment, proposals, role_ids, grounded_refs)
-            checks = check_initial_selection(controller.object_database, proposals, roles,
+            checks = check_initial_selection(controller.memory.history, proposals, roles,
                 grounded_refs | roles['identifiers'], origin['observation_id'], frame[1])
             if checks:
                 controller.emit('selection_evidence', '核对初始位置和物体身份', {'checks': checks})
@@ -635,7 +663,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             if order_evidence:
                 context['responses_source']['spatial_order'] = order_evidence
             _check_capture(controller, context, capture, run_id)
-            if controller.object_database.revision != registered_revision:
+            if controller.memory.revision != registered_revision:
                 raise DiagnosticError('grounding_database_revision_changed', {'observation_id': capture['observation_id']})
     finally:
         done.set()
@@ -648,19 +676,13 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         'registered_ids': registration['group_ids'], 'role_bindings': roles['identifiers'],
         'missing_evidence': roles['unresolved_proposals'],
         'evidence': result.evidence})
-    controller.object_memory.restore(tuple(restored_object_record(row) for row in
-        (*registration['entities'].values(), *registration['lost_entities'].values())))
-    controller.object_memory.observation_id = capture['observation_id']
-    entities = controller.object_memory.entities()
+    entities = controller.memory.objects.entities()
     context['grounded_refs'] = refs
     context['grounded_observation'] = _geometry_binding(capture, result,
         registration, entities, perception.segmentation_evidence)
-    # Mapping must use the same declarations as perception, including the current process output.
-    context['grounded_observation']['visual_result']['evidence']['declared_scene_quotes'] = [
-        subject.scene_quote for subject in declarations]
-    context['identity_reference'] = {**controller.object_database.reference({i: row for i, row in registration['entities'].items() if i not in settled}),
+    context['identity_reference'] = {**controller.memory.reference(registration['entities']),
         'observation_id': capture['observation_id'], 'generation': capture['generation'], 'time': capture['time'],
-        'object_memory_snapshot': controller.object_memory.snapshot(), 'owner_id': controller.run_id}
+        'object_memory_snapshot': controller.memory.objects.snapshot(), 'owner_id': controller.run_id}
     from ..perception.instances.observation_labels import registered_reference_labels
     controller.record_annotation(capture, registered_reference_labels(capture, context['identity_reference']))
     scene_summary = {'observation_id': capture['observation_id'], 'group_ids': registration['group_ids'],
@@ -684,7 +706,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         reason = next((item['reason'] for item in roles['unresolved_proposals']
                        if item['reason'].startswith('historical_selection_')), 'task_grounding_unknown')
         context['_grounding_attempt'] = {'key': (capture['observation_id'], capture['generation'],
-            controller.object_database.revision, json.dumps(refs, sort_keys=True)), 'status': 'unknown',
+            controller.memory.revision, json.dumps(refs, sort_keys=True)), 'status': 'unknown',
             'reason': reason, 'details': details}
         controller.state['facts']['task_grounded'] = False
         raise DiagnosticError(reason, details)
@@ -693,11 +715,11 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
     controller.task_bindings = binding['task_bindings']
     controller.object_tasks = object_task_specs(binding['policy_graph'])
     if controller.object_tasks:
-        from ..workcell.named_positions import pink_box_demo
+        from ..workcell.named_positions import requires_task1
 
         selectors = [s.model_dump() for s in plan.task_selectors]
-        controller.task_progress.demo_input_ids = {refs[scope.input_id] for scope in plan.graph.subgraphs
-            if scope.task and scope.input_id in refs and pink_box_demo(scope.task.model_dump(), selectors)}
+        controller.task_progress.task1_input_ids = {refs[scope.input_id] for scope in plan.graph.subgraphs
+            if scope.task and scope.input_id in refs and requires_task1(scope.task.model_dump(), selectors)}
     controller.task_progress.register_entities(entities, roles['membership'])
     active = set(controller.task_progress.input_ids) | controller.task_progress.completed_input_ids()
     for identifier, membership in roles['membership'].items():
@@ -724,7 +746,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
     summary = {'success': True, 'status': 'success', 'observation_id': capture['observation_id'],
         'entity_ref_bindings': deepcopy(refs), 'registration_basis': 'responses_scene_assignment'}
     context['_grounding_attempt'] = {'key': (capture['observation_id'], capture['generation'],
-        controller.object_database.revision, json.dumps(refs, sort_keys=True)), 'status': 'success', 'summary': summary}
+        controller.memory.revision, json.dumps(refs, sort_keys=True)), 'status': 'success', 'summary': summary}
     controller.emit('task_grounding_committed', '已提交 RGBD 身份与任务引用', summary)
     controller.state['grounding'] = summary
     return summary

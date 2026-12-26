@@ -1,4 +1,6 @@
 """Read permanent entity identity and dated physical history."""
+import hashlib
+import json
 from copy import deepcopy
 
 IDENTITY_ARCHIVE_LIMIT = 3
@@ -29,8 +31,13 @@ def select_identity_history(history, entity):
     return selected, len(available)
 
 
+def association_digest(observation, group_ids):
+    data = [observation['observation_id'], observation['generation'], group_ids]
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
 def bound_identity_coverage_source(observation):
-    """Validate the provenance union without relabeling geometry as a model answer."""
+    """Require one Responses assignment for this exact capture and its registered IDs."""
     visual = observation.get('visual_identity', {})
     coverage = visual.get('identity_coverage', {})
     evidence = visual.get('evidence', {})
@@ -41,13 +48,15 @@ def bound_identity_coverage_source(observation):
             or coverage.get('observation_id') != observation['observation_id']
             or evidence.get('observation_id') != observation['observation_id'] or evidence.get('generation') != observation.get('generation')
             or coverage.get('selection_rule') != 'committed_instance_groups'
-            or not coverage.get('association_digest') or coverage['association_digest'] != evidence.get('association_digest')):
+            or coverage.get('association_digest') != evidence.get('association_digest')
+            or evidence.get('association_digest') != association_digest(observation, committed)):
         return False
-    if evidence.get('component') == 'local_map':
-        return (not accepted and not committed and not coverage.get('request_hash') and not evidence.get('request_hash')
-                and evidence.get('identity_derivation') == 'no_current_identity_candidates')
-    return bool(evidence.get('component') == 'responses' and evidence.get('request_hash')
-                and evidence['request_hash'] == coverage.get('request_hash') and accepted <= set(committed.values()))
+    assignment = (evidence.get('grounding') or {}).get('assignments') or {}
+    measured = {row['id'] for row in observation.get('objects', ()) if row.get('kind') != 'marker'}
+    return bool(measured <= accepted and evidence.get('component') == 'responses' and evidence.get('request_hash')
+                and evidence['request_hash'] == coverage.get('request_hash') and accepted <= set(committed.values())
+                and all(assignment.get(k) == evidence[k] for k in ('request_hash', 'observation_id', 'generation')))
+
 
 
 def current_memory_entities(reference, fallback=None):

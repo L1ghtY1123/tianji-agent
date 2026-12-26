@@ -3,10 +3,9 @@ from copy import deepcopy
 
 import numpy as np
 
-from ..memory.relations import action_event
 from ..orchestration.role_constraints import check_selection, observation_times
 from ..task_graph.evidence_versions import digest
-from .diagnostics import DiagnosticError
+from ..robot.errors import DiagnosticError
 
 
 def _bound_groups(evidence):
@@ -18,22 +17,23 @@ def _bound_groups(evidence):
     return rows, ids
 
 
-def measurement_roles(grounded, entities, progress):
-    """Use the current support link and the bound leg, including before entering a demo."""
-    rows, ids = _bound_groups(grounded['visual_result']['evidence'])
-    roles = {}
-    for group, identifier in ids.items():
-        if identifier not in entities:
-            continue
-        link = rows[group].get('support') or {}
-        source = ids.get(link.get('group'))
-        kind = entities.get(source, {}).get('kind')
-        if (kind == 'bin' and link.get('relation') == 'in' and entities[identifier].get('color') == 'pink'
-              and progress.membership.get(identifier) == 'required' and progress.uses_demo(identifier)
-              and not progress.records[identifier].get('transfers')
-              and progress.object_tasks.get(identifier, progress.task_spec).source_ref == source):
-            roles[identifier] = 'demo_pickup'
-    return roles
+def task1_pickup_groups(plan, assignment, progress):
+    """Bind the metric view before the first XYZ measurement, including re-observations by ID."""
+    from ..workcell.named_positions import requires_task1
+
+    references = set(plan.task.target_refs) if progress.task1_required else set()
+    for scope in plan.graph.subgraphs:
+        if scope.task and requires_task1(scope.task.model_dump(), [s.model_dump() for s in plan.task_selectors]):
+            references.add(scope.input_id)
+    groups = {group for ref in references for group in assignment['selector_groups'].get(ref, ())}
+    for row in assignment['groups']:
+        key = row['history']
+        if key in progress.records and progress.membership.get(key) == 'required' and progress.uses_task1(key):
+            if progress.records[key].get('transfers'):
+                groups.discard(row['group'])
+            else:
+                groups.add(row['group'])
+    return groups
 
 
 def visual_support(observation, identifier, entities):
@@ -228,10 +228,10 @@ def check_task_source(controller, context, identifier, task, entities):
         raise DiagnosticError('observed_support_current_geometry_required', {'status': 'unknown', 'target_id': identifier})
     record = controller.task_progress.records.get(identifier)
     observed = visual_support(observation, identifier, entities)
-    demo = (controller.state.get('active_policy_node') or {}).get('template_id') == 'demo'
-    if demo and (entities[identifier].get('color') != 'pink' or not task or not task.source_ref
+    task1 = (controller.state.get('active_policy_node') or {}).get('template_id') == 'task1'
+    if task1 and (entities[identifier].get('color') != 'pink' or not task or not task.source_ref
                  or entities.get(task.source_ref, {}).get('kind') != 'bin'):
-        raise DiagnosticError('pink_demo_scope_mismatch', observed)
+        raise DiagnosticError('task1_scope_mismatch', observed)
     recovery = context.get('recovery_pickup_id') == identifier
     initial_selection = not record or not (record.get('transfers') or record.get('input_entity_id'))
     if (initial_selection and task and 'vla_unpack' in task.processing and not task.work_area_ref):
@@ -253,7 +253,7 @@ def check_task_source(controller, context, identifier, task, entities):
             predicate = selector.selection.predicate
             if observation_times(predicate) == {'current'}:
                 continue
-            check = check_selection(controller.object_database, predicate, identifier, context['grounded_refs'],
+            check = check_selection(controller.memory.history, predicate, identifier, context['grounded_refs'],
                                     context['initial_capture']['observation_id'], observation['observation_id'])
             controller.emit('selection_evidence', '取件前核对指定时刻的关系', check)
             if check['value'] is not True:
@@ -261,14 +261,14 @@ def check_task_source(controller, context, identifier, task, entities):
                                       'historical_selection_conflict', check)
     if not recovery and task and task.pickup_event:
         request = task.pickup_event
-        match = action_event(controller.object_database, request.kind, request.ordinal, reference=request.reference_ref)
+        match = controller.memory.history.action_event(request.kind, request.ordinal, reference=request.reference_ref)
         proof = {'request': request.model_dump(), 'match': match, 'target_id': identifier}
         controller.emit('selection_evidence', '按动作顺序核对取件身份', proof)
         if not match or match['entity_id'] != identifier:
             raise DiagnosticError('pickup_event_unknown' if not match else 'pickup_event_conflict', proof)
         record['pending_pickup_event'] = proof
     # Recheck the current support on every pickup. The initial selector applies only at first selection.
-    if not demo and (recovery or (not initial_selection and (
+    if not task1 and (recovery or (not initial_selection and (
             task is None or task is not controller.active_object_task or identifier not in task.target_refs))):
         task = None
     expected = task.source_ref if task else None
@@ -282,7 +282,7 @@ def check_task_source(controller, context, identifier, task, entities):
         raise DiagnosticError('task_source_conflict' if status == 'no' else 'observed_support_unknown',
                               {**evidence, 'visual_status': status, 'status': 'unknown'})
 
-    if demo:
+    if task1:
         from ..perception.geometry.observation_geometry import observed_object
 
         selection = observed_object(observation, identifier)['measurement_camera_selection']
@@ -290,10 +290,11 @@ def check_task_source(controller, context, identifier, task, entities):
             raise DiagnosticError('grasp_view_has_insufficient_mask_points', {
                 'target_id': identifier, 'status': 'unknown', 'observation_id': observation['observation_id'],
                 'required_camera_id': '2', 'camera_selection': selection,
-                'message': '演示取件只能使用左腕相机 2 测得的粉件几何。'})
+                'message': 'task1 取件只能使用左腕相机 2 测得的粉件几何。'})
     if recovery and primary.get('source_kind') == 'table':
         fresh = recovery_table_observation(observation, primary['source_id'])
         if fresh is not observation:
+            controller.record_object_observation(context, fresh)
             for key in ('observation', 'scene_observation', 'objects_observation'):
                 snapshot = context.get(key) or {}
                 if all(snapshot.get(k) == observation[k] for k in ('observation_id', 'generation')):

@@ -5,6 +5,7 @@
   "preconditions": [
     "recovery_bound",
     "no_held_target",
+    "collision_scene",
     "return_map",
     "arm_obstructed"
   ],
@@ -23,6 +24,16 @@
     "arms"
   ],
   "invalidates_observation": true,
+  "planning_effects": {
+    "observation_pose_ready": false,
+    "grasp_view_ready": false,
+    "source_support_current": false,
+    "views_ready": false,
+    "scene_available": false,
+    "scene_ready": false,
+    "observation_map_ready": false,
+    "observation_motion_scene_ready": false
+  },
   "captures_observation": false,
   "repeatable": true
 }

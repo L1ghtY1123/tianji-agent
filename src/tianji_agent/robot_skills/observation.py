@@ -7,7 +7,7 @@ import numpy as np
 from ..robot.errors import joint_feedback_matches
 
 
-def capture_reuse_rejection(capture, feedback, *, epoch_matches, now, max_age_s=10., head_depth_only=False):
+def capture_reuse_rejection(capture, feedback, *, epoch_matches, now, max_age_s=10.):
     """Return why a photograph must be refreshed, or None for reusable evidence.
 
     This checks acquisition provenance and proprioception, not environmental
@@ -34,7 +34,7 @@ def capture_reuse_rejection(capture, feedback, *, epoch_matches, now, max_age_s=
             or now < captured_at or max_age_s is not None and now - captured_at > max_age_s):
         return 'capture_outside_reuse_window'
     cameras = set(capture.get('views', {}))
-    if '3' not in cameras or (not head_depth_only and cameras != {'1', '2', '3'}):
+    if cameras != {'1', '2', '3'}:
         return 'incomplete_camera_group'
     return stationary_feedback_rejection(capture, feedback)
 

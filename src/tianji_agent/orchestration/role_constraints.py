@@ -1,5 +1,4 @@
 """Evaluate explicit time qualifiers against permanent IDs in the current experiment."""
-from ..memory.relations import reference_frame, relation_at
 
 
 def observation_times(predicate):
@@ -8,7 +7,7 @@ def observation_times(predicate):
     return {predicate.at}
 
 
-def check_selection(database, predicate, subject, refs, initial, current):
+def check_selection(history, predicate, subject, refs, initial, current):
     facts = []
 
     def evaluate(term):
@@ -24,8 +23,8 @@ def check_selection(database, predicate, subject, refs, initial, current):
             return None if None in values else not decisive
 
         reference = refs.get(term.ref)
-        frame = reference_frame(database, term.at, reference, initial, current)
-        value = relation_at(database, frame, subject, term.op, reference) if frame else None
+        frame = history.reference_frame(term.at, reference, initial, current)
+        value = history.relation_at(frame, subject, term.op, reference) if frame else None
         facts.append({'subject_id': subject, 'relation': term.op, 'reference_id': reference,
                       'at': term.at, 'observation_id': frame, 'value': value})
         return value
@@ -33,7 +32,7 @@ def check_selection(database, predicate, subject, refs, initial, current):
     return {'target_id': subject, 'value': evaluate(predicate), 'facts': facts}
 
 
-def check_initial_selection(database, selectors, roles, refs, initial, current):
+def check_initial_selection(history, selectors, roles, refs, initial, current):
     """Veto a proposed identity that fails its original description before freezing it."""
     checks = []
     for selector in selectors:
@@ -45,7 +44,7 @@ def check_initial_selection(database, selectors, roles, refs, initial, current):
         if proposed is None:
             continue
         for subject in proposed if isinstance(proposed, list) else [proposed]:
-            proof = check_selection(database, predicate, subject, refs, initial, current)
+            proof = check_selection(history, predicate, subject, refs, initial, current)
             checks.append(proof)
             if proof['value'] is not True:
                 roles['unresolved_proposals'].append({'proposal': {'ref': selector.ref},

@@ -5,7 +5,6 @@ from itertools import product
 import numpy as np
 from scipy.spatial import ConvexHull
 
-from ...memory.relations import observation_fact, reference_frame
 from ...perception.geometry.object_obb import box_corners
 from ...perception.geometry.observation_geometry import observed_object
 from .zone import placement_frames
@@ -26,7 +25,7 @@ def _vertices(observation, identifier):
     return points
 
 
-def placement_conditions(database, conditions, initial, observation, *, retry=None):
+def placement_conditions(history, conditions, initial, observation, *, retry=None):
     """A remembered location constrains a goal, never the current planning world."""
     rules = []
     for condition in conditions:
@@ -38,12 +37,12 @@ def placement_conditions(database, conditions, initial, observation, *, retry=No
                 _vertices(observation, ref)
             continue
         if retry is None:
-            frame = reference_frame(database, condition.at, ref, initial, observation['observation_id'])
+            frame = history.reference_frame(condition.at, ref, initial, observation['observation_id'])
         else:
             # A recovery grasp must not move the original site of the same transfer.
             saved = next((c for c in retry if all(c.get(k) == v for k, v in rule.items())), {})
             frame = saved.get('historical_reference', {}).get('observation_id')
-        geometry = observation_fact(database, frame, ref).get('geometry', {})
+        geometry = history.observation_fact(frame, ref).get('geometry', {})
         model = geometry.get('cad') or geometry.get('obb') or {}
         if (not frame or model.get('instance_id') != ref or model.get('observation_id') != frame
                 or model.get('generation') != geometry.get('generation')):

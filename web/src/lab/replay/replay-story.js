@@ -1,4 +1,4 @@
-import { buildObjectTimeline } from '../graph/execution-graph.js';
+import { buildObjectTimeline, SCENE_PHASE } from '../graph/execution-graph.js';
 import { memoryEntities } from '../../task/task-ledger.js';
 import { SKILL_LABELS } from './replay-labels.js';
 import { archiveEntityName } from './replay-objects.js';
@@ -8,7 +8,8 @@ const PURPOSES = {
   object_held: '夹持检查', held_object_is_target: '持物目标身份',
   scene_identity_and_roles: '识别物体并匹配任务目标', update_object_memory: '更新物体记忆',
   locate_and_assign_instances: '定位物体并确认身份', current_camera_boxes: '在三路图像中框出物体',
-  compile_task: '初始编排', evaluate_graph_condition: '检查分支条件', verify_task_visual_conditions: '检查额外视觉要求',
+  route_task: '任务路由', task_route: '任务路由', initial_scene: '固化图首帧定位',
+  compile_task: '在线编排与定位', evaluate_graph_condition: '检查分支条件', verify_task_visual_conditions: '检查额外视觉要求',
   verify_unpack_input: '检查拆包前的位置', verify_placement_location: '验放', unpack_return_hands: '检查回位前的夹爪状态',
   current_instance_correspondence: '跨相机掩码对应', instance_temporal: '跨时刻实例对应',
   instance_archive: '历史档案身份恢复', instance_novelty: '新实例确认',
@@ -22,8 +23,7 @@ const PURPOSES = {
 const STATUS_NAMES = { complete: '完成', failed: '失败', warning: '需关注', incomplete: '未记录结束', recorded: '已记录', cancelled: '已取消' };
 const PHASES = {
   observe: ['观测', 'observe_scene', 'observe', 'bind_objects'],
-  global_map: ['全局建图', 'global_map'],
-  local_map: ['局部建图', 'local_map'],
+  map: SCENE_PHASE,
   grasp: ['抓取', 'identify_target', 'identify_destination', 'choose_arm', 'build_scene', 'generate_grasps', 'filter_grasp_poses', 'evaluate_arms', 'plan_grasp', 'plan_grasp_and_place', 'execute_approach', 'execute_grasp', 'close_gripper', 'execute_lift', 'verify_grasp'],
   place: ['放置', 'plan_place', 'execute_place', 'verify_release', 'verify_placement', 'verify_place', 'observe_result'],
   unpack: ['拆包', 'prepare_unpack', 'vla_unpack', 'verify_unpack'],
@@ -182,7 +182,7 @@ export function objectsSnapshots(events = []) {
   return snapshots;
 }
 
-const QUESTION_NAMES = { placement: '放置效果', place_result: '放置结果', workpiece_still_held: '工件仍被夹持',
+const QUESTION_NAMES = { task_route: '任务路由', placement: '放置效果', place_result: '放置结果', workpiece_still_held: '工件仍被夹持',
   description_instance: '初始描述绑定', physical_instance: '额外物体确认',
   object_held: '夹持检查', held_object_is_target: '持物目标身份',
   unpack_result: '处理产物核验', current_item_added: '本次投放结果' };

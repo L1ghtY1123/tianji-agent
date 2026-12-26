@@ -31,10 +31,10 @@ def _readonly(array):
     return result
 
 
-def _validate_capture(capture, *, head_depth_only=False):
+def _validate_capture(capture):
     try:
-        views = {"3": capture["views"]["3"]} if head_depth_only else capture["views"]
-        if not head_depth_only and set(views) != {"1", "2", "3"}:
+        views = capture["views"]
+        if set(views) != {"1", "2", "3"}:
             raise PerceptionError("three registered RGBD views are required")
         calibration_ids = set()
         for camera_id, view in views.items():
@@ -49,7 +49,7 @@ def _validate_capture(capture, *, head_depth_only=False):
             intrinsics = view["intrinsics"]
             shape = (intrinsics["height"], intrinsics["width"])
             transform = np.asarray(view["T_world_camera"], dtype=float)
-            if not head_depth_only and (view["rgb"].dtype != np.uint8 or view["rgb"].shape != shape + (3,)):
+            if view["rgb"].dtype != np.uint8 or view["rgb"].shape != shape + (3,):
                 raise PerceptionError("invalid registered RGB image")
             if (depth.shape != shape or valid.shape != shape
                     or valid.dtype != bool or view.get("registered_to") != "rgb"
@@ -195,7 +195,7 @@ def _estimate_table(points):
             "points_world_m": _readonly(_voxel_points(surface))}
 
 
-def _estimate_object(group, table, *, color, observation_provenance, views, for_cad, measurement_role):
+def _estimate_object(group, table, *, color, observation_provenance, views, for_cad, required_camera_id):
     from .geometry.object_surface import measured_mask_surface
 
     provenance = deepcopy(observation_provenance)
@@ -207,7 +207,7 @@ def _estimate_object(group, table, *, color, observation_provenance, views, for_
             entry['silhouette_mask'] & view['valid_depth'] & np.isfinite(view['depth_m']) & (view['depth_m'] > 0)))
     try:
         points, pixels_rc, selection, assumptions = measured_mask_surface(
-            group, table, provenance, for_cad=for_cad, depth_counts=depth_counts, measurement_role=measurement_role)
+            group, table, provenance, for_cad=for_cad, depth_counts=depth_counts, required_camera_id=required_camera_id)
     except ValueError as error:
         raise PerceptionError(str(error)) from error
     identifier = group[0]['entity_id']
@@ -258,6 +258,22 @@ def _visible_floor(instance, table):
     if reference is not None:
         reference['observation_id'] = instance['observation_provenance']['observation_id']
     return reference
+
+
+def _cad_surface_change(reference, points):
+    """Only use the prior measurement as a tracking seed when its bounds still fit."""
+    points = np.asarray(points, dtype=float)
+    points = points[np.isfinite(points).all(axis=1)]
+    if len(points) < 30:
+        return None
+    bounds = reference['cad']['shape_bounds']
+    lower, upper = np.asarray(bounds['minimum_world_m']), np.asarray(bounds['maximum_world_m'])
+    beyond_face = np.maximum(np.mean(points < lower - .02, axis=0),
+                             np.mean(points > upper + .02, axis=0)).max()
+    if beyond_face >= .60:
+        return {'reason': 'surface_beyond_measured_bounds', 'fraction': float(beyond_face),
+                'reference_observation_id': reference['observation_id'], 'tolerance_m': .02}
+    return None
 
 
 def _source_geometry_interiors(groups, views):
@@ -454,7 +470,7 @@ class Perception:
                                                query_evidence=tuple(self.segmentation_evidence))
         proposals = inventory if capture['observation_id'] == proposal_observation_id else current_inventory or ()
         result = ground_assigned_instances(capture, observation, reference['responses_assignments'], entities,
-            proposals, declared_objects, existing_only=reference.get('existing_ids_only', False))
+            proposals, declared_objects, task1_pickup_groups=reference['task1_pickup_groups'])
         if surface_error:
             result.evidence['surface_error'] = surface_error
         return result
@@ -507,11 +523,10 @@ class Perception:
         if progress:
             progress('observation_stage', '桌面与候选几何处理', {'completed_timings_s': dict(timings)})
         stage_started = time.monotonic()
-        table = self._table_for_entities(capture, hint, entities, reference, detections)
+        table, demo_tables = self._table_for_entities(capture, hint, entities, reference, detections)
         markers = []
         if any(identifier.startswith('marker-') for identifier in entities):
-            marker_capture = {**capture, "views": {camera: view for camera, view in capture["views"].items()
-                              if camera in hint.get("camera_ids", ("3", "2", "1"))}}
+            marker_capture = {**capture, "views": {"3": capture["views"]["3"]}}
             try:
                 markers = [marker for marker in detect_table_markers(marker_capture, table) if marker['id'] in entities]
             except ValueError as error:
@@ -542,7 +557,7 @@ class Perception:
         filter_started = time.monotonic()
         groups = visual_result['groups']
         groups, boundary_count = _source_geometry_interiors(groups, views)
-        groups = self._filter_geometry_groups(groups, views, entities=entities)
+        groups = self._filter_geometry_groups(groups, views, entities, demo_tables['tables'])
         robot_ownership.update(source_silhouette_band_px=1, source_component_minimum_pixels=30,
                                source_geometry_removed_pixels=boundary_count)
         geometry_timing['filters_wall_s'] = time.monotonic() - filter_started
@@ -552,38 +567,25 @@ class Perception:
             try:
                 object_started, object_cpu_started = time.monotonic(), time.thread_time()
                 entity = entities[group[0]['entity_id']]
-                for_cad = self.cad_resolver is not None and bool(self.cad_resolver.matching_models(entity))
+                for_cad = self.cad_resolver is not None and self.cad_resolver.matching_model(entity) is not None
                 instance = _estimate_object(group, table, color=entity.get('color', 'unknown'),
                     observation_provenance=provenance, views=views, for_cad=for_cad,
-                    measurement_role=hint.get('measurement_roles', {}).get(group[0]['entity_id']))
+                    required_camera_id=grounded['measurement_cameras'][group[0]['entity_id']])
                 object_timing = {'instance_id': instance['id'],
                     'measured_geometry_wall_s': time.monotonic() - object_started,
                     'measured_geometry_thread_cpu_s': time.thread_time() - object_cpu_started}
-                from ..scene.memory import head_surface, local_geometry_change, same_head_surface
-                anchor = hint.get('published_geometry', {}).get(instance['id'])
-                change = local_geometry_change(anchor, instance['points_world_m']) if anchor else None
+                prior_geometry = entity.get('geometry_reference') or {}
+                prior_cad = prior_geometry.get('cad') if (prior_geometry.get('generation') == capture['generation']
+                    and instance['id'] not in hint.get('invalid_geometry_ids', ())) else None
+                change = _cad_surface_change(prior_geometry, instance['points_world_m']) if prior_cad else None
                 if change:
                     instance['local_geometry_change'] = change
-                prior_cad = (anchor or {}).get('cad')
-                head_entry = next((e for e in group if e['camera_id'] == '3'), {})
-                stationary = bool(hint.get('local_geometry_only') and anchor and not change and same_head_surface(
-                    anchor.get('head_surface'), head_surface(views.get('3'), head_entry.get('mask'))))
-                local = hint.get('local_geometry_only') and anchor and not change
-                retain_passive_cad = (local and prior_cad and 'current_geometry_ids' in hint
-                                      and instance['id'] not in hint['current_geometry_ids']
-                                      and not head_entry)
-                if instance['kind'] == 'bin' and (not for_cad or retain_passive_cad):
+                if instance['kind'] == 'bin' and not for_cad:
                     floor = _visible_floor(instance, table)
                     if floor is not None:
                         instance['placement_reference'] = floor
-                if stationary and prior_cad:
-                    instance['retained_geometry_observation_id'] = anchor['observation_id']
-                if retain_passive_cad:
-                    # Map-only historical CAD. No current release reference or grasp pose is certified here.
-                    instance['cad'] = deepcopy(prior_cad)
-                    instance['retained_geometry_observation_id'] = anchor['observation_id']
-                elif self.cad_resolver is not None:
-                    for field in ('description', 'appearance_keywords', 'segmentation_query'):
+                if self.cad_resolver is not None:
+                    for field in ('description', 'appearance_keywords', 'segmentation_query', 'asset_id', 'asset_source'):
                         if field in entity:
                             instance[field] = deepcopy(entity[field])
                     instance['description_provenance'] = {
@@ -596,8 +598,6 @@ class Perception:
                         cad_started, cad_cpu_started = time.monotonic(), time.thread_time()
                         cad_capture = {**capture, 'cad_motion_context': hint.get('cad_motion_context'),
                                        'prepare_pose_memory': hint.get('prepare_pose_memory')}
-                        if stationary and prior_cad:
-                            cad_capture['depth_confirmed_published_pose'] = prior_cad
                         if (prior_cad and change is None
                                 and entity.get('reference_observation_id') == capture['observation_id']):
                             cad_capture['measured_static_cad'] = prior_cad
@@ -617,8 +617,8 @@ class Perception:
             geometry_timing['objects'].append(object_timing)
             objects.append(instance)
             for entry in group:
-                # Per-view masks still identify foreground in the anonymous head map.
-                views[entry["camera_id"]]["instance_masks"][instance["id"]] = _readonly(entry["mask"])
+                if entry["camera_id"] == grounded["measurement_cameras"][instance["id"]]:
+                    views[entry["camera_id"]]["instance_masks"][instance["id"]] = _readonly(entry["mask"])
                 views[entry["camera_id"]]["identity_masks"][instance["id"]] = _readonly(entry.get("raw_identity_mask", entry["silhouette_mask"]))
         measured_ids = {obj['id'] for obj in objects}
         missing = [identifier for identifier, entity in entities.items()
@@ -626,9 +626,6 @@ class Perception:
                    and entity.get('status', 'active') == 'active' and identifier not in measured_ids]
         visual_result['missing_geometry_ids'] = missing
 
-        from ..planning.place.layout import identify_placement_regions
-
-        identify_placement_regions({'objects': objects, 'observation_id': capture['observation_id']})
         geometry_timing['total_thread_cpu_s'] = time.thread_time() - geometry_cpu_started
         timings["geometry_filter_and_estimation"] = time.monotonic() - stage_started
         from ..robot.contracts import stationary_mapping_capture
@@ -636,7 +633,7 @@ class Perception:
         return {"observation_id": capture["observation_id"], "generation": capture["generation"],
                 **({"stationary_capture": timestamp_group} if timestamp_group is not None else {}),
                 "time": capture["time"], "source": "rgbd", "objects": objects, "table": table,
-                "observation_provenance": provenance, "arms": _robot_feedback(capture["arms"]),
+                "demo_tables": demo_tables, "observation_provenance": provenance, "arms": _robot_feedback(capture["arms"]),
                 "perception_timings_s": timings, "perception_geometry_timing": geometry_timing, "views": views, "sam3_queries": queries, "sam3_request_count": sum(not query['cache_hit'] for query in queries),
                 "visual_identity": {key: value for key, value in visual_result.items() if key != 'groups'},
                 "scene_entities": deepcopy(entities), "visual_reference": reference,
@@ -647,9 +644,8 @@ class Perception:
                 "robot_surface_ownership": robot_ownership, "detector_model": deepcopy(SAM3_MODEL_IDENTITY)}
 
     def _table_for_entities(self, capture, hint, entities, reference, detections):
-        if hint.get('table'):
-            return deepcopy(hint['table'])
-        return _estimate_table(deproject_view(capture['views']['3']))
+        return _estimate_table(deproject_view(capture['views']['3'])), {
+            'source_observation_id': capture['observation_id'], 'primary_table_id': None, 'tables': {}}
 
     def _record_segmentation_attempt(self, evidence, view, proposals):
         evidence.update(candidate_count=len(proposals), candidate_scores=[], diagnostic_checks=[],
@@ -672,7 +668,7 @@ class Perception:
                 'mask_pixels': int(np.count_nonzero(mask)), 'actual': count,
                 'threshold': 30, 'comparison': '>=', 'status': 'pass' if count >= 30 else 'fail'})
 
-    def _filter_geometry_groups(self, groups, views, *, entities=None):
+    def _filter_geometry_groups(self, groups, views, entities, tables):
         return groups
 
 

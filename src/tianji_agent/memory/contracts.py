@@ -174,7 +174,9 @@ class ObjectRecord(MemoryData):
 
     @model_validator(mode='after')
     def valid_reference(self):
-        if self.retirement is not None and self.retirement.entity_id != self.id:
+        if self.status == 'removed' and (self.retirement is None or self.retirement.reason != 'removed'):
+            raise ValueError('removal_requires_confirmed_departure')
+        if self.retirement is not None and (self.retirement.entity_id != self.id or self.retirement.reason != self.status):
             raise ValueError('retirement_instance_mismatch')
         if self.last_motion_receipt is not None and self.last_motion_receipt.entity_id != self.id:
             raise ValueError('motion_receipt_instance_mismatch')
@@ -234,7 +236,7 @@ class ProductRegistration(MemoryData):
 
 
 class CollisionUpdate(MemoryData):
-    requested_scope: Literal['global', 'local']
+    requested_scope: Literal['global']
     strategy_source: str = Field(min_length=1)
     scope_reason: str = Field(min_length=1)
 
@@ -244,7 +246,7 @@ class CollisionLifecycle(MemoryData):
     changed_by_operation_ids: tuple[ObjectId, ...] = ()
     retired_entity_ids: tuple[ObjectId, ...] = ()
     lost_entity_ids: tuple[ObjectId, ...] = ()
-    requested_scope: Literal['global', 'local'] | None = None
+    requested_scope: Literal['global'] | None = None
     strategy_source: str | None = None
     scope_reason: str | None = None
     workspace_bounds: tuple[Vector3, Vector3] | None = None

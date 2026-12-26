@@ -3,20 +3,20 @@
   "preconditions": ["no_held_target", "unpack_input_bound"],
   "expected_effects": ["pink_on_table", "unpack_ready"],
   "visual_needs": [],
-  "call_when": "本件尚未加工。observed 使用原地同帧目标、直接桌面支撑和全局图。released 复用调用方在前一搬运子图返回后经 verify_placement 核实的交付和同帧桌面支撑。两种入口都必须空手且已建图。",
+  "call_when": "本件尚未加工。observed 使用原地同帧目标和直接桌面支撑。released 复用调用方在前一搬运子图返回后经 verify_placement 核实的交付和同帧桌面支撑。两种入口都必须空手，只有准备运动需要有效碰撞场景。",
   "processing_for": "vla_unpack",
-  "description": "核对本件和同次三图。released 用该帧头部深度更新局部图。从实测关节按双爪全开模型联合规划双臂到 VLA 初始位，按原始 q、v、a 和 dt 做一次五次 Hermite 插值，完整检查后原样下发。仅求解耗尽且原图两端通过硬检查时，以独立双臂规划器复核一次。Base 先 A 后 B 连续提交。核实两臂静止、关节逐轴误差不超过 1° 且下使能。保留加工前三图与本件框。",
+  "description": "核对本件和同次三图。已在起始位时直接核实就位，跳过建图和轨迹。需运动时仅消费图中 update_scene 已发布的同帧避障场景，核对本件、帧和请求哈希。缺少对应证据时停止。从实测关节按双爪全开模型联合规划双臂到 VLA 初始位，按原始 q、v、a 和 dt 做一次五次 Hermite 插值，完整检查后原样下发。仅求解耗尽且原图两端通过硬检查时，以独立双臂规划器复核一次。Base 先 A 后 B 连续提交。核实两臂静止、关节逐轴误差不超过 1° 且下使能。保留加工前三图与本件框。",
   "inputs": [
     "input_mode",
     "current_identification_or_verified_delivery",
     "current_table_evidence_and_rgbd",
     "current_robot_feedback",
-    "latest_collision_scene",
+    "current_scene_if_movement_required",
     "planning_settings"
   ],
   "requires": {
     "grasp_held": false,
-    "collision_map_initialized": true,
+    "vla_pose_ready": false,
     "unpack_pending": false,
     "unpack_verified": false
   },
@@ -24,7 +24,7 @@
     "pink_on_table",
     "vla_pose_ready"
   ],
-  "capability": "Consume the already verified table input and its current triplet. Never capture or call a model. Prepare and confirm both arms at the VLA start together. No fixed input XY.",
+  "capability": "Consume the already verified table input and its current triplet. Never capture or call a model. Confirm the VLA start pose from both arms. Require a valid scene only for the approach. If already at the start, skip mapping and motion. No fixed input XY.",
   "outputs": [
     "input_evidence",
     "goal_joints_deg",
@@ -39,6 +39,7 @@
     "unpack_input_unobservable",
     "unpack_input_not_on_table",
     "unpack_requires_current_table_evidence",
+    "unpack_requires_current_input_map",
     "service_or_execution_failure"
   ],
   "invalidates_observation": true,
@@ -63,7 +64,6 @@
         "grasp_view_ready": true,
         "target_selected": true,
         "source_support_current": true,
-        "observation_map_ready": true,
         "release_verified": false
       },
       "effects": {}

@@ -12,18 +12,13 @@ from ..workcell.configuration import load_observation_joints
 from ..robot.errors import JOINT_FEEDBACK_TOLERANCE_DEG, joint_feedback_matches
 
 
-def collision_mapping_scope(observation, feedback, *, scope):
-    """Validate sensor inputs only for an actual depth or instance publication."""
+def collision_mapping_scope(observation, feedback):
+    """Validate all synchronized exposures against the measured joints at publication."""
     from ..scene.objects import capture_joint_errors_deg, measured_arm_joints
 
     if not observation.get('observation_id') or observation.get('generation') != feedback.get('generation'):
         raise ValueError('collision_mapping_capture_generation_changed')
     source = {'capture_id': observation['observation_id'], 'generation': observation['generation']}
-    if scope == 'local':
-        return ({'requested_scope': 'local', 'strategy_source': 'spatial_memory',
-                 'scope_reason': 'Fuse bound robot-filtered head depth into the parent scene'}, source)
-    if scope != 'global':
-        raise ValueError('collision_publication_scope_required')
     views = observation.get('views', {})
     if set(views) != {'1', '2', '3'}:
         raise ValueError('global_collision_map_requires_three_exposures:' + ','.join(sorted({'1', '2', '3'} - set(views))))

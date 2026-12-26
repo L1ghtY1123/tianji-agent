@@ -8,7 +8,7 @@ import { controlsForState, motionCleanupHint, formatJson, mergeEvents, performan
 import { createBaseView } from './shared/base-view.js';
 import { createTraceList } from './shared/trace.js';
 import { createTaskClock } from './task/task-clock.js';
-import { createPlanningSettingsEditor } from './task/planning-settings.js';
+import { createPlanningSettingsEditor, planningSettingsUpdate } from './task/planning-settings.js';
 import { createCameraPanel } from './task/camera-panel.js';
 import { runEvidence, runStatusSummary } from './shared/run-evidence.js';
 import { createObjectList } from './task/object-list.js';
@@ -432,7 +432,7 @@ async function refreshHealth() {
       const details = element('details', 'service-details');
       const summary = element('summary');
       const title = name === 'luna' && value.responses_model
-        ? `Responses ${value.responses_model} (${value.responses_reasoning_effort}) · Decisions ${value.decisions_model}`
+        ? `编排与放置位姿 ${value.responses_planning_model} · 其他 Responses ${value.responses_model} · Decisions ${value.decisions_model}`
         : name;
       summary.append(element('span', '', title), badge);
       if (previous) {
@@ -569,7 +569,7 @@ byId('reload-planning').addEventListener('click', () => {
 byId('apply-planning').addEventListener('click', () => {
   if (byId('apply-planning').disabled) return;
   try {
-    void perform('/api/planning-settings', { settings: planningEditor.read(), expected_revision: planningEditor.revision }, {
+    void perform(...planningSettingsUpdate(planningEditor.read(), planningEditor.revision), {
       afterSuccess: result => planningEditor.accept(result),
       onError: error => { if (error.message.startsWith('planning_settings_changed')) planningEditor.markConflict(); },
     });

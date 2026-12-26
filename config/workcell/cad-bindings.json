@@ -1,9 +1,7 @@
 {
-  "source": "user_declared_catalog_scope",
-  "instruction": "只有黑色工件和蓝色盒子有CAD",
-  "allowed_subject_colors": {
-    "black_workpiece": ["black"],
-    "blue_box": ["blue"]
+  "visible_signatures": {
+    "black_workpiece": "Small black workpiece. Hollow rectangular housing with an open square or rectangular end, thick straight side walls and a dark recess. Often looks like a tiny open black box from above. The underside stud and corner holes can be hidden or too small to resolve. This is an object, not a material bin. Exclude cups and solid blocks.",
+    "blue_box": "Large blue open rectangular receiving bin with a raised rim and straight walls. Both workcell bins use this model, even when partly filled. Match the visible rim and sides, not the contents."
   },
   "allowed_subject_kinds": {
     "black_workpiece": ["object"],

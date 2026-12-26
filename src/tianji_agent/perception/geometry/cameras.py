@@ -15,10 +15,6 @@ def clipped_mask_views(entries):
     return clipped
 
 
-# Depth counts qualify a mask. They never determine priority between cameras.
-MASK_CAMERA_ORDER = ('3', '2', '1')  # head, left wrist, right wrist
-
-
 def _immutable(array):
     result = np.ascontiguousarray(array).copy()
     result.setflags(write=False)

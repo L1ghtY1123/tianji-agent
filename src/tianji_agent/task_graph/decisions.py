@@ -90,7 +90,7 @@ class GraphDecisionRequest(BaseModel):
     """A router's evidence snapshot; the receiver does not read executor state."""
     model_config = ConfigDict(extra='forbid', frozen=True, allow_inf_nan=False)
     condition: str = Field(min_length=1)
-    rule: Literal['visual', 'observation_pose'] = 'visual'
+    rule: Literal['visual', 'observation_pose', 'unpack_approach'] = 'visual'
     bindings: dict[str, JsonValue]
     choices: tuple[str, ...] = ()
     branches: tuple[dict[str, JsonValue], ...] = ()
@@ -153,6 +153,6 @@ class WireDecisionQuestion(BaseModel):
             raise ValueError('predicate_has_no_choices')
         if self.type == 'choice':
             options = [option.value for option in self.choices or []]
-            if not 2 <= len(options) <= 3 or len(set(options)) != len(options) or 'unknown' in options:
-                raise ValueError('decision_requires_two_or_three_concrete_options')
+            if not 2 <= len(options) <= 255 or len(set(options)) != len(options) or 'unknown' in options:
+                raise ValueError('decision_requires_distinct_concrete_options')
         return self

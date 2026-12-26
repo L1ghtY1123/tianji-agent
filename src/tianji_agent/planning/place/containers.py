@@ -11,30 +11,29 @@ def release_mode(request):
     return mode
 
 
-def configure_release_region(destination, settings, *, position=None):
-    """Bind the admissible placement region to the registered inner floor of the target container."""
-    from ...workcell.named_positions import IN_BOX
+def bind_bin_placement(observation, destination):
+    """Project the fixed CAD footprint for planning without changing the measured pose."""
+    from ...perception.geometry.support_geometry import current_bin_interior
 
-    reference = destination['placement_reference']
-    support_polygon = reference.setdefault('measured_container_polygon_world_xy_m',
-                                          deepcopy(reference['region_polygon_world_xy_m']))
-    if (reference.get('source') != 'registered_cad_support_plane'
-            or reference.get('support_entity_id') != destination['id']):
-        raise ValueError('named_box_position_requires_registered_interior')
-    registration = reference.get('region_measurement') or {}
-    if (registration.get('observation_id') != reference.get('observation_id')
-            or registration.get('generation') != reference.get('generation')):
-        raise ValueError('named_box_position_requires_current_cad_pose')
-    if position not in (None, IN_BOX):
-        raise ValueError('unsupported_box_placement_position')
-    polygon = np.asarray(support_polygon, dtype=float)
-    if polygon.ndim != 2 or polygon.shape[1:] != (2,) or len(polygon) < 3 or not np.isfinite(polygon).all():
-        raise ValueError('invalid_container_floor_polygon')
-    center = ((polygon.min(axis=0) + polygon.max(axis=0)) / 2).tolist()
-    reference.pop('named_position', None)
-    reference.update(placement_position=IN_BOX, fixed_xy=False, position_world_m=[*center, reference['floor_z_m']],
-                     region_polygon_world_xy_m=deepcopy(support_polygon),
-                     configured_release_region={'frame': 'box_floor', 'source': 'measured_container_interior'})
+    interior = current_bin_interior(observation, destination)
+    if interior is None:
+        raise ValueError('placement_support_geometry_missing:' + destination['id'])
+    world_from_floor, xy, rim_height = interior
+    boundary = xy @ world_from_floor[:3, :2].T + world_from_floor[:3, 3]
+    normal = world_from_floor[:3, 2]
+    center = boundary.mean(axis=0)
+    floor = float(center[2])
+    destination['placement_reference'] = {
+        'source': 'registered_cad_support_plane', 'support_entity_id': destination['id'],
+        'region_id': 'region:' + destination['id'], 'observation_id': observation['observation_id'],
+        'generation': observation['generation'], 'floor_z_m': floor, 'fixed_xy': False,
+        'position_world_m': center.tolist(), 'region_polygon_world_xy_m': boundary[:, :2].tolist(),
+        'plane': {'normal_world': normal.tolist(), 'point_world_m': center.tolist(),
+                  'height_m': floor, 'offset_m': -float(normal @ center)},
+        'region_measurement': {'method': 'registered_catalog_support_facet',
+            'polygon_world_xyz_m': boundary.tolist(), 'opening_height_m': rim_height,
+            'asset_id': destination['cad']['asset_id'], 'mesh_sha256': destination['cad']['mesh_sha256'],
+            'observation_id': observation['observation_id'], 'generation': observation['generation']}}
 
 
 def container_release_reference(destination, scene, observation):

@@ -1,5 +1,4 @@
 """Measured motion operations; task compilation and graph policy live in runtime."""
-from ..paths import PROJECT_ROOT
 import copy
 
 import numpy as np
@@ -12,18 +11,13 @@ from ..planning.grasp.sampling import (
     validate_planning_exhaustion,
     validate_sampling_evaluation,
 )
-from .transfer_receipts import release_execution_context, valid_release_receipt
-from ..planning.observation_motion import source_view_evidence
-from ..perception.geometry.observation_geometry import observed_object
+from .transfer_receipts import release_execution_context
+from ..robot.transfer_receipts import valid_release_receipt
 from ..robot.errors import joint_feedback_matches
-from ..runtime.runner import Runner
 from ..task_graph.evidence_versions import digest
-from ..task_graph.registry import Registry
 from .processing import ProcessingSkills
-from .return_pose import prepare_empty_hand_motion_scene
 
 from ..workcell.named_positions import TABLE_POSITION as DESTINATION_ID
-ROOT = PROJECT_ROOT
 
 
 def configured_destination(observation, region, *, identifier=DESTINATION_ID, support_id=None):
@@ -79,11 +73,10 @@ def configured_destination(observation, region, *, identifier=DESTINATION_ID, su
             "source": "configured_xy_measured_support"}}
 
 
-class RobotOperations(ProcessingSkills, Runner):
+class RobotOperations(ProcessingSkills):
 
     def __init__(self, *args, region=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.registry = Registry(ROOT / "skills")
         if region is None:
             from ..workcell.configuration import configured_region
             region = configured_region()
@@ -119,7 +112,7 @@ class RobotOperations(ProcessingSkills, Runner):
         self.require_grasp_view(context, snapshot)
         capture_id = context.get('observation_pose_capture_id')
         if not capture_id or any(frame.get('observation_id') != capture_id
-                for frame in (snapshot, context.get('observation', {}), self.spatial_memory.scene)):
+                for frame in (snapshot, context.get('observation', {}), self.memory.collision.scene)):
             raise ValueError('grasp_requires_current_observation_scene')
         result = await super().plan_grasp(snapshot, target, arm, context)
         return {**result, "sampling_evidence": copy.deepcopy(context["sampling_evidence"])}
@@ -134,7 +127,7 @@ class RobotOperations(ProcessingSkills, Runner):
         observation = context['observation']
         return (self.state['target_id'], observation['generation'], observation['observation_id'],
                 (context.get('_observation_analysis') or {}).get('key'),
-                self.spatial_memory.object_geometry_revision, digest(context['planning_settings']))
+                self.memory.collision.object_geometry_revision, digest(context['planning_settings']))
 
     @staticmethod
     def _grasp_generation_result(generated):
@@ -148,7 +141,7 @@ class RobotOperations(ProcessingSkills, Runner):
                 or generated['generation'] != observation['generation']):
             raise AlgorithmError('stale generated grasp pool', code='planning_stale_evaluation')
         grasps = await self.call_algorithm(self.algorithms.filter_grasp_poses,
-            generated, binding.arm, self._grasp_settings(context), observation=observation)
+            generated, binding.arm, self.transfer_settings(context), observation=observation)
         self.check_generation()
         binding.require_current(self.motion_plan_binding(context))
         context['grasp_sampling_input'] = {'binding': binding, 'input': grasp_input_identity(grasps)}
@@ -158,8 +151,8 @@ class RobotOperations(ProcessingSkills, Runner):
         """Evaluate only the pool supplied by the graph's filter_grasp_poses node."""
         sampling_input = context['grasp_sampling_input']
         grasps = context['grasps']
-        scene = self.spatial_memory.scene
-        settings = self._grasp_settings(context)
+        scene = self.memory.collision.scene
+        settings = self.transfer_settings(context)
         sampling_round = grasps['sampling_round']
 
         def check_current():
@@ -220,12 +213,7 @@ class RobotOperations(ProcessingSkills, Runner):
     async def execute(self, skill, context, arguments=None):
         if skill == 'prepare_unpack':
             return await self._prepare_unpack(context, (arguments or {}).get('input_mode', 'released'))
-        if skill == 'vla_unpack':
-            return await self._vla_unpack(context)
-        if skill == 'verify_unpack':
-            return await self._verify_unpack(context)
         if skill == 'move_to_observe':
-            prepare_empty_hand_motion_scene(context, collision=self.spatial_memory.collision_snapshot())
             return {**await self.move_to_observe(context), 'viewpoint': 'configured'}
         if skill == "observe_scene":
             capture = await self.capture_scene_observation(context, arguments or {})
@@ -236,14 +224,6 @@ class RobotOperations(ProcessingSkills, Runner):
                 key: copy.deepcopy(result[key]) for key in ("observation_id", "time", "arms")}
             self._check_source_view(result)
             return result
-        if skill == "global_map":
-            source = observed_object(context["observation"], self.state["target_id"])
-            evidence = source_view_evidence(context["observation"], source)
-            if not evidence["views_ready"]:
-                raise ValueError("current_target_geometry_required")
-            context["view_evidence"] = evidence
-            self.state["facts"]["views_ready"] = True
-            return await self.publish_map(context, scope='global', exclusion_state='selected')
         if skill in ('generate_grasps', 'filter_grasp_poses'):
             self.require_grasp_view(context)
             if not self.state['facts'].get('views_ready'):
@@ -262,7 +242,7 @@ class RobotOperations(ProcessingSkills, Runner):
                     raise AlgorithmError('grasp generation inputs changed', code='planning_stale_evaluation')
                 previous = context.get('grasp_sampling_input') or {}
                 if (same_pool and context.get('grasps') is not None and previous.get('binding') is not None
-                        and not self.spatial_memory.refresh_required
+                        and not self.memory.collision.refresh_required
                         and previous['binding'] == self.motion_plan_binding(context, observation=observation)):
                     self.emit('grasp_computation_reused', '复用同一候选池的姿态筛选结果',
                               {'skill': skill, 'target_id': target, 'observation_id': observation['observation_id']})

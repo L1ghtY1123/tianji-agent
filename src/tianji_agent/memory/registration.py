@@ -3,9 +3,15 @@ from copy import deepcopy
 
 import numpy as np
 
-from ..task_graph.grounding import identity_provenance
-from ..memory.deliveries import last_delivery, unconfirmed_deliveries
-from ..memory.objects import restored_object_record
+from .deliveries import completed_deliveries, last_delivery, unconfirmed_deliveries
+from .objects import restored_object_record
+
+
+def identity_provenance(match):
+    """A committed instance must refer to its actual Responses assignment."""
+    if match.evidence.get('source') != 'responses_scene_assignment' or not match.evidence.get('request_hash'):
+        raise ValueError('responses_identity_assignment_missing')
+    return {'source': 'responses_scene_assignment', 'request_hash': match.evidence['request_hash']}
 
 
 def _position_measurement(capture, group, members):
@@ -20,116 +26,15 @@ def _position_measurement(capture, group, members):
 
 
 class ObjectRegistrar:
-    def __init__(self, memory):
-        self.memory = memory
+    def __init__(self, database):
+        self._database = database
         self.world_key = None
 
     def entities(self):
         return {row['id']: restored_object_record(row).model_dump(mode='json', exclude_none=True)
-                for row in self.memory.entities(world_key=self.world_key) if row.get('status', 'active') == 'active'}
+                for row in self._database.entities(world_key=self.world_key) if row.get('status', 'active') == 'active'}
 
-    def reference(self):
-        from ..scene.occupancy import completed_deliveries
-
-        entities = self.entities()
-        settled = completed_deliveries(entities)
-        return {**self.memory.reference(entities), 'delivery_ids': sorted(settled),
-                'completed_box_regions': [r for r in settled.values() if r.get('source') != 'bound_surface_release']}
-
-    def record_delivery_observation(self, capture, table, assignment, reviews, *, inventory, delivery_ids, expected_revision):
-        from ..scene.occupancy import completed_deliveries
-        from ..memory.deliveries import can_review_delivery, clear_delivery_station
-        from ..memory.contracts import ObjectRetirement
-
-        verdicts = assignment.get('station_review') or {}
-        if (assignment.get('purpose') not in {'compile_task', 'locate_and_assign_instances', 'scene_identity_and_roles', 'verify_unpacking'}
-                or (assignment.get('observation_id'), assignment.get('generation')) != (capture['observation_id'], capture['generation'])
-                or not assignment.get('request_hash')):
-            raise ValueError('delivery_identity_frame_mismatch')
-        matches = {}
-        with self.memory.transaction():
-            if self.memory.revision != expected_revision:
-                raise ValueError('grounding_database_revision_changed')
-            entities = self.entities()
-            deliveries = completed_deliveries(entities)
-            events = []
-            cameras = set()
-            frame = capture['observation_id']
-            proposals = {row.proposal_id: row for row in inventory if row.bbox}
-            for group in assignment['groups']:
-                identifier = group['history']
-                if identifier not in delivery_ids:
-                    continue
-                boxes = {proposals[key].camera_id: list(proposals[key].bbox) for key in group['proposals'] if key in proposals}
-                if not boxes:
-                    continue
-                if not boxes.keys() <= capture['views'].keys():
-                    raise ValueError('delivery_identity_requires_current_camera_box')
-                if verdicts.get(identifier, {}).get('state') == 'REMOVED':
-                    raise ValueError('visible_delivery_marked_removed')
-                matches[identifier] = boxes
-                if entities[identifier].get('reference_observation_id') == frame:
-                    continue
-                camera = '3' if '3' in boxes else next(iter(boxes))
-                cameras.update(boxes)
-                proposal = {'source': 'responses_scene_assignment', 'observation_id': frame,
-                    'generation': capture['generation'], 'boxes': boxes, 'group_id': group['group']}
-                changes = dict(reference_camera_id=camera, reference_observation_id=frame,
-                    bbox=boxes[camera], identity_source=proposal['source'], registration_basis=proposal['source'],
-                    visibility='visible', observation_id=frame, identity_request_hash=assignment['request_hash'],
-                    current_identity_proposal=proposal)
-                events.append((identifier, 'delivery-identity:' + frame, 'delivery_identity_observed', changes,
-                               {**proposal, 'entity_id': identifier, 'request_hash': assignment['request_hash']}))
-            for identifier, decision in verdicts.items():
-                receipt = deliveries.get(identifier)
-                asked = reviews.get(identifier)
-                if (not receipt or not asked or asked['receipt_id'] != receipt['receipt_id']
-                        or not can_review_delivery(capture, receipt)):
-                    continue
-                previous = entities[identifier].get('last_visibility_evidence') or {}
-                if (previous.get('source') == 'openai_responses' and previous.get('receipt_id') == receipt['receipt_id']
-                        and previous.get('observation_id') == capture['observation_id']):
-                    continue
-                camera, state = decision['camera'], decision['state']
-                if state not in {'REMOVED', 'PRESENT', 'UNKNOWN'}:
-                    continue
-                evidence = {'source': 'openai_responses', 'entity_id': identifier, 'station_state': state,
-                    'request_hash': assignment['request_hash'], 'observation_id': capture['observation_id'],
-                    'generation': capture['generation'], 'receipt_id': receipt['receipt_id'], 'camera_id': camera}
-                in_view = camera in asked['station_polygons_xy_1000']
-                changes = {'visibility': 'visible' if identifier in matches or state == 'PRESENT' and in_view else 'unknown'}
-                if in_view:
-                    cameras.add(camera)
-                if state == 'REMOVED' and in_view:
-                    # Retirement follows the cited RGB view. Only head depth may clear map voxels.
-                    clearance = clear_delivery_station(capture, receipt, table)
-                    if clearance:
-                        evidence['map_clearance'] = clearance
-                    retirement = ObjectRetirement(entity_id=identifier, reason='removed', source='openai_responses',
-                        observation_id=capture['observation_id'], request_hash=assignment['request_hash'])
-                    changes.update(status='removed', visibility='unseen', current_region=None, confirmed_observation_id=None,
-                                   retirement=retirement.model_dump(mode='json'))
-                changes['last_visibility_evidence'] = evidence
-                event_key = 'delivery-station:' + receipt['receipt_id'] + ':' + capture['observation_id']
-                events.append((identifier, event_key, 'delivery_station_observed', changes, evidence))
-            if events:
-                self.memory.store_capture(capture, cameras or set(capture['views']))
-                self.memory.record_many(events)
-        return matches
-
-    def record_missing_inputs(self, capture, inventory, source_state):
-        missing = inventory['missing_previous_ids']
-        if not missing:
-            return
-        evidence = {'observation_id': capture['observation_id'], 'generation': capture['generation'],
-                    'capture_time': capture['time'], 'request_hash': inventory['request_hash'],
-                    'reason': 'known_input_missing_from_source_survey', 'source_state': source_state}
-        with self.memory.transaction():
-            self.memory.store_capture(capture)
-            self.memory.record_many([(identifier, 'source-unseen:' + capture['observation_id'], 'source_input_unseen',
-                {'visibility': 'unseen', 'last_visibility_evidence': evidence}, evidence) for identifier in missing])
-
-    def commit_grounding(self, capture, grounding, *, expected_revision, inventory=(), existing_ids_only=False,
+    def commit_grounding(self, capture, grounding, *, expected_revision, inventory=(),
                          searched_ids=None, reselected=()):
         """Caller fences robot command/generation/cancellation; SQLite fences memory revision."""
         observation = grounding.observation
@@ -139,8 +44,6 @@ class ObjectRegistrar:
         groups = {group.group_id: group for group in grounding.groups}
         matches = {match.group_id: match for match in grounding.history_matches}
         selected = {match.group_id for match in grounding.history_matches if match.outcome in {'existing', 'new'}}
-        if existing_ids_only and any(match.outcome == 'new' for match in matches.values()):
-            raise ValueError('post_place_cannot_allocate_permanent_id')
         metadata = grounding.evidence.get('scene', {}).get('physical_metadata', {})
         owners, candidate_owners = {}, {}
         for identifier in selected:
@@ -171,20 +74,15 @@ class ObjectRegistrar:
                 raise ValueError('group_camera_conflict')
         group_ids, entities, events, masks = {}, {}, [], {camera: {} for camera in capture['views']}
         proposals = {p.proposal_id: p for p in inventory}
-        with self.memory.transaction():
+        with self._database.transaction():
             stored = self.entities()
-            from ..scene.occupancy import completed_deliveries
             settled = completed_deliveries(stored)
-            if (owners.keys() & settled.keys()) - set(reselected):
-                raise ValueError('delivered_instance_in_pickup_geometry')
-            surveyed = {i: row for i, row in stored.items() if i not in settled and (searched_ids is None or i in searched_ids)}
-            unconfirmed = unconfirmed_deliveries(capture, grounding, surveyed, set(owners))
-            prior = self.memory.grounding_ids(selected)
-            if set(prior.values()) & settled.keys():
-                raise ValueError('delivered_instance_in_pickup_geometry')
-            if (unconfirmed or not selected or set(prior) != selected) and self.memory.revision != expected_revision:
+            surveyed = {i: row for i, row in stored.items() if searched_ids is None or i in searched_ids}
+            unconfirmed = unconfirmed_deliveries(capture, grounding, surveyed, set(owners) | settled.keys())
+            prior = self._database.grounding_ids(selected)
+            if (unconfirmed or not selected or set(prior) != selected) and self._database.revision != expected_revision:
                 raise ValueError('grounding_database_revision_changed')
-            self.memory.store_capture(capture, {camera for group_id in selected for camera in matches[group_id].evidence['boxes']})
+            self._database.store_capture(capture, {camera for group_id in selected for camera in matches[group_id].evidence['boxes']})
             for group_id in sorted(selected):
                 group, match = groups[group_id], matches[group_id]
                 members = [observation.candidates[i] for i in group.candidate_indices]
@@ -196,7 +94,7 @@ class ObjectRegistrar:
                     current = stored[identifier]
                     if (measurement and current.get('reference_observation_id') == observation.observation_id
                             and (current.get('last_position_measurement') or {}).get('observation_id') != observation.observation_id):
-                        if self.memory.revision != expected_revision:
+                        if self._database.revision != expected_revision:
                             raise ValueError('grounding_database_revision_changed')
                         events.append((identifier, 'surface:' + group_id, 'instance_surface_measured',
                             {'last_position_measurement': measurement}, {'group_id': group_id, 'geometry': group.geometry_evidence}))
@@ -211,32 +109,38 @@ class ObjectRegistrar:
                     raise ValueError('historical_instance_no_longer_active')
                 item = deepcopy(stored.get(identifier, {}))
                 item.pop('id', None)
+                attributes = metadata.get(group_id)
+                if attributes is None:
+                    raise ValueError('physical_attributes_missing')
                 if identifier is None:
-                    attributes = metadata.get(group_id)
-                    if attributes is None:
-                        raise ValueError('physical_attributes_missing')
                     kind, color = attributes['kind'], attributes['color']
                     item.update(kind=kind, color=color, description=attributes.get('description', ''),
                         roles=['table', 'collision'] if kind == 'table' else
                               ['container', 'collision'] if kind == 'bin' else ['collision'],
-                        world_key=self.world_key, appearance_keywords=[],
-                        segmentation_query=attributes.get('segmentation_query',
-                            {'kind': kind, 'color': color, 'prompt': color + ' ' + kind, 'aliases': []}))
-                else:
-                    current = metadata[group_id]
-                    if current.get('attribute_evidence', {}).get('color_source') == 'declared_visual_subject':
-                        item.update(color=current['color'], description=current['description'])
+                        world_key=self.world_key, appearance_keywords=[])
+                elif attributes.get('attribute_evidence', {}).get('color_source') == 'declared_visual_subject':
+                    item.update(color=attributes['color'], description=attributes['description'])
                 # Keep later wrist queries bound to this task's actual declared subject,
                 # including when an existing ID came from a different description.
-                scope_hint = metadata[group_id]['segmentation_query']
+                scope_hint = attributes['segmentation_query']
                 item['segmentation_query'] = {**scope_hint, 'aliases': []}
+                asset = attributes.get('asset_id')
+                if asset and item.get('asset_id') and asset != item['asset_id']:
+                    raise ValueError('instance_cad_binding_conflict:' + identifier)
+                if asset and not item.get('asset_id') and (measurement or identifier is None):
+                    item.update(asset_id=asset, asset_source=attributes['asset_source'])
+                    item['geometry_reference'] = None
+                if match.evidence['position_changed']:
+                    item.update(geometry_reference=None, current_region=None, confirmed_observation_id=None,
+                                observed_support=None, transport_status='position_unconfirmed')
                 provenance = identity_provenance(match)
                 item.update(reference_camera_id=reference_camera, reference_observation_id=observation.observation_id,
                     bbox=boxes[reference_camera], identity_source=provenance['source'],
                     registration_basis='responses_scene_assignment', visibility='visible', observation_id=observation.observation_id,
                     identity_request_hash=provenance['request_hash'],
                     current_identity_proposal={'source': provenance['source'], 'observation_id': observation.observation_id,
-                        'generation': observation.generation, 'boxes': boxes, 'group_id': group_id})
+                        'generation': observation.generation, 'boxes': boxes, 'group_id': group_id,
+                        'position_changed': match.evidence['position_changed']})
                 if measurement:
                     item['last_position_measurement'] = measurement
                 if identifier in reselected:
@@ -246,7 +150,7 @@ class ObjectRegistrar:
                     item.update(container_entry=None, surface_release=None, transport_status=None,
                                 current_region=None, confirmed_observation_id=None)
                 delivery = last_delivery(item)
-                if (delivery and delivery[0]['observation_id'] != observation.observation_id
+                if (delivery and identifier not in settled and delivery[0]['observation_id'] != observation.observation_id
                         and item.get('confirmed_observation_id') != observation.observation_id):
                     item.update(current_region=None, confirmed_observation_id=None)
                 if identifier is None:
@@ -260,7 +164,7 @@ class ObjectRegistrar:
                         visible_bounds_world_m=deepcopy(group.geometry_evidence.get('full_visible_bounds_world_m')),
                         declaration=deepcopy(scope_hint), responses_proposals=[p.model_dump(mode='json')
                             for key, p in proposals.items() if key in used])
-                    identifier = self.memory.allocate(str(self.world_key) + ':' + group_id, item)
+                    identifier = self._database.allocate(str(self.world_key) + ':' + group_id, item)
                 entities[identifier] = {'id': identifier, **item}
                 group_ids[group_id] = identifier
                 for row in members:
@@ -282,7 +186,7 @@ class ObjectRegistrar:
             for identifier, _, kind, _, evidence in events:
                 if kind == 'instance_rgbd_grounded' and identifier in supports:
                     evidence['support'] = supports[identifier]
-            self.memory.store_instance_masks(capture, {'observation_id': observation.observation_id,
+            self._database.store_instance_masks(capture, {'observation_id': observation.observation_id,
                 'generation': observation.generation, 'views': {camera: {'identity_masks': value}
                                                                for camera, value in masks.items()}})
             visible_ids = set(group_ids.values())
@@ -296,9 +200,9 @@ class ObjectRegistrar:
                         'scene_visibility', {'visibility': 'unseen'},
                         {'observation_id': observation.observation_id, 'reason': 'not_confirmed_in_current_scene',
                          'old_pose_is_current_measurement': False}))
-            self.memory.record_many(events)
+            self._database.record_many(events)
             entities = self.entities()
-            lost_entities = {row['id']: row for row in self.memory.entities(world_key=self.world_key) if row.get('status') == 'lost'}
+            lost_entities = {row['id']: row for row in self._database.entities(world_key=self.world_key) if row.get('status') == 'lost'}
         return {'entities': entities, 'group_ids': group_ids, 'lost_entities': lost_entities,
                 'unconfirmed_deliveries': unconfirmed,
                 'unresolved_candidates': grounding.evidence.get('scene', {}).get('unresolved_groups', []),

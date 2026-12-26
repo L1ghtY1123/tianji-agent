@@ -165,6 +165,8 @@ class VisualAPI:
         from uuid import uuid4
         from .visual_contracts import check_request, resolved_effects
 
+        if capture is None and purpose == 'route_task':
+            capture = {}
         model_call = check_request(self.endpoint, payload, capture, purpose, model_call)
 
         image_selection = None
@@ -179,14 +181,15 @@ class VisualAPI:
             from ..task_graph.decisions import WireDecisionQuestion
             WireDecisionQuestion.model_validate(payload['questions'][0])
         key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        cache_key = (purpose, capture.get('generation'), capture.get('observation_id'), key)
         with self._cache_lock:
-            result = self.cache.get(key)
+            result = self.cache.get(cache_key)
         if result is not None:
             if isinstance(result, VisualDecisionError):
                 raise result
             return parse(deepcopy(result['body']), deepcopy(result['evidence']))
         event = None
-        evidence = {'source': self.source, 'observation_id': capture['observation_id'], 'request_hash': key,
+        evidence = {'source': self.source, 'observation_id': capture.get('observation_id'), 'request_hash': key,
                     'evidence_input_version': DECISION_INPUT_VERSION,
                     'implementation_sha256': implementation_manifest()['implementation_sha256'],
                     'component': 'decisions' if self.endpoint == '/v1/decisions' else self.source,
@@ -194,9 +197,10 @@ class VisualAPI:
                     'observation_time': capture.get('time'), 'generation': capture.get('generation')}
         if self.endpoint == '/v1/decisions':
             evidence.update(questions=diagnostic_evidence(payload.get('questions', []), self.api_key),
-                            known_facts=['decision_uses_probability_argmax_without_confidence_threshold',
-                                         'sam3_score_is_not_a_decisions_probability'],
+                            known_facts=['decision_uses_probability_argmax_without_confidence_threshold'],
                             unknowns=['model_internal_reason_not_returned'])
+            if purpose != 'route_task':
+                evidence['known_facts'].append('sam3_score_is_not_a_decisions_probability')
         try:
             if not self.api_key:
                 raise VisualDecisionError(self.error_prefix + '_not_configured')
@@ -204,7 +208,7 @@ class VisualAPI:
             event = {'endpoint': self.endpoint, 'request': deepcopy(payload), 'response': None,
                      'evidence_input_version': DECISION_INPUT_VERSION,
                      'implementation_sha256': evidence['implementation_sha256'],
-                     'observation_id': capture['observation_id'], 'request_hash': key, 'purpose': purpose,
+                     'observation_id': capture.get('observation_id'), 'request_hash': key, 'purpose': purpose,
                      'elapsed_s': 0., 'http_status': None, 'error': None,
                      'call_id': uuid4().hex}
             event['model_call'] = diagnostic_evidence(model_call, self.api_key)
@@ -270,7 +274,7 @@ class VisualAPI:
             evidence = diagnostic_evidence(evidence, self.api_key)
             result = parse(deepcopy(body), deepcopy(evidence))
             event['model_call']['expected_effects'] = resolved_effects(event['model_call'], result,
-                self.initial_assignment if purpose == 'compile_task' else None)
+                self.initial_assignment if purpose in ('compile_task', 'initial_scene') else None)
             if isinstance(result, dict):
                 verdicts = (result.get('placement_review') or result.get('task_conditions') or result).get('judgments', {})
                 if verdicts or 'unpack_comparison' in result:
@@ -290,7 +294,7 @@ class VisualAPI:
                 event['diagnostic_checks'] = diagnostic_evidence(
                     parsed_evidence.get('diagnostic_checks', evidence.get('diagnostic_checks', [])), self.api_key)
             event['response'] = audit_response(body, self.api_key, bounded=False)
-            self._remember(key, {'body': deepcopy(body), 'evidence': deepcopy(evidence)})
+            self._remember(cache_key, {'body': deepcopy(body), 'evidence': deepcopy(evidence)})
         except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as error:
             if isinstance(error, httpx.HTTPError):
                 evidence.update(transport_error_type=type(error).__name__, configured_timeout_s=self.timeout_s)
@@ -306,7 +310,7 @@ class VisualAPI:
                 if 'validation_errors' in error.evidence:
                     event['validation_errors'] = error.evidence['validation_errors']
                 event['elapsed_s'] = round(time.monotonic() - started, 3)
-            self._remember(key, error)
+            self._remember(cache_key, error)
             raise error from None
         finally:
             if event is not None and self.audit is not None:
@@ -314,6 +318,6 @@ class VisualAPI:
                     self.audit(event)
                 except (OSError, ValueError, TypeError, RuntimeError):
                     error = VisualDecisionError('visual_model_audit_failed', evidence=evidence)
-                    self._remember(key, error)
+                    self._remember(cache_key, error)
                     raise error from None
         return result

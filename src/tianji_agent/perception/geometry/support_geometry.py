@@ -49,8 +49,6 @@ def current_bin_interior(observation, support):
         return None
     object_from_floor, polygon, rim_height = interior
     world_from_floor = np.asarray(cad['T_world_object']) @ object_from_floor
-    if world_from_floor[2, 2] <= 0:
-        raise ValueError('container_floor_not_upward')
     return world_from_floor, polygon, rim_height
 
 

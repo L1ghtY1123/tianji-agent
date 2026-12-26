@@ -1,7 +1,7 @@
 """Read the evidence for a skill from its bound state. Never predict facts from a plan."""
 
 
-def evaluate(controller, context, names, *, result=None):
+def evaluate(controller, context, names, *, result=None, arguments=None):
     """True and False require evidence. None means the proposition is still unresolved."""
     state = controller.state
     generation, target, arm = state.get('generation'), state.get('target_id'), state.get('arm')
@@ -26,9 +26,7 @@ def evaluate(controller, context, names, *, result=None):
         if name == 'roles_bound':
             return controller.task_spec is not None and state['facts'].get('task_grounded')
         if name == 'scene_observed':
-            return current(scene)
-        if name == 'current_measurement':
-            return bool(result.get('observation_id') and result['observation_id'] == frame.get('observation_id'))
+            return current(scene) and not scene.get('return_motion') and controller.memory.has_measurement(scene)
         if name == 'recovery_bound':
             scope = context.get('recovery_view') or {}
             trigger = state['current_step'].get('trigger') or {}
@@ -81,30 +79,37 @@ def evaluate(controller, context, names, *, result=None):
             return (arm in ('A', 'B') and controller.task_progress.bound_arm() == arm
                     and evaluated.get('reachable') is True and evaluated['target_id'] == target
                     and evaluated['destination_id'] == state.get('destination_id'))
+        if name in {'current_measurement', 'scene_update_input'}:
+            if name == 'current_measurement' and result.get('observation_id') != frame.get('observation_id'):
+                return False
+            if context.get('capture_epochs', {}).get(frame.get('observation_id')) != controller.observation_epoch:
+                return False
+            bind = (arguments or {}).get('bind_target')
+            if not value('rgb_triplet') or not value('instance_measurement'):
+                return False
+            if scene.get('return_motion'):
+                return not bind and value('return_survey')
+            return bool((name == 'current_measurement' or state['facts'].get('grasp_view_ready'))
+                        and (not bind or (value('target_measured') and value('source_matched'))))
         if name == 'instance_measurement':
             world = scene.get('mapping_world') or {}
-            return (current(scene) and scene.get('collision_parent') is None
-                    and isinstance(scene.get('visual_identity'), dict) and 'objects' in scene
+            return (current(scene) and controller.memory.has_measurement(scene) and 'objects' in scene
                     and set(scene.get('views', ())) == {'1', '2', '3'}
                     and all(view.get('depth_m') is not None for view in scene['views'].values())
                     and world.get('run_id') == controller.run_id
                     and all(world.get(k) and world[k] == frame.get(k)
                             for k in ('session_id', 'bridge_instance_id', 'geometry_revision')))
-        if name == 'collision_parent':
-            memory = controller.spatial_memory
-            source = memory.scene or {}
-            world = source.get('mapping_world') or {}
-            return bool(memory.initialized and source.get('global_observation_id') and source.get('scene_token')
-                        and source.get('generation') == frame.get('generation') == generation
-                        and world.get('run_id') == controller.run_id
-                        and all(world.get(k) and world[k] == frame.get(k)
-                                for k in ('session_id', 'bridge_instance_id', 'geometry_revision')))
-        if name == 'return_depth':
-            if not current(frame) or frame.get('views', {}).get('3', {}).get('depth_m') is None:
+        if name == 'return_survey':
+            proof = scene.get('return_motion') or {}
+            if (not current(proof) or proof.get('camera_ids') != ['1', '2', '3']
+                    or proof.get('request_hash') != scene['visual_identity']['evidence']['request_hash']):
                 return False
+            recovery = context.get('recovery_view')
+            if recovery:
+                return bool(value('recovery_bound') and current(scene) and frame['time'] > recovery['after_time']
+                            and recovery.get('observation_id') == frame['observation_id'])
             view = context.get('delivery_view') or {}
             if state['facts'].get('unpack_pending') or view.get('processed_input_id'):
-                proof = context.get('_process_depth_evidence') or {}
                 if state['facts'].get('unpack_pending'):
                     action = context.get('processing_action') or {}
                     matches = bound(proof) and proof.get('process_id') == action.get('process_id') and value('process_stopped')
@@ -113,40 +118,23 @@ def evaluate(controller, context, names, *, result=None):
                                and proof.get('target_id') == view['processed_input_id']
                                and controller._delivery_view_ready(context))
             else:
-                proof = context.get('_release_depth_evidence') or {}
-                matches = proof.get('receipt_id') == (context.get('release_receipt') or {}).get('receipt_id')
-            parent = scene.get('collision_parent') or {}
-            return bool(matches and current(scene) and current(proof) and parent.get('scene_token')
-                        and proof.get('parent_scene_token') == parent['scene_token'])
+                matches = proof.get('receipt_id') and proof['receipt_id'] == (context.get('release_receipt') or {}).get('receipt_id')
+            return bool(matches and current(scene))
         if name == 'collision_scene':
-            memory = controller.spatial_memory
-            published = memory.scene or {}
-            return bool(memory.initialized and not memory.refresh_required and published.get('scene_token')
-                        and published['scene_token'] == memory.motion_binding.get('scene_token')
-                        and published.get('generation') == generation
-                        and published.get('database_revision') == memory.database_revision
-                        and published.get('coverage', {}).get('objects_complete') is True)
-        if name in {'global_map_published', 'local_map_published'}:
-            published = controller.spatial_memory.scene
+            return controller.memory.collision.motion_scene_ready(generation)
+        if name == 'scene_updated':
+            published = controller.memory.collision.scene
             if (not current(published) or result.get('scene_token') != published.get('scene_token')
                     or published.get('mapping_world') != scene.get('mapping_world')):
                 return False
-            scope = published.get('mapping_strategy', {}).get('requested_scope')
-            if name == 'global_map_published':
-                mode = state['current_step']['arguments'].get('exclusion_state', 'selected')
-                return (scope == 'global' and published.get('global_observation_id') == frame['observation_id']
-                        and published.get('exclusion_state') == mode
-                        and (mode == 'observation' or bool(target and published.get('target_id') == target)))
+            bind = state['current_step']['arguments'].get('bind_target')
+            travel = scene.get('return_motion')
+            if not travel:
+                return controller.memory.collision.instance_scene_ready(scene, target_id=target if bind else None)
             from ..robot_skills.return_pose import observation_motion_scene_ready
 
-            parent = scene.get('collision_parent') or {}
-            work = published.get('mapping_diagnostics', {}).get('workspace_mapping', {})
-            return bool(scope == 'local' and parent.get('scene_token') and published.get('global_observation_id')
-                        and published.get('exclusion_state') == 'observation'
-                        and published.get('object_layers', {}).get('previous_scene_token') == parent['scene_token']
-                        and work.get('camera_ids') == ['3'] and work.get('integrated')
-                        and work.get('observation_id') == frame['observation_id']
-                        and observation_motion_scene_ready(context, collision=controller.spatial_memory.collision_snapshot()))
+            return bool(not bind and value('collision_scene')
+                        and observation_motion_scene_ready(context, collision=controller.memory.collision.collision_snapshot()))
         if name == 'grasp_pool':
             pool = context.get('generated_grasps') or {}
             return current(pool) and bound(pool)
@@ -169,7 +157,7 @@ def evaluate(controller, context, names, *, result=None):
             return None
         if name in {'release_region', 'placement_candidates'}:
             zone = context.get('placement_zone') or {}
-            from ..planning.place import DEMO_POLICY, HEIGHT_OFFSETS_M, OBJECT_POLICY
+            from ..planning.place import TASK1_POLICY, HEIGHT_OFFSETS_M, OBJECT_POLICY
             evidence = zone.get('semantic_evidence') or {}
             binding = evidence.get('binding') or {}
             rows = zone.get('release_candidates')
@@ -178,7 +166,7 @@ def evaluate(controller, context, names, *, result=None):
                 return False
             # Lifting changes the live camera epoch. The frozen pick frame and the verified attachment
             # must still identify the same task, target and collision scene.
-            scene_binding = controller.spatial_memory.motion_binding
+            scene_binding = controller.memory.collision.motion_binding
             if (not zone.get('scene_token') or zone['scene_token'] != scene_binding.get('scene_token')
                     or zone.get('observation_id') != scene_binding.get('observation_id')
                     or zone['observation_id'] != binding.get('current_identity_observation_id')
@@ -196,7 +184,7 @@ def evaluate(controller, context, names, *, result=None):
                 return zone.get('policy') == OBJECT_POLICY
             if not rows:
                 return False
-            if zone.get('policy') == DEMO_POLICY:
+            if zone.get('policy') == TASK1_POLICY:
                 return (len(rows) == len(HEIGHT_OFFSETS_M) and all(
                     row.get('height_offset_m') == offset and len(row.get('position_world_m', ())) == 3
                     and (height := row.get('object_height_measurement') or {}).get('observation_id') == zone['observation_id']
@@ -209,7 +197,7 @@ def evaluate(controller, context, names, *, result=None):
             return bool((context.get('place_plan') or {}).get('input_binding')
                         and context.get('place_plan_binding') == {k: state[k] for k in ('target_id', 'destination_id', 'arm')})
         if name in ('gripper_open', 'opening_bound'):
-            from ..robot_skills.transfer_receipts import valid_release_receipt
+            from ..robot.transfer_receipts import valid_release_receipt
             receipt = context.get('release_receipt') or {}
             return (bound(receipt) and receipt.get('arm') == arm and valid_release_receipt(
                 receipt, target, state.get('destination_id'), record.get('release_feedback_id')))
@@ -233,15 +221,29 @@ def evaluate(controller, context, names, *, result=None):
                 return record.get('confirmed_observation_id') == proof.get('observation_id')
             return None
         if name == 'unpack_input_bound':
-            return bool(target and target in controller.task_progress.records and 'vla_unpack' in
-                        controller.task_progress.object_tasks.get(target, controller.task_spec).processing)
+            from ..memory.contracts import valid_unpack_input
+
+            if not target or not current(frame) or target not in controller.task_progress.records:
+                return False
+            task = controller.task_progress.object_tasks.get(target, controller.task_spec)
+            released = bool(task.work_area_ref)
+            if ('vla_unpack' not in task.processing or
+                    (arguments or {}).get('input_mode', 'released') != ('released' if released else 'observed')):
+                return False
+            if released:
+                review = record.get('placement_review') or {}
+                binding = {'table_release_feedback_id': record.get('release_feedback_id'),
+                           'observed_input': review.get('observed_input')}
+            else:
+                binding = {'observed_input': record.get('observed_support')}
+            return valid_unpack_input(binding, target, generation, frame['observation_id'])
         if name == 'pink_on_table':
             from ..memory.contracts import valid_unpack_input
             from ..workcell.unpack import vla_processing_effect
 
             staged = context.get('vla_pose_execution') or {}
             before = staged.get('before_unpack') or {}
-            item = controller.object_memory.entities().get(target, {})
+            item = controller.memory.objects.entities().get(target, {})
             return (bound(staged) and item.get('color') == vla_processing_effect()['input']['color']
                     and before.get('generation') == generation
                     and valid_unpack_input(staged.get('input_evidence') or {}, target, generation,
@@ -250,7 +252,11 @@ def evaluate(controller, context, names, *, result=None):
             from ..workcell.unpack import vla_unpack_configuration
 
             staged = context.get('vla_pose_execution') or {}
-            return (bound(staged) and bool(staged.get('execution'))
+            measured = (staged.get('execution') or {}).get('measured_start') or {}
+            return (bound(staged) and measured.get('generation') == generation
+                    and measured['session_id'] == staged['before_unpack']['session_id']
+                    and measured['arms_idle'] and not measured['active_commands']
+                    and measured['enable_state'] == {'A': 0, 'B': 0}
                     and staged.get('goal_joints_deg') == vla_unpack_configuration()['preparation_joints_deg'])
         if name == 'process_stopped':
             receipt = context.get('processing_action') or {}

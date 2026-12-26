@@ -10,7 +10,7 @@ const words = {pink:'粉色', black:'黑色', blue:'蓝色', white:'白色', gra
   scene_visibility:'更新本次身份识别结果', post_release_position_unconfirmed:'释放后未确认当前位置',
   geometry_policy_bound:'登记几何建模方式', instance_registered:'分配永久实例编号', processing_result:'登记加工结果',
   instance_rgbd_grounded:'登记本帧 RGBD 实例掩码', observed_support:'观测到支撑面', observed_landing:'放置后实测落点', grasp_verified:'抓取核验',
-  placement_review:'放置效果核验', placement_confirmed:'视觉确认放置', demo_release_confirmed:'演示到位张爪已确认', delivery_at_opening:'按执行推定交付', delivery_visually_confirmed:'视觉确认放置位置',
+  placement_review:'放置效果核验', placement_confirmed:'视觉确认放置', demo_release_confirmed:'task 1 到位张爪已确认', delivery_at_opening:'按执行推定交付', delivery_visually_confirmed:'视觉确认放置位置',
   lift_started:'开始抬升', grasp_execution_unconfirmed:'抓取执行未确认', release_commanded:'已下发释放', released:'已释放，待核验'};
 function word(value) { return words[value] ?? SKILL_LABELS[value] ?? value; }
 const cameras = {'1':'右腕相机（1）', '2':'左腕相机（2）', '3':'头部相机（3）'};
@@ -34,6 +34,8 @@ function visibilityText(record) {
   if (current.transport_status === 'outside_destination') return '放置位置与要求不符';
   if (current.transport_status === 'release_unconfirmed') return '证据不足，仍待核验';
   if (receipt?.verification_basis === 'demo_opening') return 'A 点已到位张爪，落点未观测';
+  if (receipt?.verification_basis === 'visual' && current.geometry_reference)
+    return '已验放，已重测交付后的位置';
   if (receipt?.verification_basis === 'visual') return '已核验本件与目的地的关系';
   if (current.surface_release && current.transfers?.at(-1)?.terminal_delivery) return '已交付，之后的位置未测量';
   if (current.box_release_feedback?.source === 'measured_open_at_container_goal'
@@ -168,11 +170,13 @@ export function renderArchiveObjects(board, {objects, selected, onSelect, read, 
     field('身份参考的观测编号', current.reference_observation_id);
     const geometry = current.geometry_reference;
     if (geometry) {
-      const model = geometry.cad ? '已配准 CAD 模型'
+      const model = geometry.cad ? 'CAD · ' + geometry.cad.asset_id
+        : geometry.obb ? 'OBB' : geometry.table ? '桌面 Cuboid'
         : measurement?.source === 'rgbd_visible_surface' ? '实测可见点云'
         : measurement?.source?.endsWith('_obb_center') ? '实测点云的 OBB'
         : geometry.source ?? geometry.geometry_source;
       field('最近测得的几何模型', model);
+      if (geometry.observation_id) field('几何测量帧', geometry.observation_id);
     }
     article.append(info);
     if (record.history) {

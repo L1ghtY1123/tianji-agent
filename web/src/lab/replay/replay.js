@@ -78,7 +78,8 @@ export function decisionObservations(events = []) {
     const id = event.data.observation_id ?? `request-${event.id}`;
     if (!observations.has(id)) {
       const record = records.get(id);
-      observations.set(id, {id, time: record?.t_s ?? event.t_s, calls: [], overlays: {}});
+      observations.set(id, {id, time: record?.t_s ?? event.t_s, textOnly: event.data.purpose === 'route_task',
+        calls: [], overlays: {}});
     }
     const observation = observations.get(id);
     if (overlay) observation.overlays[source] = event.data.annotated_rgb;
@@ -504,18 +505,21 @@ export function mountReplayPage(root, parameters) {
     const select = byId('observation-select');
     select.replaceChildren();
     const count = state.observations.reduce((sum, observation) => sum + observation.calls.length, 0);
-    byId('observation-count').textContent = `${state.observations.length} 次观测 · ${count} 次请求`;
+    const frames = state.observations.filter(item => !item.textOnly);
+    byId('observation-count').textContent = `${frames.length} 次观测 · ${count} 次请求`;
     select.disabled = !state.observations.length;
-    for (const [index, observation] of state.observations.entries()) {
+    let index = 0;
+    for (const observation of state.observations) {
       const responses = observation.calls.filter(event => event.data.endpoint === '/v1/responses').length;
       const decisions = observation.calls.filter(event => event.data.endpoint === '/v1/decisions').length;
       const counts = [responses && `Responses ${responses} 次`, decisions && `Decisions ${decisions} 次`].filter(Boolean);
-      const option = element('option', '', `第 ${index + 1} 次观测 · ${formatReplayTime(observation.time)} · ${counts.join('，') || '仅有标注图'}`);
+      const label = observation.textOnly ? '任务路由 · 纯文本' : `第 ${++index} 次观测`;
+      const option = element('option', '', `${label} · ${formatReplayTime(observation.time)} · ${counts.join('，') || '仅有标注图'}`);
       option.value = observation.id;
       select.append(option);
     }
     if (!state.observations.some(item => item.id === state.observationId)) {
-      state.observationId = state.observations[0]?.id ?? null;
+      state.observationId = frames[0]?.id ?? state.observations[0]?.id ?? null;
     }
     showObservation(state.observationId);
   }
@@ -558,7 +562,7 @@ export function mountReplayPage(root, parameters) {
     const selected = observation?.calls.find(event => String(event.id) === state.decisionCallId);
     const providerOf = event => modelCallInfo(event).type;
     const providers = ['Responses', 'SAM3', 'Decisions'].filter(name =>
-      name === 'SAM3' || observation?.calls.some(event => providerOf(event) === name));
+      name === 'SAM3' ? !observation?.textOnly : observation?.calls.some(event => providerOf(event) === name));
     const provider = selected ? providerOf(selected) : providers.includes(state.evidenceProvider)
       ? state.evidenceProvider : observation?.calls.length ? providerOf(observation.calls[0]) : 'SAM3';
     state.evidenceProvider = provider;
@@ -654,8 +658,18 @@ export function mountReplayPage(root, parameters) {
           if (unverified) detail('其中 ' + unverified + ' 个候选未单独验证。');
         }
         if (Number.isFinite(poses.wait_s)) detail('位姿在后台生成，开始放置规划后等待了 ' + poses.wait_s.toFixed(2) + ' 秒。');
+      } else if (event.data.purpose === 'route_task') {
+        const route = related('task_route')?.data;
+        if (route) {
+          result(route.choice === 'online' ? '采用在线编排。' : '采用固化 Graph · ' + route.name);
+          if (route.incompatible_clause) meta.append(' 原选择 ' + route.decision + ' 无法满足“' + route.incompatible_clause + '”。');
+          if (route.source_run_id) detail('固化来源实验　' + route.source_run_id);
+        } else result('未取得有效任务路由。');
+      } else if (event.data.purpose === 'initial_scene') {
+        result('首帧三路图像用于定位物体并绑定固化 Graph 的任务角色。');
+        if (call?.fixed_graph) detail('固化 Graph　' + call.fixed_graph);
       } else if (event.data.purpose === 'compile_task') {
-        result('根据任务指令和三路相机图像识别物体，编排任务 Graph。');
+        result('根据任务指令和三路相机图像识别物体，在线编排任务 Graph。');
       } else if (call?.needs?.includes('station_review')) {
         result('用验放后的新图像确认上一件是否已从 A 位取走，同时定位下一件。');
       } else if (call?.skill === 'check_remaining_inputs') {

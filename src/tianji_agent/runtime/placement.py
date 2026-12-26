@@ -7,13 +7,13 @@ from time import monotonic, time
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from ..planning.place import DEMO_POLICY, HEIGHT_OFFSETS_M, OBJECT_POLICY
+from ..planning.place import TASK1_POLICY, HEIGHT_OFFSETS_M, OBJECT_POLICY
 from ..planning.grasp.poses import open_finger_dimensions
 from ..planning.carrying import selected_grasp_pose
 from ..planning.place.release_pose import sphere_array
-from ..planning.place.object_goals import demo_release_candidates, object_pose, support_plane, transform_spheres
+from ..planning.place.object_goals import task1_release_candidates, object_pose, support_plane, transform_spheres
 from ..planning.place.relations import _vertices
-from ..planning.place.containers import container_release_reference
+from ..planning.place.containers import bind_bin_placement, container_release_reference
 from .grounding import _check_capture
 from ..memory.contracts import valid_product_creation
 from ..perception.geometry.observation_geometry import observed_object
@@ -126,7 +126,7 @@ def placement_inputs(controller, record, zone):
     goal = record.get('placement_goal') or {}
     live = {rule['reference_ref'] for rule in goal.get('conditions', ()) if rule['at'] == 'current'}
     live.update((record.get('destination_ref'), zone.get('support_entity_id')))
-    entities = controller.object_memory.entities()
+    entities = controller.memory.objects.entities()
     return digest({'goal': goal, 'references': {
         ref: {key: entities[ref].get(key) for key in ('status', 'observation_id', 'transport_status',
               'last_position_measurement', 'last_motion_receipt', 'geometry_reference')}
@@ -222,12 +222,9 @@ async def perceive_for_controller(controller, context):
     observation = context['observation']
     destination = observed_object(observation, destination_id)
     record = controller.task_progress.records[target]
-    if destination['kind'] == 'bin' and record['release_mode'] == 'container_release':
-        from ..planning.place.containers import configure_release_region
-
-        configure_release_region(destination, context['planning_settings'],
-                                 position=(record.get('placement_goal') or {}).get('position'))
     try:
+        if destination['kind'] == 'bin':
+            bind_bin_placement(observation, destination)
         # This is the measured destination's physical mode, not a language parse.
         zone = perceive_placement_zone(observation, destination_id,
             {'relation': 'inside' if destination['kind'] == 'bin' else 'on',
@@ -237,13 +234,13 @@ async def perceive_for_controller(controller, context):
         return {'status': 'unknown', 'reason': str(error),
             'target_id': target, 'destination_id': destination_id,
             'observation_id': observation['observation_id'], 'generation': observation.get('generation'),
-            'details': {'component': 'placement_geometry', 'stage': 'perceive_placement_zone',
-                'placement_geometry_issue': deepcopy(destination.get('placement_geometry_issue'))},
+            'details': {'component': 'placement_geometry', 'stage': 'perceive_placement_zone'},
             'required_evidence': 'Current identified support/reference geometry and unambiguous language; '
                                  'the graph may choose an observation capability. No fallback region was selected.'}
     from ..workcell.named_positions import TABLE_NAME, TABLE_POSITION, position_settings
 
-    if (destination_id == TABLE_POSITION and destination.get('kind') == 'marker'
+    task1 = context['destination']['placement_mode'] == TASK1_POLICY
+    if (task1 and destination_id == TABLE_POSITION and destination.get('kind') == 'marker'
             and zone.get('geometry_source') == 'configured_xy_measured_support'):
         station = position_settings(context['planning_settings'], TABLE_NAME)
         zone['station_a_region'] = {'configured_marker_id': destination_id,
@@ -269,15 +266,14 @@ async def perceive_for_controller(controller, context):
         if rule['relation'] == 'same_position':
             zone['explicit_placement_pose'].update(point_kind='same_position',
                 center_world_xy_m=rule['historical_reference']['center_world_m'][:2])
-    scene = controller.spatial_memory.scene
+    scene = controller.memory.collision.scene
     if (scene.get('target_id') != target or scene.get('observation_id') != zone['observation_id']
-            or scene.get('generation') != zone['generation'] or controller.spatial_memory.refresh_required):
+            or scene.get('generation') != zone['generation'] or controller.memory.collision.refresh_required):
         raise ValueError('placement_scene_changed')
-    demo = context['destination']['placement_mode'] == DEMO_POLICY
-    zone.update(scene_token=scene['scene_token'], policy=DEMO_POLICY if demo else OBJECT_POLICY)
-    grounding = {'source': zone['policy'], 'binding': confirmed, 'model_called': not demo}
-    if demo:
-        zone['release_candidates'] = demo_release_candidates(observation, target, destination, zone)
+    zone.update(scene_token=scene['scene_token'], policy=TASK1_POLICY if task1 else OBJECT_POLICY)
+    grounding = {'source': zone['policy'], 'binding': confirmed, 'model_called': not task1}
+    if task1:
+        zone['release_candidates'] = task1_release_candidates(observation, target, destination, zone)
     else:
         capture = context['latest_capture']
         _check_capture(controller, context, capture, controller.run_id)
@@ -324,7 +320,7 @@ async def resolve_placement(controller, context):
         wait_s = monotonic() - start
         controller.check_generation()
         record = controller.task_progress.records[controller.state['target_id']]
-        if (zone is not context.get('placement_zone') or controller.spatial_memory.refresh_required
+        if (zone is not context.get('placement_zone') or controller.memory.collision.refresh_required
                 or zone['semantic_evidence']['placement_inputs'] != placement_inputs(controller, record, zone)
                 or not evaluate(controller, context, ['release_region'])['release_region']):
             raise ValueError('placement_scene_changed')
@@ -352,8 +348,8 @@ async def prepare_placement(controller, context, observation, request):
         return {'status': 'failure', 'reason': 'placement_semantics_not_compiled'}
     controller.state['current_step'].update(stage='prepare_placement', stage_started_at=time())
     result = await controller.call_algorithm(controller.algorithms.prepare_placement,
-        observation, controller.state['target_id'], controller.state['arm'], controller.spatial_memory.scene,
+        observation, controller.state['target_id'], controller.state['arm'], controller.memory.collision.scene,
         context['holding'], controller.state['destination_id'], placement_request=request,
-        placement_zone=context['placement_zone'], planning_settings=context['planning_settings'], report_progress=True)
+        placement_zone=context['placement_zone'], planning_settings=controller.transfer_settings(context), report_progress=True)
     context['placement_resolution'] = result
     return result

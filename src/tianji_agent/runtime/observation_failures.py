@@ -33,11 +33,10 @@ VISUAL_GAPS = {
         'measured_table_region_requires_identified_rgbd_support', 'placement_horizontal_surface_unobserved',
         'placement_reference_geometry_missing', 'placement_support_geometry_missing', 'placement_region_semantics_unknown', 'table_marker_color_ambiguous',
     },
-    'scene_coverage': {'return_geometry_unconfirmed', 'collision_objects_incomplete'},
+    'scene_coverage': {'return_geometry_unconfirmed', 'collision_objects_incomplete', 'collision_measurement_required'},
     'inventory': {
         'remaining_input_unlocalized', 'source_visibility_unconfirmed', 'collection_inventory_incomplete',
     },
-    'delivery_station': {'delivery_station_clearance_unconfirmed'},
     'skill_result': {'unpack_input_unobservable', 'unpack_visual_unconfirmed', 'placement_unobservable'},
 }
 GAP_BY_CODE = {code: kind for kind, codes in VISUAL_GAPS.items() for code in codes}
@@ -52,6 +51,8 @@ def observation_gap(evidence):
     if code == 'observation_unchanged_since_failed_analysis':
         reason = str(details.get('previous_failure') or '')
         code = reason.partition(':')[0]
+    if code == 'collision_measurement_required' and 'tracking_lost' in details.get('reasons', {}).values():
+        return None
     if code == 'cad_pose_estimation_failed':
         # The same outer exception carries missing depth, GPU pressure, HTTP failures and registry errors.
         inner = reason.split(':', 2)

@@ -8,7 +8,7 @@ from .release_pose import RELEASE_MARGIN_M, release_tcp_z, sphere_array
 from .containers import container_release_reference, release_mode
 from .surfaces import PlacementError, held_object_height, measured_object_height, visible_reference_tool_m
 from .zone import placement_constraint_mask
-from . import DEMO_POLICY, HEIGHT_OFFSETS_M, OBJECT_POLICY
+from . import TASK1_POLICY, HEIGHT_OFFSETS_M, OBJECT_POLICY
 from ...perception.geometry.object_obb import current_object_obb
 from ...perception.geometry.support_geometry import registered_cad_bounds
 from ...perception.geometry.observation_geometry import observed_object
@@ -17,7 +17,7 @@ from ...task_graph.evidence_versions import digest
 from ...workcell.named_positions import TABLE_POSITION
 
 
-DEMO_MIN_HEIGHT_M = .110
+TASK1_MIN_HEIGHT_M = .105
 
 
 def support_plane(observation, destination, zone):
@@ -52,12 +52,12 @@ def object_pose(observation, obj):
     return np.asarray(cad['T_world_object'])
 
 
-def demo_tcp_position(reference):
+def task1_tcp_position(reference):
     return [*reference['target_reference_world_xy_m'],
-            release_tcp_z(reference['release_surface_z_m'], DEMO_MIN_HEIGHT_M, reference['height_offset_m'])]
+            release_tcp_z(reference['release_surface_z_m'], TASK1_MIN_HEIGHT_M, reference['height_offset_m'])]
 
 
-def demo_release_candidates(observation, target, destination, zone):
+def task1_release_candidates(observation, target, destination, zone):
     station = zone.get('station_a_region') or {}
     if (destination['id'] != TABLE_POSITION or station.get('configured_marker_id') != TABLE_POSITION
             or station['table_id'] != zone['support_entity_id'] or release_mode(zone['intent']) != 'surface_setdown'):
@@ -71,20 +71,20 @@ def demo_release_candidates(observation, target, destination, zone):
     candidates = []
     for i, height in enumerate(HEIGHT_OFFSETS_M):
         candidate = {**common, 'candidate_index': i, 'height_offset_m': height}
-        candidate['position_world_m'] = demo_tcp_position(candidate)
+        candidate['position_world_m'] = task1_tcp_position(candidate)
         candidates.append(candidate)
     return candidates
 
 
 def verified_pose(reference, grasp):
-    """Resolve a release in Link_Base. Only the demonstration specifies TCP coordinates."""
+    """Resolve a release in Link_Base. Only task1 specifies TCP coordinates."""
     grasp = rigid_matrix(grasp)
     if not np.allclose(reference['T_world_tcp_at_grasp'], grasp, atol=1.e-9, rtol=0):
         raise ValueError('object_release_reference_changed')
     policy = reference['orientation_policy']
-    if policy == DEMO_POLICY:
+    if policy == TASK1_POLICY:
         pose = grasp.copy()
-        pose[:3, 3] = demo_tcp_position(reference)
+        pose[:3, 3] = task1_tcp_position(reference)
         return pose
     if policy != OBJECT_POLICY:
         raise ValueError('invalid_release_policy')
@@ -102,8 +102,8 @@ def release_references(observation, target, destination, zone, scene):
     policy = zone['policy']
     common = {'orientation_policy': policy, 'height_source': policy, 'position_source': policy,
               'object_id': target, 'scene_token': scene['scene_token'], 'release_mode': release_mode(zone['intent'])}
-    if policy == DEMO_POLICY:
-        candidates = demo_release_candidates(observation, target, destination, zone)
+    if policy == TASK1_POLICY:
+        candidates = task1_release_candidates(observation, target, destination, zone)
         if zone['release_candidates'] != candidates:
             raise ValueError('object_release_reference_changed')
         for candidate in candidates:

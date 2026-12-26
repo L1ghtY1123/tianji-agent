@@ -1,0 +1,320 @@
+{
+  "single_transfer": {
+    "name": "普通单件搬运",
+    "description": "一次直接搬运一件物体，目标和来源按指令绑定。目的地可为左盒或右盒内、普通桌面或指定物体表面。禁止使用桌面 A 点。排除多件、加工、中间步骤和附加约束。",
+    "source_run_id": "039e7efd46af4a018bae60a6dbc4c1f3",
+    "task": {
+      "supported": true,
+      "reason": "",
+      "scope": "ids",
+      "target_refs": ["s1"],
+      "quantity": 1,
+      "then_transfers": [],
+      "selection_order": "visual",
+      "completion_conditions": ["确认本次选取的同一件物体已交付至指定目的地。"],
+      "completion_pose": "observation",
+      "constraints": [],
+      "processing": []
+    },
+    "graph": {
+      "version": 2,
+      "id": "single_transfer",
+      "nodes": [
+        {"type": "skill", "id": "ground", "skill": "ground_task", "arguments": {}},
+        {"type": "subgraph", "id": "deliver", "subgraph_id": "transfer"},
+        {"type": "skill", "id": "review", "skill": "verify_placement", "arguments": {}},
+        {"type": "skill", "id": "complete", "skill": "verify_task_completion", "arguments": {}},
+        {"type": "subgraph", "id": "return_pose", "subgraph_id": "return_template"},
+        {"type": "end", "id": "done", "status": "success", "reason": "Delivery and observation posture confirmed."},
+        {"type": "end", "id": "failed", "status": "failure", "reason": "A required check or action failed."},
+        {"type": "end", "id": "unconfirmed", "status": "unknown", "reason": "Required evidence could not be confirmed."}
+      ],
+      "subgraphs": [
+        {
+          "id": "transfer",
+          "template": "single_arm_transfer_v1",
+          "arguments": {
+            "target_id": "s1",
+            "destination_id": {"$parameter": "destination_id"},
+            "destination_kind": {"$parameter": "destination_kind"},
+            "release_mode": {"$parameter": "release_mode"}
+          }
+        },
+        {"id": "return_template", "template": "return_observe_v1", "arguments": {}}
+      ],
+      "entry": "ground",
+      "recovery_routes": [
+        {"kind": "observation", "sources": ["ground", "deliver", "review", "complete"]},
+        {"kind": "planning", "sources": ["deliver", "review"]},
+        {"kind": "empty_grasp", "sources": ["deliver"]},
+        {"kind": "place_planning", "sources": ["deliver", "review"]},
+        {"kind": "placement", "sources": ["review"]}
+      ],
+      "on_failure": {"target": "failed", "max_traversals": 1},
+      "on_unknown": {"target": "unconfirmed", "max_traversals": 1},
+      "edges": [
+        {"sources": ["ground"], "outcomes": ["success"], "target": "deliver", "max_traversals": 1},
+        {"sources": ["deliver"], "outcomes": ["success"], "target": "review", "max_traversals": 1},
+        {"sources": ["review"], "outcomes": ["success"], "target": "complete", "max_traversals": 1},
+        {"sources": ["complete"], "outcomes": ["success"], "target": "return_pose", "max_traversals": 1},
+        {"sources": ["return_pose"], "outcomes": ["success"], "target": "done", "max_traversals": 1}
+      ]
+    }
+  },
+  "task1_transfer": {
+    "name": "左盒单件粉件送至桌面 A 点",
+    "description": "单次直接搬运。左盒内任一粉色物体 → 桌面 A 点，放完即结束。仅限一个或未写数量。多件、挑选特定件、指定手臂或再拆包均不适用。",
+    "source_run_id": "2778b16004824739bf62bcdab072ffd8",
+    "task": {
+      "supported": true,
+      "reason": "",
+      "scope": "count",
+      "target_selector": "左侧盒子中的一件粉色物体",
+      "target_refs": ["s1"],
+      "quantity": 1,
+      "source_ref": "s2",
+      "destination_ref": "table-position-A",
+      "placement_position": "桌面放置位置A",
+      "then_transfers": [],
+      "selection_order": "visual",
+      "completion_conditions": ["确认从左侧盒子取出的一个粉色物体已放到桌面A点。"],
+      "completion_pose": "observation",
+      "constraints": [],
+      "processing": []
+    },
+    "declared_objects": [
+      {"scene_quote": "粉色物体", "kind": "object", "color": "pink", "segmentation_prompt": "pink object", "initially_on_table": false},
+      {"scene_quote": "盒子", "kind": "bin", "color": "blue", "segmentation_prompt": "blue box", "initially_on_table": false},
+      {"scene_quote": "桌面", "kind": "table", "color": "unknown", "segmentation_prompt": "table surface", "initially_on_table": false}
+    ],
+    "task_selectors": [
+      {
+        "selection": {
+          "role": "target",
+          "predicate": {"op": "inside", "ref": "s2", "at": "current"},
+          "quantifier": "count",
+          "quantity": 1,
+          "axis": "x",
+          "order": "ascending"
+        },
+        "requested_attributes": "pink object",
+        "color": "pink",
+        "scene_index": 1
+      },
+      {
+        "selection": {"role": "source", "predicate": {"op": "robot_left", "at": "current"}, "quantifier": "one"},
+        "requested_attributes": "container",
+        "color": "unknown",
+        "scene_index": 2
+      },
+      {
+        "selection": {"role": "support", "predicate": {"op": "true"}, "quantifier": "one"},
+        "requested_attributes": "table surface",
+        "color": "unknown",
+        "scene_index": 3
+      }
+    ],
+    "support_table_refs": ["s3"],
+    "destination_regions": [{"ref": "table-position-A", "source": "configured", "support_ref": "s3", "boxes": []}],
+    "graph": {
+      "version": 2,
+      "id": "task1_transfer",
+      "nodes": [
+        {"type": "skill", "id": "Ground", "skill": "ground_task", "arguments": {}},
+        {"type": "router", "id": "initial_pose", "rule": "observation_pose", "condition": "observation_pose_ready", "choices": []},
+        {"type": "subgraph", "id": "prepare_map", "subgraph_id": "SurveyScope"},
+        {"type": "skill", "id": "prepare_pose", "skill": "move_to_observe", "arguments": {}},
+        {"type": "subgraph", "id": "Survey", "subgraph_id": "SurveyScope"},
+        {"type": "skill", "id": "Select", "skill": "select_target", "arguments": {}},
+        {"type": "subgraph", "id": "Transfer", "subgraph_id": "task1"},
+        {"type": "skill", "id": "Review", "skill": "verify_placement", "arguments": {}},
+        {"type": "skill", "id": "Verify", "skill": "verify_task_completion", "arguments": {}},
+        {"type": "subgraph", "id": "Return", "subgraph_id": "ReturnScope"},
+        {"type": "end", "id": "Done", "status": "success", "reason": "交付已验收，双臂已确认处于观测位。"},
+        {"type": "end", "id": "Failed", "status": "failure", "reason": "必要步骤失败。"},
+        {"type": "end", "id": "Empty", "status": "failure", "reason": "没有符合要求的粉色物体可供选取。"},
+        {"type": "end", "id": "Unconfirmed", "status": "unknown", "reason": "必要证据未能确认。"}
+      ],
+      "subgraphs": [
+        {"id": "SurveyScope", "template": "observe_map_v1", "arguments": {}},
+        {"id": "task1", "template": "task1", "arguments": {"target_id": "$selected"}},
+        {"id": "ReturnScope", "template": "return_observe_v1", "arguments": {}}
+      ],
+      "entry": "Ground",
+      "recovery_routes": [
+        {"kind": "observation", "sources": ["Ground", "prepare_map", "Survey", "Select", "Transfer", "Review", "Verify"]},
+        {"kind": "planning", "sources": ["Transfer"]},
+        {"kind": "empty_grasp", "sources": ["Transfer"]}
+      ],
+      "on_failure": {"target": "Failed", "max_traversals": 1},
+      "on_unknown": {"target": "Unconfirmed", "max_traversals": 1},
+      "edges": [
+        {"sources": ["Ground"], "outcomes": ["success"], "target": "initial_pose", "max_traversals": 1},
+        {"sources": ["initial_pose"], "outcomes": ["yes"], "target": "Survey", "max_traversals": 1},
+        {"sources": ["initial_pose"], "outcomes": ["no"], "target": "prepare_map", "max_traversals": 1},
+        {"sources": ["initial_pose"], "outcomes": ["unknown"], "target": "Unconfirmed", "max_traversals": 1},
+        {"sources": ["prepare_map"], "outcomes": ["success"], "target": "prepare_pose", "max_traversals": 1},
+        {"sources": ["prepare_pose"], "outcomes": ["success"], "target": "Survey", "max_traversals": 1},
+        {"sources": ["Survey"], "outcomes": ["success"], "target": "Select", "max_traversals": 1},
+        {"sources": ["Select"], "outcomes": ["success"], "target": "Transfer", "max_traversals": 1},
+        {"sources": ["Select"], "outcomes": ["empty"], "target": "Empty", "max_traversals": 1},
+        {"sources": ["Transfer"], "outcomes": ["success"], "target": "Review", "max_traversals": 1},
+        {"sources": ["Review"], "outcomes": ["success"], "target": "Verify", "max_traversals": 1},
+        {"sources": ["Verify"], "outcomes": ["success"], "target": "Return", "max_traversals": 1},
+        {"sources": ["Return"], "outcomes": ["success"], "target": "Done", "max_traversals": 1}
+      ]
+    }
+  },
+  "unpack_all_to_right": {
+    "name": "逐件拆包并将黑色 CAD 工件放入右盒",
+    "description": "逐件循环至左盒粉件全部处理完。每轮用 task1 取一件左盒粉件到桌面 A 点，用 VLA 拆包，将本件新黑色 CAD 工件放入右盒，确认入盒再开始下一轮。禁止分批集中拆包。",
+    "source_run_id": "55df6746e7224edaa087a4e2ff1742e0",
+    "task": {
+      "supported": true,
+      "reason": "",
+      "scope": "all",
+      "target_selector": "所有当前在左侧盒子里的粉色物体",
+      "target_refs": ["s1"],
+      "quantity": null,
+      "source_ref": "s2",
+      "destination_ref": "s3",
+      "placement_position": "盒内",
+      "then_transfers": [],
+      "selection_order": "visual",
+      "completion_conditions": ["每件粉色物体均已在拆包前送至桌面 A 点。", "每件选中的粉色物体均经 VLA 拆包，并确认其产出的黑色 CAD 工件。", "每件已确认的黑色 CAD 工件均已放入右侧盒子。", "确认本轮黑色工件已经放入右侧盒子后，才开始处理下一件粉色物体。"],
+      "completion_pose": "observation",
+      "constraints": ["同一轮只处理一件，验收本件产物入右盒后才处理下一件。"],
+      "work_area_ref": "table-position-A",
+      "allowed_intermediate_refs": [],
+      "unsupported_placement_constraints": [],
+      "visual_completion_conditions": [],
+      "placement_conditions": [],
+      "processing": ["vla_unpack"],
+      "pickup_event": null
+    },
+    "declared_objects": [
+      {"scene_quote": "粉色物体", "kind": "object", "color": "pink", "segmentation_prompt": "pink object", "initially_on_table": false},
+      {"scene_quote": "盒子", "kind": "bin", "color": "blue", "segmentation_prompt": "blue box", "initially_on_table": false},
+      {"scene_quote": "桌面", "kind": "table", "color": "unknown", "segmentation_prompt": "table surface", "initially_on_table": false}
+    ],
+    "task_selectors": [
+      {
+        "selection": {"role": "target", "predicate": {"op": "inside", "ref": "s2", "at": "current"}, "quantifier": "all"},
+        "requested_attributes": "pink object",
+        "color": "pink",
+        "scene_index": 1
+      },
+      {
+        "selection": {"role": "source", "predicate": {"op": "robot_left", "at": "current"}, "quantifier": "one"},
+        "requested_attributes": "container",
+        "color": "unknown",
+        "scene_index": 2
+      },
+      {
+        "selection": {"role": "destination", "predicate": {"op": "robot_right", "at": "current"}, "quantifier": "one"},
+        "requested_attributes": "container",
+        "color": "unknown",
+        "scene_index": 2
+      },
+      {
+        "selection": {"role": "support", "predicate": {"op": "true"}, "quantifier": "one"},
+        "requested_attributes": "table surface",
+        "color": "unknown",
+        "scene_index": 3
+      }
+    ],
+    "support_table_refs": ["s4"],
+    "destination_regions": [{"ref": "table-position-A", "source": "configured", "support_ref": "s4", "boxes": []}],
+    "graph": {
+      "version": 2,
+      "id": "unpack_all_to_right",
+      "nodes": [
+        {"type": "skill", "id": "ground", "skill": "ground_task", "arguments": {}},
+        {"type": "router", "id": "initial_pose", "rule": "observation_pose", "condition": "observation_pose_ready", "choices": []},
+        {"type": "subgraph", "id": "prepare_map", "subgraph_id": "initial_map"},
+        {"type": "skill", "id": "prepare_pose", "skill": "move_to_observe", "arguments": {}},
+        {"type": "subgraph", "id": "survey", "subgraph_id": "initial_map"},
+        {"type": "skill", "id": "select", "skill": "select_target", "arguments": {}},
+        {"type": "subgraph", "id": "stage", "subgraph_id": "task1"},
+        {"type": "skill", "id": "review_stage", "skill": "verify_placement", "arguments": {}},
+        {"type": "subgraph", "id": "unpack", "subgraph_id": "unpack_input"},
+        {"type": "skill", "id": "review_unpack", "skill": "verify_unpack", "arguments": {}},
+        {"type": "subgraph", "id": "deliver", "subgraph_id": "deliver_product"},
+        {"type": "skill", "id": "review_delivery", "skill": "verify_placement", "arguments": {}},
+        {"type": "skill", "id": "remaining", "skill": "check_remaining_inputs", "arguments": {}},
+        {"type": "subgraph", "id": "return_next", "subgraph_id": "return_pose"},
+        {"type": "subgraph", "id": "next_map", "subgraph_id": "next_survey"},
+        {"type": "skill", "id": "verify", "skill": "verify_task_completion", "arguments": {}},
+        {"type": "subgraph", "id": "return_final", "subgraph_id": "return_pose"},
+        {
+          "type": "end",
+          "id": "done",
+          "status": "success",
+          "reason": "All input cycles verified, source confirmed clear of pink objects, and observation posture verified."
+        },
+        {"type": "end", "id": "failed", "status": "failure", "reason": "A required check or action failed."},
+        {"type": "end", "id": "uncertain", "status": "unknown", "reason": "Required evidence could not be confirmed."}
+      ],
+      "subgraphs": [
+        {"id": "initial_map", "template": "observe_map_v1", "arguments": {}},
+        {"id": "task1", "template": "task1", "arguments": {"target_id": "$selected"}},
+        {"id": "unpack_input", "template": "unpack_v1", "arguments": {"input_mode": "released"}},
+        {
+          "id": "deliver_product",
+          "template": "single_arm_transfer_v1",
+          "arguments": {"target_id": "$product", "destination_id": "s3", "destination_kind": "container", "release_mode": "container_release"}
+        },
+        {"id": "next_survey", "template": "next_input_map_v1", "arguments": {}},
+        {"id": "return_pose", "template": "return_observe_v1", "arguments": {}}
+      ],
+      "entry": "ground",
+      "recovery_routes": [
+        {
+          "kind": "observation",
+          "sources": [
+            "ground",
+            "prepare_map",
+            "survey",
+            "select",
+            "stage",
+            "review_stage",
+            "review_unpack",
+            "deliver",
+            "review_delivery",
+            "remaining",
+            "next_map",
+            "verify"
+          ]
+        },
+        {"kind": "planning", "sources": ["stage", "deliver", "review_delivery"]},
+        {"kind": "empty_grasp", "sources": ["stage", "deliver"]},
+        {"kind": "place_planning", "sources": ["deliver", "review_delivery"]},
+        {"kind": "placement", "sources": ["review_delivery"]}
+      ],
+      "on_failure": {"target": "failed", "max_traversals": 1},
+      "on_unknown": {"target": "uncertain", "max_traversals": 1},
+      "edges": [
+        {"sources": ["ground"], "outcomes": ["success"], "target": "initial_pose", "max_traversals": 1},
+        {"sources": ["initial_pose"], "outcomes": ["yes"], "target": "survey", "max_traversals": 1},
+        {"sources": ["initial_pose"], "outcomes": ["no"], "target": "prepare_map", "max_traversals": 1},
+        {"sources": ["initial_pose"], "outcomes": ["unknown"], "target": "uncertain", "max_traversals": 1},
+        {"sources": ["prepare_map"], "outcomes": ["success"], "target": "prepare_pose", "max_traversals": 1},
+        {"sources": ["prepare_pose"], "outcomes": ["success"], "target": "survey", "max_traversals": 1},
+        {"sources": ["survey"], "outcomes": ["success"], "target": "select", "max_traversals": 1},
+        {"sources": ["select"], "outcomes": ["success"], "target": "stage", "max_traversals": 128},
+        {"sources": ["stage"], "outcomes": ["success"], "target": "review_stage", "max_traversals": 128},
+        {"sources": ["review_stage"], "outcomes": ["success"], "target": "unpack", "max_traversals": 128},
+        {"sources": ["unpack"], "outcomes": ["success"], "target": "review_unpack", "max_traversals": 128},
+        {"sources": ["review_unpack"], "outcomes": ["success"], "target": "deliver", "max_traversals": 128},
+        {"sources": ["deliver"], "outcomes": ["success"], "target": "review_delivery", "max_traversals": 128},
+        {"sources": ["review_delivery"], "outcomes": ["success"], "target": "remaining", "max_traversals": 128},
+        {"sources": ["remaining"], "outcomes": ["success"], "target": "return_next", "max_traversals": 128},
+        {"sources": ["return_next"], "outcomes": ["success"], "target": "next_map", "max_traversals": 128},
+        {"sources": ["next_map"], "outcomes": ["success"], "target": "select", "max_traversals": 128},
+        {"sources": ["select", "remaining"], "outcomes": ["empty"], "target": "verify", "max_traversals": 1},
+        {"sources": ["verify"], "outcomes": ["success"], "target": "return_final", "max_traversals": 1},
+        {"sources": ["return_final"], "outcomes": ["success"], "target": "done", "max_traversals": 1}
+      ]
+    }
+  }
+}

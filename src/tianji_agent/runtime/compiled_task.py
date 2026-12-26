@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from ..orchestration.schema import TaskSpec, object_task_specs
 from ..task_graph.graph import SKILL_ENTITY_FIELDS, TASK_REFERENCE_FIELDS
-from .diagnostics import DiagnosticError
+from ..robot.errors import DiagnosticError
 
 
 def bind_conditions(task, bind):

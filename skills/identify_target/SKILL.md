@@ -20,7 +20,7 @@ Bind the selected ID to a registered group in the current observation. Resolve i
 
 The executable parameters and effects are defined in the registered contract.
 
-已执行放置后要开始下一件时，先核验上件交付，再用当前同一帧的抓取测量与全局观测图。回位深度不能用于选件或绑定目标。
+处理下一件前须先验收上一件，再使用同一帧的实例测量和已更新的碰撞场景。回位观测只授权空手运动，不能选件或绑定目标。
 
 批次输入引用 $selected，产物引用 $product。只有成功才把目标永久 ID 绑定为 $current。原输入的指定来源留在原任务回执中，产物和补抓都要核对本帧的同一实体与当前支撑。
 

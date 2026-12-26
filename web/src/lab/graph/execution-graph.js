@@ -6,11 +6,11 @@ const CATEGORY_NAMES = { jev: '历史模型记录', skill: 'Skill', algorithm: '
 const STATUS_NAMES = { failed: '失败', complete: '完成', warning: '需关注', recorded: '已记录', incomplete: '未记录结束', cancelled: '已取消' };
 const COLORS = { jev: '#7ec3ff', skill: '#8ed2a2', algorithm: '#7ec3ff', system: '#b7c6d5', subgraph: '#c3a6f0' };
 const STATUS_COLORS = { failed: '#f07e73', complete: '#80d59b', warning: '#edc778', recorded: '#9aaebe', incomplete: '#edc778', cancelled: '#b7c6d5' };
+export const SCENE_PHASE = ['组装碰撞场景', '更新碰撞场景', 'update_scene', 'global_map', 'local_map', 'refresh_recovery_map', 'build_scene'];
 const PHASES = {
   observe: ['观测', 'observe', 'observe_scene', 'observe_geometry', 'observe_result', 'move_to_observe'],
-  global_map: ['全局建图', 'global_map'],
-  local_map: ['局部建图', 'local_map'],
-  perceive: ['建图', 'inspect_scene', 'check_scene_changes', 'build_scene', 'update_scene'],
+  map: SCENE_PHASE,
+  perceive: ['场景检查', 'inspect_scene', 'check_scene_changes'],
   source: ['目标', 'identify_target', 'assess_task'],
   container: ['放置位姿', 'identify_destination', 'perceive_placement_zone'],
   grasp: ['抓取', 'generate_grasps', 'filter_grasp_poses', 'evaluate_arms', 'choose_arm', 'plan_grasp', 'plan_grasp_and_place', 'execute_approach', 'execute_grasp', 'close_gripper', 'execute_lift', 'verify_grasp'],
@@ -126,9 +126,7 @@ const OBJECT_PHASES = {
   observe: ['观测', 'observe_scene', 'observe', 'bind_objects'],
   target: ['绑定物体', 'identify_target', 'identify_destination'],
   arm: ['选择执行臂', 'choose_arm'],
-  global_map: ['全局建图', 'global_map'],
-  local_map: ['局部建图', 'local_map'],
-  map: ['建图', 'build_scene'],
+  map: SCENE_PHASE,
   return: ['回观测位', 'move_to_observe'],
   generate: ['生成抓姿', 'generate_grasps'],
   filter_poses: ['筛选抓姿', 'filter_grasp_poses'],

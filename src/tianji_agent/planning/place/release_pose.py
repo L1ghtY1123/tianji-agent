@@ -3,14 +3,14 @@
 
 import numpy as np
 
-from . import DEMO_POLICY, OBJECT_POLICY
+from . import TASK1_POLICY, OBJECT_POLICY
 from ...robot.frames import rigid_matrix
 from ...robot.errors import joint_endpoint_evidence
+from ...robot.transfer_receipts import JOINT_RELEASE_SOURCE
 from .surfaces import held_object_height
 
 
 RELEASE_MARGIN_M = 0.0
-JOINT_RELEASE_SOURCE = 'planned_release_joints_and_base_feedback'
 
 
 def release_tcp_z(surface_z_m, object_height_m, release_margin_m):
@@ -37,7 +37,7 @@ def release_endpoint_evidence(plan, holding, feedback):
     actual, expected = rigid_matrix(feedback['tcp']), rigid_matrix(goal['T_world_tcp'])
     target = np.asarray(reference['position_world_m'], float)
     policy = reference['height_source']
-    if (policy not in (DEMO_POLICY, OBJECT_POLICY) or reference['orientation_policy'] != policy
+    if (policy not in (TASK1_POLICY, OBJECT_POLICY) or reference['orientation_policy'] != policy
             or reference['object_id'] != holding['instance_id']):
         raise ValueError('object_release_reference_changed')
     measured = actual[:3, 3]

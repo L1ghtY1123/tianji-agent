@@ -1,9 +1,10 @@
-"""Execute explicit edges and objects-owned scopes, without changing model-authored topology."""
+"""Execute explicit edges and objects-owned scopes, without changing the declared topology."""
 from copy import deepcopy
 
 from ..task_graph.decisions import GraphDecisionRequest, GraphDecisionResult
 from ..task_graph.graph import Graph
 from ..task_graph.registry import replaced_bindings
+from ..task_graph.subgraph_library import contract_entry
 from ..planning.timing import measured, timed_stage
 from ..task_graph.outcomes import GraphSkillResult
 from .diagnostics import result_details
@@ -11,10 +12,11 @@ from .execution_state import ExecutionState, PolicyStopped, UnhandledSkillResult
 
 
 class NativeGraphExecutor(ExecutionState):
-    def __init__(self, *args, scope_checks, repeatable_skills=(), **kwargs):
+    def __init__(self, *args, scope_checks, contracts, **kwargs):
         super().__init__(*args, **kwargs)
         self.scope_checks = scope_checks
-        self.repeatable_skills = set(repeatable_skills)
+        self.contracts = contracts
+        self.pending_effects = {}
         self.graph = None
         self.nonrepeatable_invocations = set()
         self.call_path = []
@@ -46,7 +48,7 @@ class NativeGraphExecutor(ExecutionState):
                 child = next(s for s in self.graph['subgraphs'] if s['id'] == node['subgraph_id'])
                 if child['input_id']:
                     owner = self.entity_refs.get(child['input_id'], child['input_id'])
-                node = next(n for n in child['nodes'] if n['id'] == child['entry'])
+                node = contract_entry(child)
             return {**node, 'owner_id': owner}
         return None
 
@@ -57,6 +59,7 @@ class NativeGraphExecutor(ExecutionState):
                     'details': {'scope_id': scope['id'], 'preconditions': requirements}}
         identifier = scope['entry']
         traversals = {}
+        effect_sources = {}
         while True:
             if self.check_cancelled is not None:
                 self.check_cancelled()
@@ -66,8 +69,7 @@ class NativeGraphExecutor(ExecutionState):
             node = next(node for node in scope['nodes'] if node['id'] == identifier)
             self.event('policy_node_started', '开始执行节点', {'subgraph_id': scope['id'], 'node_id': identifier,
                 'input_id': scope.get('input_id'), 'root_node_id': self.call_path[0][1] if self.call_path else identifier,
-                'template_id': scope.get('template_id'),
-                'author': 'template' if scope.get('template_id') else 'responses'})
+                'template_id': scope.get('template_id')})
             kind = node['type']
             if kind == 'skill':
                 # Distinct authored calls may reuse a physical operation. A loop
@@ -77,7 +79,8 @@ class NativeGraphExecutor(ExecutionState):
                 if invocation in self.nonrepeatable_invocations:
                     raise ValueError('completed_action_replay_refused:' + identifier)
                 arguments = self.bind(node['arguments'])
-                if node['skill'] not in self.repeatable_skills:
+                contract = self.contracts[node['skill']]
+                if not contract.repeatable:
                     self.nonrepeatable_invocations.add(invocation)
                 outputs = self.result_bindings.get(node['skill'], {})
                 for name in replaced_bindings(outputs, self.output_names):
@@ -91,9 +94,19 @@ class NativeGraphExecutor(ExecutionState):
                     raise TypeError('typed_graph_skill_result_required')
                 result = outcome.payload()
                 status = outcome.status
-                if status in {'success', 'empty'} and not outcome.confirmed_for(node['skill']):
+                if status in {'success', 'empty'} and not outcome.confirmed_for(contract):
                     status = 'unknown'
                     result = {'status': status, 'success': False, 'reason': 'node_effect_unconfirmed'}
+                if status in {'success', 'empty'}:
+                    for effect in result['completion']['effects']:
+                        if node['skill'] in self.pending_effects.get(effect, ()):
+                            del self.pending_effects[effect]
+                        effect_sources[effect] = identifier
+                    for effect, verifiers in contract.verify_by.items():
+                        if effect in self.pending_effects:
+                            raise ValueError('unverified_effect_repeated:' + effect)
+                        self.pending_effects[effect] = verifiers
+                        effect_sources[effect] = identifier
                 if status == 'success':
                     for name, field in outputs.items():
                         if result.get(field) is None:
@@ -107,6 +120,8 @@ class NativeGraphExecutor(ExecutionState):
                 finally:
                     self.call_path.pop()
                 status = result_status(result)
+                if status == 'success':
+                    effect_sources.update(result['completion'].get('effect_sources', {}))
             elif kind == 'router':
                 if self.judge is None:
                     raise ValueError('policy_judge_missing')
@@ -133,17 +148,23 @@ class NativeGraphExecutor(ExecutionState):
                     if verdict.get('status') not in {'yes', 'no', 'unknown'}:
                         raise ValueError('invalid_policy_judgment:' + identifier)
                     status = verdict['status']
+                if node.get('rule') == 'observation_pose' and status == 'yes':
+                    effect_sources['observation_pose'] = identifier
                 result = {**deepcopy(verdict), 'success': status != 'unknown'}
             else:
                 result = {'status': node['status'], 'success': node['status'] == 'success', 'reason': node['reason']}
                 status = node['status']
                 if status == 'success':
-                    checks = self.scope_checks(scope, 'success')
+                    checks = self.scope_checks(scope, 'success', effect_sources, self.pending_effects)
+                    if scope is self.graph:
+                        checks['all_effects_verified'] = not self.pending_effects
                     if scope is not self.graph:
                         checks['path_completed'] = bool(traversals)
                     if scope.get('input_id') is not None:
                         checks['target_verified'] = await self.after_target(self.bind(scope['input_id']))
-                    result['completion'] = {'end_node': identifier, 'checks': checks}
+                    result['completion'] = {'end_node': identifier, 'preconditions': requirements, 'checks': checks,
+                        'effect_sources': effect_sources,
+                        'verify_by': {k: v for k, v in self.pending_effects.items() if k in effect_sources}}
                     if not all(checks.values()):
                         status = 'unknown'
                         result.update(status=status, success=False, reason='scope_completion_unconfirmed',

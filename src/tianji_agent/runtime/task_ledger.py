@@ -4,7 +4,7 @@ from copy import deepcopy
 
 from ..memory.contracts import valid_product_creation
 from ..task_graph.placement import ReleaseLedgerSnapshot
-from ..robot_skills.transfer_receipts import valid_delivery_receipt
+from ..robot.transfer_receipts import valid_delivery_receipt
 from .progress import TaskProgress, confirmed_task_source
 
 
@@ -15,8 +15,8 @@ class PolicyTaskProgress(TaskProgress):
         super().__init__(*args, **kwargs)
         self.input_ids = []
         self.task_spec = None
-        self.pink_demo = False
-        self.demo_input_ids = set()
+        self.task1_required = False
+        self.task1_input_ids = set()
         self.object_tasks = {}
         self.phase_history = []
         self.sequence_task = None
@@ -67,14 +67,12 @@ class PolicyTaskProgress(TaskProgress):
                                          for step in sequence.then_transfers[phase - 1:]]
         return result
 
-    def phase_placements(self, database, *, run_id):
-        from ..memory.relations import confirmed_placements
-
+    def phase_placements(self, history, *, run_id):
         receipts = {i: self.records[i]['transfers'][-1] for i in self.completed_input_ids()}
         after = self.phase_history[-1]['placements'][-1]['sequence'] if self.phase_history else 0
-        return confirmed_placements(database, receipts, run_id=run_id, after=after)
+        return history.confirmed_placements(receipts, run_id=run_id, after=after)
 
-    def next_transfer(self, database, phase, source_empty, *, run_id, entities):
+    def next_transfer(self, physical_history, phase, source_empty, *, run_id, entities):
         """Close a phase against its actual receipts before binding the next input."""
         spec = self.task_spec
         root = self.sequence_task or spec
@@ -86,7 +84,7 @@ class PolicyTaskProgress(TaskProgress):
                 or spec.quantity is not None and len(done) != spec.quantity
                 or spec.scope == 'all' and not source_empty):
             raise ValueError('transfer_phase_unfinished')
-        placements = self.phase_placements(database, run_id=run_id)
+        placements = self.phase_placements(physical_history, run_id=run_id)
         closed = {'phase': phase - 1, 'scope': spec.scope, 'source_empty': source_empty,
                   'placements': placements, 'clause': spec.placement_quote}
         history = [*self.phase_history, closed]
@@ -254,10 +252,10 @@ class PolicyTaskProgress(TaskProgress):
             if identifier not in self.completed_ids:
                 self.completed_ids.append(identifier)
 
-    def uses_demo(self, identifier):
+    def uses_task1(self, identifier):
         if self.object_tasks:
-            return identifier in self.demo_input_ids
-        return self.pink_demo and not self.records.get(identifier, {}).get('input_entity_id')
+            return identifier in self.task1_input_ids
+        return self.task1_required and not self.records.get(identifier, {}).get('input_entity_id')
 
     def confirm_delivery(self, identifier, evidence):
         """Record one transfer per distinct, verified release."""

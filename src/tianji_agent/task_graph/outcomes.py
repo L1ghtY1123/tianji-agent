@@ -17,11 +17,14 @@ class GraphSkillResult(BaseModel):
             raise ValueError('skill_output_overwrites_control_status')
         return self
 
-    def confirmed_for(self, skill):
+    def confirmed_for(self, contract):
         proof = self.evidence.get('completion') or {}
         effects = proof.get('effects') or {}
-        return (self.status in {'success', 'empty'} and proof.get('skill') == skill
-                and bool(effects) and all(value is True for value in effects.values()))
+        return (self.status in {'success', 'empty'} and proof.get('skill') == contract.id
+                and bool(proof.get('invocation_id'))
+                and effects.keys() == set(contract.expected_effects).difference(contract.verify_by)
+                and all(value is True for value in effects.values())
+                and proof.get('verify_by') == contract.verify_by)
 
     def payload(self):
         return {**deepcopy(self.evidence), **deepcopy(self.outputs),

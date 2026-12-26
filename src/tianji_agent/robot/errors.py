@@ -37,6 +37,24 @@ def joint_endpoint_evidence(actual_rad, target_rad):
             'reached': joint_drift_within_limit(maximum)}
 
 
+class DiagnosticError(ValueError):
+    def __init__(self, code, details):
+        super().__init__(code)
+        self.code = code
+        self.details = deepcopy(details)
+
+
+def exception_details(error):
+    details = deepcopy(getattr(error, 'details', None) or getattr(error, 'evidence', None) or {})
+    if not isinstance(details, dict):
+        details = {'detail': str(details)[:1000]}
+    if not details:
+        details['message'] = str(error)[:1000]
+    if notes := getattr(error, '__notes__', None):
+        details['notes'] = [str(note)[:1000] for note in notes]
+    return details
+
+
 class BaseStateError(RuntimeError):
     failure_source = 'tianji_base'
 

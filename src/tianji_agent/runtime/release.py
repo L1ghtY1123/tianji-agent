@@ -1,41 +1,6 @@
-"""Receipt-bound containment history backed by anonymous TSDF updates."""
+"""Bind measured gripper feedback and the independent placement review to one transfer."""
 from copy import deepcopy
 from time import perf_counter_ns
-
-
-def occupancy_record(request, previous=None):
-    return {**deepcopy(previous or {}), 'status': 'stale', 'source': 'container_contents_pending',
-        'container_id': request['container_id'], 'entry_receipt_id': request['receipt_id'],
-        'release_binding_id': request['binding_id'], 'object_pose_measured': False,
-        'layer_names': list((previous or {}).get('layer_names', ()))}
-
-
-def completed_deliveries(entities):
-    """Only the last terminal transfer may retire a measured object from active geometry."""
-    from ..robot_skills.transfer_receipts import valid_delivery_receipt
-
-    retired = {}
-    for identifier, entity in entities.items():
-        transfers = entity.get('transfers') or []
-        if not transfers or transfers[-1].get('terminal_delivery') is not True:
-            continue
-        transfer = transfers[-1]
-        field = 'container_entry' if transfer['source'] == 'bound_container_release' else 'surface_release'
-        receipt = entity.get(field) or {}
-        if (receipt.get('receipt_id') == transfer.get('receipt_id')
-                and valid_delivery_receipt(receipt, identifier, transfer['destination_id'], transfer['release_feedback_id'])):
-            retired[identifier] = receipt
-    return retired
-
-
-def delivery_support_is_mapped(receipt, scene):
-    support = (receipt.get('visual_evidence') or {}).get('support_entity_id')
-    if receipt['source'] == 'bound_container_release':
-        support = receipt['destination_id']
-    if not support:
-        return False
-    return (scene.get('object_layers', {}).get('entities', {}).get(support, {}).get('status') in {'observed', 'retained'}
-            or scene.get('collision_layer_bounds', {}).get('layers', {}).get('semantic_table::' + support, {}).get('enabled') is True)
 
 
 def record_release_opening(runner, context, events, release_check):
@@ -43,7 +8,7 @@ def record_release_opening(runner, context, events, release_check):
     from ..planning.place.release_pose import release_endpoint_evidence
     from ..memory.contracts import ObjectMotionReceipt, ObjectOperation
     from ..robot.gripper import gripper_feedback_state
-    from ..robot_skills.transfer_receipts import delivery_site
+    from ..robot.transfer_receipts import delivery_site
 
     plan = context['place_plan']
     reference = plan['goal']['release_reference']
@@ -79,10 +44,8 @@ def record_release_opening(runner, context, events, release_check):
             'scope': 'Rigid carrying prediction at opening; landing is unmeasured.'}
         motion = ObjectMotionReceipt(entity_id=target, kind=kind, arm=arm, generation=feedback['generation'],
             feedback_time_s=feedback['time'], evidence={**proof, 'carried_geometry_at_open': carrying})
-        changes = {'current_region': None, 'confirmed_observation_id': None, 'observed_support': None,
-                   'transport_status': 'released'} if opened else {}
-        runner.record_object_operation(context, ObjectOperation(entity_id=target, event_key=key + ':' + kind,
-            kind=kind, last_motion_receipt=motion, evidence=proof, **changes))
+        runner.memory.record_operation(ObjectOperation(entity_id=target, event_key=key + ':' + kind,
+            kind=kind, last_motion_receipt=motion, evidence=proof))
         context['release_opening_feedback'] = proof
         if not opened:
             return
@@ -99,7 +62,7 @@ def record_release_opening(runner, context, events, release_check):
             entry['container_geometry'] = deepcopy(reference['rim_provenance'])
         field = 'box_release_feedback' if box else 'surface_release_feedback'
         kind = 'box_open' if box else 'surface_open'
-        runner.record_object_operation(context, ObjectOperation(entity_id=target, event_key=key + ':' + kind,
+        runner.memory.record_operation(ObjectOperation(entity_id=target, event_key=key + ':' + kind,
             kind=kind + '_at_goal', transport_status='released',
             **{field: entry}, evidence=entry))
         _bind_opening(runner, context, feedback, proof, endpoint, release_check)
@@ -136,7 +99,7 @@ def _bind_opening(runner, context, feedback, opening, endpoint, release_check):
     waypoint = {'arm': arm, 'released': True, 'release_commanded': True,
         'stages': {'release_collision_check': release_check},
         'completed_feedback': {'generation': feedback['generation'], 'time': stamp}}
-    scene = runner.spatial_memory.scene
+    scene = runner.memory.collision.scene
     execution = freeze_release_execution(runner.state, {**context, 'demo_place_execution': waypoint},
                                         runner.run_id, scene=scene)
     context['release_execution_evidence'] = execution
@@ -163,17 +126,15 @@ def _bind_opening(runner, context, feedback, opening, endpoint, release_check):
     context['pending_transfer']['verified'] = True
     context['place_verification'] = {**physical, 'execution_key': execution['sha256'],
         'verification_basis': 'opening_feedback', 'visual_evidence': evidence, 'placement_outcome': 'pending'}
+    runner.memory.record_release(execution, attempt, context['place_verification'])
     runner.emit('placement_pending', '已开爪，完成上撤后在当前位置验放', receipt)
 
 
 def confirm_placement(runner, context, review):
     """Commit one delivery from its release and matching post-retreat visual review."""
-    from ..memory.contracts import ObjectOperation
-    from ..memory.release import release_memory_changes
     from ..robot_skills.transfer_receipts import delivery_receipt
 
     binding = context['release_binding']
-    capture = context['release_feedback_sample']
     evidence = context['release_receipt']['visual_evidence']
     target, destination = binding['target_id'], binding['destination_id']
     attempt = context['release_verification_attempt']
@@ -192,13 +153,7 @@ def confirm_placement(runner, context, review):
         'verification_basis': receipt['verification_basis'], 'visual_evidence': evidence,
         'verification_steps': {**evidence['verification_steps'], 'destination': receipt['verification_basis']},
         field: receipt, 'terminal_delivery': terminal, 'placement_outcome': receipt['placement_outcome'], 'reason': None}
-    changes = release_memory_changes(runner.object_memory.entities()[target], execution, attempt, result)
-    for transfer in changes.get('transfers', ()):
-        transfer['release_motion_time_s'] = binding['release_feedback_time']
-    runner.record_object_operation(context, ObjectOperation(entity_id=target, event_key=capture['observation_id'] + ':delivery',
-        kind='placement_confirmed', observation_id=review['observation_id'],
-        evidence={**review, 'receipt_id': receipt['receipt_id'],
-                  'verification_basis': receipt['verification_basis']}, **changes))
+    runner.memory.record_release(execution, attempt, result, review=review)
     context['place_verification'] = result
     product = context.get('pending_unpack_product') or {}
     if product.get('id') == target and product['input_entity_id'] in runner.task_progress.completed_input_ids():

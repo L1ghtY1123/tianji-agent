@@ -1,7 +1,8 @@
 const GROUPS = {
-  shared: ['抓取与放置姿态限制', '抓取和放置共用以下三个角度上限，左右臂分别按各自的朝向检查。'],
+  shared: ['普通任务 · 姿态限制', '抓取和放置共用三项角度。关闭后保留角度值，不影响 task 1、碰撞检查和关节限位。'],
+  task1: ['task 1 · 姿态限制', '左盒粉件送至桌面 A 点。抓取、补抓和放置始终使用以下三项上限。'],
   grasp: ['抓取 Approach / Lift', '设置抓取候选和接近、抓取、提升的几何条件。'],
-  place: ['放置点与三段轨迹', '设置演示任务的桌面位置 A、释放净距和接近、撤退轨迹。实际夹持几何与目的地共同确定指端释放位姿。'],
+  place: ['放置点与三段轨迹', '设置 task 1 的桌面位置 A、释放净距和接近、撤退轨迹。实际夹持几何与目的地共同确定指端释放位姿。'],
   vla: ['VLA 加工工位', '设置拆包设备的固定输入中心和加工范围。'],
   filter: ['可见点云过滤（默认关闭）', '只处理 RGBD 实测点；统计或半径过滤不能保证去除密集浮岛。DBSCAN 仅诊断点簇，不按点簇大小或桌面连通性删除障碍。'],
   attachment: ['持物碰撞球', 'CAD 使用离线球，OBB 按尺寸分格。允许与同手夹爪重叠，仍检查腕部相机、手臂、另一臂与环境。'],
@@ -10,9 +11,13 @@ const GROUPS = {
 };
 
 const CATEGORIES = {
-  common: ['常用', '执行倍率、夹爪开合时长、入盒净距与演示任务的桌面位置 A。修改后需应用，下一次任务使用。'],
+  common: ['常用', '执行倍率、夹爪开合时长、入盒净距与 task 1 的桌面位置 A。修改后需应用，下一次任务使用。'],
   experimental: ['模型与观测配置', '按工作台调整几何、持物碰撞球与点云过滤设置。'],
 };
+
+export function planningSettingsUpdate(settings, expected_revision) {
+  return ['/api/planning-settings', {settings, expected_revision}];
+}
 
 export function planningFieldCategory(name, field) {
   if (name === 'self_collision_check' || field.group === 'observation' || name.startsWith('observation.')) return 'system';
@@ -219,6 +224,10 @@ export function createPlanningSettingsEditor(container, { document: ownerDocumen
     },
     load(payload) {
       if (!payload?.schema?.properties || !payload.settings || !payload.revision) throw new Error('算法参数结构不完整，请重新读取。');
+      if (schema) {
+        this.sync(payload);
+        return;
+      }
       schema = payload.schema;
       // A state snapshot may arrive while the initial schema request is pending.
       latest ??= payload;

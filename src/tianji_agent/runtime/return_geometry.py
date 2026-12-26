@@ -1,35 +1,22 @@
-"""Depth-only collision inputs for travel against the current scene's measured parent."""
-from ..scene.occupancy import delivery_support_is_mapped
-from ..robot_skills.transfer_receipts import valid_release_receipt
-from ..perception.pipeline import _validate_capture
-from .diagnostics import DiagnosticError
+"""Action evidence for an empty-hand scene survey. Only update_scene publishes a return map."""
+from ..robot.transfer_receipts import valid_release_receipt
+from ..robot.errors import DiagnosticError
 
 
-def local_depth_observation(controller, context, capture):
-    """Keep measured model layers in the map. Supply only sensor depth for the new obstacles."""
-    parent = controller.spatial_memory.scene or {}
-    world = parent.get('mapping_world') or {}
-    _validate_capture(capture, head_depth_only=True)
-    if (not controller.spatial_memory.initialized or not parent.get('global_observation_id')
-            or not parent.get('scene_token') or 'declared_geometry_ids' not in parent):
-        raise DiagnosticError('local_collision_update_requires_complete_global_parent', {})
-    if (parent.get('generation') != capture['generation'] or world.get('run_id') != controller.run_id
-            or any(not world.get(k) or world[k] != capture.get(k)
-                   for k in ('bridge_instance_id', 'session_id', 'geometry_revision'))):
-        raise DiagnosticError('recovery_collision_world_changed', {'observation_id': capture['observation_id']})
-    head = capture['views']['3']
-    return {
-        **capture, 'source': 'rgbd', 'objects': [],
-        'views': {'3': {**head, 'instance_masks': {}, 'identity_masks': {}}},
-        'table': context.get('frozen_table') or (context.get('observation') or {}).get('table'),
-        'demo_mapping': True,
-        'mapping_world': world, 'collision_parent': {
-            'scene_token': parent['scene_token'], 'declared_geometry_ids': parent['declared_geometry_ids']},
-    }
+async def observe_motion_scene(controller, context, capture):
+    """Measure this triplet through the regular registrar. Do not promote a motion survey to pickup."""
+    measured = await controller.observe(context, capture=capture, purpose='return_motion')
+    evidence = measured['visual_identity']['evidence']
+    proof = {'source': 'responses_scene_measurement', 'observation_id': capture['observation_id'],
+             'generation': capture['generation'],
+             'request_hash': evidence['request_hash'], 'camera_ids': sorted(capture['views'])}
+    measured['return_motion'] = proof
+    context['observation_purpose'] = 'return_motion'
+    controller.emit('return_geometry_scope', '当前三图更新物体与空手运动避障', proof)
+    return proof
 
 
-def prepare_process_depth(controller, context):
-    """Use the head depth from the review triplet for this stopped process only."""
+async def observe_process_return(controller, context):
     capture = context['latest_capture']
     view = context.get('delivery_view') or {}
     if controller.state['facts'].get('unpack_pending'):
@@ -37,77 +24,45 @@ def prepare_process_depth(controller, context):
         process_id, target = action['process_id'], action['target_id']
         receipt = action['provenance']
         current = (capture['session_id'] == receipt['expected_session_id']
-                   and capture['views']['3']['capture_time'] > receipt['post_stop_sample_mono_us'] / 1e6)
+                   and all(v['capture_time'] > receipt['post_stop_sample_mono_us'] / 1e6
+                           for v in capture['views'].values()))
     else:
         process_id, target = view['process_id'], view['processed_input_id']
         current = controller._delivery_view_ready(context)
     if (not current or capture['generation'] != controller.state['generation']
-            or controller._scene_capture_rejection(context, capture, head_depth_only=True)):
-        raise DiagnosticError('unpack_return_depth_unconfirmed', {'process_id': process_id})
-    measured = local_depth_observation(controller, context, capture)
-    frame = capture['observation_id']
-    # Keep the input's identity in memory while replacing its invalidated geometry with current depth.
-    lifecycle = controller.spatial_memory.lifecycle()
-    controller.spatial_memory.require_entities(lifecycle['required_entity_ids'],
-        set(lifecycle['retired_entity_ids']) | {target}, set(lifecycle['lost_entity_ids']) - {target})
-    proof = {'observation_id': frame, 'process_id': process_id, 'target_id': target,
-             'generation': capture['generation'], 'parent_scene_token': measured['collision_parent']['scene_token'],
-             'semantic_analysis': False, 'camera_ids': ['3']}
-    context.update(observation=measured, latest_capture=capture, observation_purpose='return_motion',
-                   _process_depth_evidence=proof)
-    controller.emit('return_geometry_scope', '停机后的头部深度用于回位避障', proof)
+            or controller._scene_capture_rejection(context, capture)):
+        raise DiagnosticError('unpack_return_frame_unconfirmed', {'process_id': process_id})
+    proof = await observe_motion_scene(controller, context, capture)
+    proof.update(process_id=process_id, target_id=target)
     return proof
 
 
-def prepare_release_depth(controller, context, capture):
-    from ..robot_skills.return_pose import release_allows_observation_motion
-    from .placement import invalidate_placement
-
+async def observe_release_return(controller, context, capture):
     receipt = context.get('release_receipt') or {}
-    proof = context.get('_release_depth_evidence') or {}
-    current = context.get('observation') or {}
     frame = capture['observation_id']
-    if (proof.get('receipt_id') and proof['receipt_id'] == receipt.get('receipt_id')
-            and proof['observation_id'] == current.get('observation_id') == frame
-            and proof['generation'] == controller.state['generation'] == capture['generation']
-            and proof['object_geometry_revision'] == controller.spatial_memory.object_geometry_revision
-            and (current.get('collision_parent') or {}).get('scene_token') == proof['parent_scene_token']
-            and valid_release_receipt(receipt, proof['released_target_id'], receipt.get('destination_id'),
-                                       receipt.get('release_feedback_id'))):
-        binding = controller.spatial_memory.motion_binding
-        same_parent = binding.get('scene_token') == proof['parent_scene_token']
-        if same_parent or (binding.get('observation_id') == frame and (context.get('pending_transfer') or {}).get('verified')
-                           and release_allows_observation_motion(context, collision=controller.spatial_memory.collision_snapshot())):
-            result = {**proof, 'reused': True}
-            controller.emit('return_geometry_scope', '复用同一释放帧的头部避障证据', result)
-            return result
-
-    invalidate_placement(controller, context, zone=True)
-    measured = local_depth_observation(controller, context, capture)
-    parent = controller.spatial_memory.scene
-    lifecycle = controller.spatial_memory.lifecycle()
     target, destination = receipt.get('target_id'), receipt.get('destination_id')
+    transfer = context.get('pending_transfer') or {}
+    retreat = context.get('place_retreat_feedback') or {}
     field = 'box_release_feedback' if receipt.get('source') == 'bound_container_release' else 'surface_release_feedback'
-    opening = parent.get('object_states', {}).get(target, {}).get(field) or {}
-    first_map = (parent['scene_token'] == receipt.get('opening_feedback', {}).get('scene_token')
-                 and parent.get('target_id') == target and target in lifecycle.get('invalidated_entity_ids', ()))
-    refreshed_map = (parent['scene_token'] == capture.get('return_parent_scene_token')
-                     and parent.get('exclusion_state') == 'observation')
-    if (not target or not destination or not (first_map or refreshed_map)
+    opening = controller.memory.objects.entities().get(target, {}).get(field) or {}
+    if (not target or not destination or transfer.get('verified') is not True
+            or transfer.get('target_id') != target or transfer.get('destination_id') != destination
             or not valid_release_receipt(receipt, target, destination, receipt.get('release_feedback_id'))
             or not opening.get('event_id') or opening['event_id'] != receipt['observation_id']
-            or receipt.get('observation_id') not in (capture['observation_id'], capture.get('release_sample_id'))
-            or receipt.get('generation') != capture['generation'] or not delivery_support_is_mapped(receipt, parent)):
-        raise DiagnosticError('return_local_map_binding_unavailable', {'observation_id': capture['observation_id']})
-    # Depth replaces the old pickup mesh for avoidance. Only RGB review can commit delivery.
-    controller.spatial_memory.require_entities(lifecycle['required_entity_ids'],
-        set(lifecycle['retired_entity_ids']) | {target}, set(lifecycle['lost_entity_ids']) - {target})
-    context.update(observation=measured, latest_capture=capture, observation_purpose='return_motion')
-    result = {'success': True, 'source': 'head_depth_collision_update', 'observation_id': capture['observation_id'],
-              'generation': capture['generation'], 'parent_scene_token': parent['scene_token'],
-              'receipt_id': receipt['receipt_id'], 'semantic_analysis': False,
-              'released_target_id': target, 'camera_ids': ['3'],
-              'object_geometry_revision': controller.spatial_memory.object_geometry_revision}
-    context['_release_depth_evidence'] = result
-    controller.emit('return_geometry_scope', '释放帧头部深度用于回位避障', result)
-    return result
+            or any(opening.get(k) != receipt['opening_feedback'].get(k) for k in
+                   ('target_id', 'destination_id', 'arm', 'session_id', 'generation', 'scene_token', 'release_feedback_time'))
+            or receipt['observation_id'] != capture.get('release_sample_id')
+            or not (opening['session_id'] == retreat.get('session_id') == capture['session_id'])
+            or not (receipt['generation'] == retreat.get('generation') == capture['generation'] == controller.state['generation'])
+            or any(view['capture_time'] <= retreat['time'] for view in capture['views'].values())):
+        raise DiagnosticError('return_survey_binding_unavailable', {'observation_id': frame})
+    current = context.get('observation') or {}
+    proof = current.get('return_motion') or {}
+    if (proof.get('receipt_id') == receipt['receipt_id'] and proof['observation_id'] == frame
+            and proof['object_geometry_revision'] == controller.memory.collision.object_geometry_revision
+            and controller.memory.has_measurement(current)):
+        return {**proof, 'reused': True}
+    proof = await observe_motion_scene(controller, context, capture)
+    proof.update(target_id=target, receipt_id=receipt['receipt_id'],
+                 object_geometry_revision=controller.memory.collision.object_geometry_revision)
+    return proof

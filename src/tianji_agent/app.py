@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from .memory.manager import MemoryManager
 from .planning.tcp_orientation import ANGLE_TOLERANCE_DEG, ARM_INWARD_Y, tcp_pose_limits
 from .robot.frames import front_tcp_offset
 from .console_api.camera_routes import camera_router
@@ -86,8 +87,11 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
     if environment_assumptions is None:
         conditions_path = ROOT / 'config/workcell/assumptions.json'
         environment_assumptions = json.loads(conditions_path.read_text(encoding='utf-8')) if conditions_path.is_file() else {}
-    catalog = getattr(getattr(getattr(algorithms, 'perception', None), 'cad_resolver', None), 'catalog', None)
-    known_assets = {code: {'label': row['display_name']} for row in (catalog.records.values() if catalog else ())
+    resolver = getattr(getattr(algorithms, 'perception', None), 'cad_resolver', None)
+    known_assets = {code: {'label': row['display_name'], 'asset_id': row['asset_id'],
+                           'kinds': resolver.allowed_kinds.get(row['asset_id'], []),
+                           'visible_signature': resolver.visible_signatures.get(row['asset_id'])}
+                    for row in (resolver.catalog.records.values() if resolver else ())
                     for code in {row['asset_id'], row.get('source_asset_id')} if code}
     runner = PolicyController(simulation, algorithms, data_dir=run_directory, known_assets=known_assets,
                     planning_settings=settings, experiments=experiments,
@@ -145,7 +149,7 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
         if runner.run_id == identifier and not runner.active:
             runner.experiment = None
             runner.state.pop("experiment", None)
-            runner.object_database = runner.object_registrar = runner.memory_writer = None
+            runner.memory = MemoryManager()
 
     app.include_router(experiment_router(experiments, runner.instance_directory, on_deleted=forget_finished_experiment))
     app.include_router(scene_editor_router(scene_editor, operations=operations, runner=runner))
@@ -159,12 +163,12 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
     @app.get('/api/objects')
     async def object_memory():
         world_key = simulation.world_id
-        run_id, database = runner.run_id, runner.object_database
+        run_id, memory = runner.run_id, runner.memory
         objects = []
-        if run_id and database is not None and world_key is not None:
+        if run_id and memory.opened and world_key is not None:
             try:
                 objects = await asyncio.to_thread(read_current_objects, run_id, runner.experiment,
-                                                  database.entities, world_key=world_key)
+                                                  memory.history.instances, world_key=world_key)
             except FileNotFoundError:
                 pass
             except ValueError as error:
@@ -174,14 +178,14 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
 
     @app.get('/api/objects/{identifier}/history')
     async def object_history(identifier: str, run_id: str | None = None):
-        current_run, database = runner.run_id, runner.object_database
+        current_run, memory = runner.run_id, runner.memory
         if run_id is not None and run_id != current_run:
             raise HTTPException(409, 'instance_belongs_to_a_different_experiment')
-        if not current_run or database is None:
+        if not current_run or not memory.opened:
             raise HTTPException(404, 'no_active_experiment_instance')
         try:
             result = await asyncio.to_thread(read_current_objects, current_run, runner.experiment,
-                                             database.get, identifier)
+                                             memory.history.instance, identifier)
             return {**result, 'run_id': current_run}
         except (FileNotFoundError, ValueError) as error:
             raise HTTPException(404, str(error)) from error
@@ -215,7 +219,8 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
 
     @app.get("/api/grasp-pose-view")
     async def grasp_pose_view():
-        return {'reference_frame': 'Link_Base', 'axis_limits_active': True, 'applies_to': ['grasp', 'place'],
+        return {'reference_frame': 'Link_Base', 'axis_limits_active': runner.planning_settings.grasp_tcp_limits_enabled,
+                'applies_to': ['grasp', 'place'],
                 'limits_deg': tcp_pose_limits(runner.planning_settings),
                 'tolerance_deg': ANGLE_TOLERANCE_DEG,
                 'urdf_url': '/assets/marvin_urdf/marvin_with_grippers.urdf',
@@ -304,6 +309,7 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
             status["luna"] = {"ready": bool(runner.judgments.api_key and runner.compiler.api_key),
                               "model": "gpt-6-luna", "decisions_model": "gpt-6-luna",
                               "responses_model": runner.compiler.model,
+                              "responses_planning_model": runner.compiler.planning_model,
                               "responses_reasoning_effort": runner.compiler.reasoning_effort,
                               "api_verified": any(
                                   e["kind"] == "vision_model_call" and not e["data"].get("error")

@@ -3,13 +3,13 @@
 import numpy as np
 
 from ..perception.geometry.observation_geometry import observed_object
-from .place import DEMO_POLICY
+from .place import TASK1_POLICY
 from .place.object_goals import support_plane
 from .place.zone import SURFACE_SAMPLE_SPACING_M, placement_constraint_mask
 
 
 def _destination_points(snapshot, destination, zone):
-    if zone['policy'] == DEMO_POLICY:
+    if zone['policy'] == TASK1_POLICY:
         return np.asarray([row['position_world_m'] for row in zone['release_candidates']], dtype=float)
 
     # The object poses are still pending. Use only the bound support, never a guessed grasp.

@@ -1,0 +1,63 @@
+{
+  "id": "update_scene",
+  "call_when": "按已提交的完整实体几何和本帧头部深度发布碰撞场景。同帧同用途的有效结果直接复用。",
+  "description": "Publish the measurements committed from one current, synchronized RGB-D triplet and its Responses assignment. Require the matching generation and request hash. Read every active physical layer from MemoryManager, including deliveries and non-task obstacles. Send the full committed entity list separately from the current masks. Rebuild occluded stationary obstacles from their original measurements for avoidance only. Start with an empty TSDF. Integrate only this frame’s robot-filtered head depth from camera 3. Recompute ESDF after clearing duplicate geometry. Reject stale, missing or disabled required layers. No capture, inference or motion in this skill.",
+  "capability": "Publish one versioned collision scene or reuse the same measured frame. bind_target=true requires a current measured pickup target and same-frame source proof. Leave false for selection or empty-hand travel. An action-bound return survey grants no pickup permission.",
+  "inputs": ["current_measurement", "responses_assignment", "committed_geometry", "mapping_settings", "selected_target_if_requested"],
+  "preconditions": ["no_held_target", "scene_update_input"],
+  "expected_effects": ["collision_scene", "scene_updated"],
+  "requires": {"observed": true, "grasp_held": false},
+  "provides": ["scene_available"],
+  "outputs": ["scene_token", "observation_id"],
+  "errors": [
+    "scene_update_requires_measurement",
+    "current_target_geometry_required",
+    "collision_geometry_not_committed_to_database",
+    "collision_memory_world_continuity_unconfirmed",
+    "collision_objects_incomplete",
+    "collision_measurement_required",
+    "collision_model_binding_mismatch",
+    "collision_publication_instance_mismatch",
+    "collision_publication_source_mismatch",
+    "collision_measurement_generation_mismatch",
+    "collision_observation_instance_mismatch",
+    "collision_observation_table_mismatch",
+    "scene_requires_committed_responses_observation",
+    "scene_responses_evidence_required",
+    "collision_mapping_capture_stale",
+    "collision_table_not_committed_to_database",
+    "collision_database_revision_changed",
+    "service_or_execution_failure"
+  ],
+  "invalidates_observation": false,
+  "captures_observation": false,
+  "repeatable": true,
+  "planning_effects": {
+    "scene_ready": false,
+    "views_ready": false,
+    "observation_motion_scene_ready": true,
+    "observation_map_ready": true,
+    "grasp_plan_ready": false,
+    "place_plan_ready": false
+  },
+  "failure_effects": {
+    "scene_ready": false,
+    "views_ready": false,
+    "observation_map_ready": false,
+    "observation_motion_scene_ready": false,
+    "grasp_plan_ready": false,
+    "place_plan_ready": false
+  },
+  "argument_rules": [
+    {
+      "when_arguments": {"bind_target": true},
+      "requires": {"target_selected": true, "grasp_view_ready": true, "source_support_current": true},
+      "effects": {
+        "scene_ready": true,
+        "views_ready": true,
+        "observation_motion_scene_ready": false,
+        "observation_map_ready": false
+      }
+    }
+  ]
+}

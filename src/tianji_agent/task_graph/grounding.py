@@ -124,14 +124,6 @@ class HistoryMatch:
     evidence: dict
 
 
-def identity_provenance(match):
-    """A committed instance must refer to its actual Responses assignment."""
-    if match.evidence.get('source') != 'responses_scene_assignment' or not match.evidence.get('request_hash'):
-        raise ValueError('responses_identity_assignment_missing')
-    return {'source': 'responses_scene_assignment', 'request_hash': match.evidence['request_hash']}
-
-
-
 @dataclass(frozen=True)
 class GroundingResult:
     status: Literal['success', 'unknown', 'failure']

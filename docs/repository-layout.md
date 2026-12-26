@@ -9,7 +9,7 @@
 | data/experiments/{real_robot,pink_objects,black_cad_objects,other}/ | 实验录制器 | 实验室按中文名和时间目录展示，永久 ID 保持回放链接有效。 |
 | data/experiments/…/日期_时间/ | 实验录制器、视频编码器 | 清单、逐步事件、图证据、录像、模型调用和记录的图像。同秒并发用序号区分。 |
 | data/experiments/.pending/ | 旧版实验兼容目录 | 实验室仍可读取先前待保存的条目。新实验直接写入所选正式目录。 |
-| data/state/instances/永久ID/object-memory.sqlite3 | 任务执行器 | 当前任务与历史回放按同一永久 ID 读取各自独立的物体和观测。 |
+| data/state/instances/运行 UUID/object-memory.sqlite3 | MemoryManager | 当前任务与历史回放按同一永久 ID 读取各自独立的物体和观测。 |
 | data/state/compilation-memory.sqlite3 | Responses 编译记忆 | 跨任务保留按版本筛选的编排示例和失败记录。 |
 | data/state/event-logs/ | 独立执行器 | 未启用实验录制时保存事件流，按需建立。 |
 | data/state/release.lock | 部署工具 | 有后台发布者时协调工作台的连接切换。 |
@@ -51,8 +51,8 @@ Ubuntu 原有历史材料保存在 ~/.local/share/tianji-agent/archives/layout-2
 | `src/tianji_agent/cad/` | 关联 CAD、位姿估计、跟踪和离线抓姿。 |
 | `src/tianji_agent/console_api/` | 工作台相机及场景编辑接口、Base 连接选择。 |
 | `src/tianji_agent/lab/` | 实验命名与保存、日志、录像编码及归档只读回放。 |
-| `src/tianji_agent/memory/` | 持久化物体 ID、观测、抓放与交付记录。 |
-| `src/tianji_agent/orchestration/` | Responses 编译、视觉判断、角色绑定和子图选择。 |
+| `src/tianji_agent/memory/` | `manager.py` 按实验管理物体库与场景版本。`registration.py` 绑定永久 ID，`measurements.py` 提交实测几何，`relations.py` 查询物理历史。 |
+| `src/tianji_agent/orchestration/` | 任务路由、固化图绑定、Responses 在线编排和视觉判断。 |
 | `src/tianji_agent/perception/` | 串联相机观测、分割、测量与证据有效性。 |
 | `src/tianji_agent/perception/geometry/` | 深度投影、机器人剔除、物体表面、料盒和支撑平面。 |
 | `src/tianji_agent/perception/instances/` | 三相机候选、实例分组、视觉身份和掩膜标注。 |
@@ -91,7 +91,7 @@ Ubuntu 原有历史材料保存在 ~/.local/share/tianji-agent/archives/layout-2
 | `assets/vla/` | 发送给 Base 的拆包程序压缩包。 |
 | `config/` | 随源码版本管理的任务配置与标定。 |
 | `config/robot/` | 碰撞球配置和由机器人模型校验的观测关节预设。 |
-| `config/task-graphs/` | 由主图显式引用的固定子图定义。 |
+| `config/task-graphs/` | `graphs.json` 保存固化主图与来源实验，`subgraphs.json` 保存两类主图共用的固定子图。 |
 | `config/workcell/` | 工位区域、当前观测位、场景假设、CAD 绑定和拆包能力描述。 |
 
 ## 技能契约
@@ -99,8 +99,7 @@ Ubuntu 原有历史材料保存在 ~/.local/share/tianji-agent/archives/layout-2
 | 路径 | 职责 |
 | --- | --- |
 | `skills/` | 每个技能一个目录。运行时读取 contract.json 和 SKILL.md。 |
-| `skills/global_map/` | 用当前实测实例和环境几何建立全局图，按需绑定目标。 |
-| `skills/local_map/` | 基于父图和动作绑定的头部深度更新空手回位避障信息。 |
+| `skills/update_scene/` | 从实测实例或回执绑定的头部深度更新碰撞场景，按需绑定抓取目标。 |
 | `skills/check_remaining_inputs/` | 根据来源区覆盖、当前观测与交付回执，核对余件和工位占用。 |
 | `skills/choose_arm/` | 依据取件位置与释放目标的可达性选择同一执行臂。 |
 | `skills/execute_grasp/` | 执行已规划的进抓、闭爪和上提，记录 Base 回执。 |
@@ -113,7 +112,7 @@ Ubuntu 原有历史材料保存在 ~/.local/share/tianji-agent/archives/layout-2
 | `skills/observe_scene/` | 获取任务需要的相机观测，并将视觉证据绑定到对应实例。 |
 | `skills/perceive_placement_zone/` | 测量目标放置区的可用空间和支撑几何。 |
 | `skills/plan_grasp/` | 调用 cuRoboV2-Fast 规划到预抓位、进抓及上提的轨迹。 |
-| `skills/plan_place/` | 按实际挂载和物体候选规划搬运、释放和上撤。左盒粉件到桌面 A 点的演示使用固定 XY 和该点实测桌高加 115 mm 的指端释放位。 |
+| `skills/plan_place/` | 按实际挂载和物体候选规划搬运、释放和上撤。桌面 A 点仅供 `task1` 使用。指端 XY 固定，释放高度为该点实测桌高加 105 至 140 mm，步长 5 mm，低位优先。 |
 | `skills/prepare_unpack/` | 用当前碰撞场景规划并移动双臂到 VLA 拆包初始位。 |
 | `skills/select_target/` | 从当前已观测、尚待处理的实例中选择下一件。 |
 | `skills/verify_grasp/` | 按夹爪实测计数核验持物，近闭合时结合执行臂腕图。 |

@@ -109,6 +109,8 @@ class PlanningSettings(BaseModel):
         json_schema_extra={"group": "execution", "unit": "°", "display_scale": 180 / math.pi, "readOnly": True})
     motion_settle_timeout_s: float = setting(3., "运动到位超时", "轨迹结束后的最大等待时间；超时失败。", "execution", unit="s", step=.1, gt=0, le=15)
     grasp_goalset_size: int = setting(32, "抓取候选批大小", "每批独立规划的抓姿数上限。依次处理所有批次，每个抓姿只提交一次。", "grasp", ge=1, le=32, strict=True)
+    grasp_tcp_limits_enabled: bool = setting(
+        True, "普通任务姿态限制", "只控制普通任务抓取与放置的三项指端角度筛选。task 1 始终开启。", "shared", strict=True)
     grasp_tcp_roll_limit_deg: float = setting(
         45., "抓取/放置指端绕 +Z 最大滚转角", "以本臂朝内方向在指端 XY 平面的投影为零位，正反两个方向共用此上限。",
         "shared", unit="°", ge=0, le=90)
@@ -118,6 +120,12 @@ class PlanningSettings(BaseModel):
     grasp_tcp_z_outward_limit_deg: float = setting(
         45., "抓取/放置 TCP +Z 最大外偏角", "相对基座前后竖直平面，限制左臂向左、右臂向右的外偏。",
         "shared", unit="°", ge=0, le=90)
+    grasp_tcp_task1_roll_limit_deg: float = setting(
+        15., "task 1 指端绕 +Z 最大滚转角", "相对本臂朝内方向的正反滚转上限。", "task1", unit="°", ge=0, le=90)
+    grasp_tcp_task1_z_sector_limit_deg: float = setting(
+        15., "task 1 TCP +Z 偏离前下扇区上限", "相对基座正前到正下扇区的最大夹角。", "task1", unit="°", ge=0, le=89)
+    grasp_tcp_task1_z_outward_limit_deg: float = setting(
+        15., "task 1 TCP +Z 最大外偏角", "限制左臂向左、右臂向右的外偏。", "task1", unit="°", ge=0, le=90)
     rag_mount_advance_m: float = setting(
         .020, "GraspGen 夹爪安装端总前移量", "沿指端局部 +Z 前移。前 10 mm 补偿天机指端与模型接触点的长度差。默认总前移 20 mm，指端比模型接触点深入 10 mm。",
         "grasp", unit="mm", scale=1000, step=1, ge=0, le=.030)

@@ -14,7 +14,7 @@ function stationEvidence(event) {
 }
 
 export function graphEvidence(events, graph = null) {
-  const evidence = { nodes: new Map(), edges: new Map(), visits: [], calls: new Map(), responses: new Map(), runEnd: null };
+  const evidence = { nodes: new Map(), edges: new Map(), visits: [], calls: new Map(), responses: new Map(), measurements: new Map(), runEnd: null };
   const scopes = graph ? [graph, ...graph.subgraphs] : [];
   const definitions = new Map(scopes.flatMap(scope =>
     scope.nodes.map(node => [`${scope.id}:${node.id}`, node])));
@@ -39,8 +39,10 @@ export function graphEvidence(events, graph = null) {
         invocations.set(event.invocation_id, visit);
       }
     }
+    if (event.kind === 'task_route') evidence.route = data;
+    if (event.kind === 'vision_model_call' && data.purpose === 'route_task') evidence.decision = event;
     if (event.kind === 'vision_model_call' && data.endpoint?.endsWith('/responses')) {
-      if (data.purpose === 'compile_task') evidence.compile = event;
+      if (data.purpose === 'compile_task' || data.purpose === 'initial_scene') evidence.initial = event;
       else recordResponse(event.invocation_id, event, false);
       if (data.request_hash) requests.set(data.request_hash, event);
     }
@@ -49,7 +51,15 @@ export function graphEvidence(events, graph = null) {
     const station = stationEvidence(event);
     if (visit && census) visit.census = census;
     if (visit && station) visit.station = station;
-    const proof = census ?? (station && (event.data.result?.details ?? event.data));
+    if (event.kind === 'algorithm_complete' && event.title === 'observe' && event.invocation_id) {
+      const result = data.result;
+      const objects = result?.objects ?? [];
+      const types = [objects.some(o => o.cad) && 'CAD', objects.some(o => o.obb) && 'OBB'].filter(Boolean);
+      const sam = result?.sam3_queries?.some(q => q.component === 'sam3');
+      const label = [sam && 'SAM3', types.join(' / ')].filter(Boolean).join(' · ');
+      if (label) evidence.measurements.set(event.invocation_id, label);
+    }
+    const proof = event.kind === 'scene_responses_reused' ? data : census ?? (station && (data.result?.details ?? data));
     if (proof?.observation_id) {
       const call = requests.get(proof.request_hash);
       if (call && call.data.observation_id === proof.observation_id && call.invocation_id !== event.invocation_id)

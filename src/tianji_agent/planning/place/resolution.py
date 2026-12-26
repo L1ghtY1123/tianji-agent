@@ -7,7 +7,7 @@ from copy import deepcopy
 import numpy as np
 
 from ..carrying import held_collision_binding
-from . import DEMO_POLICY, OBJECT_POLICY
+from . import TASK1_POLICY, OBJECT_POLICY
 from .object_goals import verified_pose
 from .surfaces import held_object_height
 
@@ -66,7 +66,7 @@ def validate_resolution(resolution, inputs, *, require_same_feedback=True):
     policy = zone['policy']
     grasp = inputs['holding']['grasp_support_reference']['T_world_tcp_at_grasp']
     required = inputs['planning_settings']['trajectory_collision_clearance_m']
-    if (selection.get('orientation_policy') != policy or policy not in (DEMO_POLICY, OBJECT_POLICY)
+    if (selection.get('orientation_policy') != policy or policy not in (TASK1_POLICY, OBJECT_POLICY)
             or selection['candidate_count'] != len(candidates) or len(candidates) > 32):
         raise ValueError('placement_resolution_changed')
     for row in candidates:

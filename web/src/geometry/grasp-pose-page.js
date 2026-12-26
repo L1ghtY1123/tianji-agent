@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {request} from '../shared/api.js';
+import {planningSettingsUpdate} from '../task/planning-settings.js';
 import {disposeGuides, graspAngles, graspBasis, makeGuides, poseArrows, textSprite} from './grasp-pose-geometry.js';
 import {loadGripperModels} from './grasp-pose-model.js';
 import './grasp-pose.css';
@@ -45,6 +46,10 @@ export function mountGraspPoseView(root) {
   }
   const compass=baseAxes();scene.add(compass);
   const selectors=all('[data-angle]'),guideInputs=all('[data-guide]');
+  const form=get('.grasp-limits'), fields=get('.grasp-limits fieldset');
+  const toggle=form.elements.grasp_tcp_limits_enabled, numbers=all('.grasp-profile input[type=number]');
+  const apply=get('.grasp-actions [type=submit]'), reload=get('[data-reload]');
+  let saved=null, limits=null, enabled=true, dirty=false, conflict=false;
   let arm='both',config=null,modelsLoaded=false,loading=false,active=false,frame=0;
   function setCamera(view) {
     camera.position.fromArray(views[view]).normalize().multiplyScalar(.9);
@@ -95,13 +100,13 @@ export function mountGraspPoseView(root) {
         ? (value<0?'向内 ':'向外 ')+displayAngle(Math.abs(value)) : displayAngle(value);
       get('[data-value="'+el.dataset.angle+'"]').textContent=text;el.setAttribute('aria-valuetext',text);
     });
-    if(!config){invalidate();return;}
+    if(!config || !limits){invalidate();return;}
     let measured;
     for(const side of ['A','B']){
       const sign=config.arms[side].inward_y;
       const basis=graspBasis(...values,sign);
       posed[side].quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(basis.x,basis.y,basis.z));
-      for(const input of guideInputs) guides[side][input.dataset.guide].visible=input.checked;
+      for(const input of guideInputs) guides[side][input.dataset.guide].visible=enabled && input.checked;
       const angles=graspAngles(basis,sign);
       const zeroRoll=graspBasis(values[0],values[1],0,sign);
       guides[side].roll.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(zeroRoll.x,zeroRoll.y,zeroRoll.z));
@@ -109,48 +114,127 @@ export function mountGraspPoseView(root) {
       const sectorVisible=guides[side].sector.visible;
       const boundary=guides[side].outward;
       boundary.getObjectByName('full-outward-circle').visible=!sectorVisible ||
-        config.limits_deg.z_outward_deg>config.limits_deg.z_from_forward_down_sector_deg;
+        limits.z_outward_deg>limits.z_from_forward_down_sector_deg;
       const excludedBand=boundary.getObjectByName('outside-sector-overlap');
       if(excludedBand) excludedBand.visible=sectorVisible;
       if(side===(arm==='B'?'B':'A')) measured=angles;
     }
-    const pass=measured.map((angle,i)=>angle!==null && angle<=config.limits_deg[ruleKeys[i]]+config.tolerance_deg);
+    const pass=measured.map((angle,i)=>!enabled || (angle!==null && angle<=limits[ruleKeys[i]]+config.tolerance_deg));
     for(const [i,name] of ruleNames.entries()){
-      const span=get('[data-rule="'+i+'"]'), limit=config.limits_deg[ruleKeys[i]];
+      const span=get('[data-rule="'+i+'"]'), limit=limits[ruleKeys[i]];
       span.dataset.failed=String(!pass[i]);
       const reading=measured[i]===null?'无定义':displayAngle(measured[i]);
-      span.textContent=name+' '+reading+' / '+displayAngle(limit)+(pass[i]?'':' 超限');
+      span.textContent=name+' '+reading+(enabled?' / '+limit+'°':'')+(pass[i]?'':' 超限');
     }
     const accepted=pass.every(Boolean);
-    result.textContent=accepted?'姿态通过':'姿态被筛除';result.dataset.failed=String(!accepted);invalidate();
+    const profile=form.elements.profile.value==='task1'?'task 1':'普通任务';
+    result.textContent=profile+' · '+(!enabled?'不限制姿态':accepted?'姿态通过':'姿态被筛除');
+    result.dataset.failed=String(!accepted);
+    invalidate();
   }
-  async function refresh() {
-    if(!active || loading) return;
+
+  function preview() {
+    if(!saved) return;
+    const task1=form.elements.profile.value==='task1';
+    enabled=task1 || toggle.checked;
+    get('.grasp-switch span').textContent=toggle.checked?'开启':'关闭';
+    const current=get('.grasp-profile:has(input[type=radio]:checked)');
+    const angles=[...current.querySelectorAll('input[type=number]')];
+    for(const input of guideInputs) input.disabled=!enabled;
+    for(const input of numbers) {
+      const off=!toggle.checked && !input.name.startsWith('grasp_tcp_task1_');
+      if(off && (!Number.isFinite(input.valueAsNumber) || !input.validity.valid)) input.value=saved.settings[input.name];
+      input.disabled=off;
+    }
+    dirty=toggle.checked!==saved.settings[toggle.name] ||
+      numbers.some(input=>input.valueAsNumber!==saved.settings[input.name]);
+    apply.disabled=!dirty || conflict || numbers.some(input=>!input.validity.valid);
+    reload.hidden=!dirty && !conflict;
+    reload.textContent=conflict?'重新读取':'撤销';
+    const invalid=angles.find(input=>!input.validity.valid);
+    if(invalid) {
+      limits=null;
+      for(const group of Object.values(guides)) for(const guide of Object.values(group)) guide.visible=false;
+      result.textContent=invalid.getAttribute('aria-label')+'须在 '+invalid.min+'–'+invalid.max+'° 之间';
+      result.dataset.failed='true';
+      for(const node of all('[data-rule]')) node.textContent='';
+      invalidate();
+      return;
+    }
+    const next=Object.fromEntries(ruleKeys.map((key,i)=>[key,angles[i].valueAsNumber]));
+    if(!limits || ruleKeys.some(key=>next[key]!==limits[key])) {
+      limits=next;
+      for(const id of ['A','B']){
+        if(guides[id]) disposeGuides(guides[id]);
+        guides[id]=makeGuides(config.arms[id].inward_y,limits);
+        groups[id].add(...Object.values(guides[id]));
+      }
+    }
+    update();
+  }
+
+  function loadSettings(payload) {
+    saved=payload;
+    conflict=false;
+    error.hidden=true;
+    toggle.checked=saved.settings[toggle.name];
+    for(const input of numbers) {
+      const field=saved.schema.properties[input.name];
+      input.min=field.minimum;
+      input.max=field.maximum;
+      input.step='any';
+      input.required=true;
+      input.title=field.description+'（'+field.minimum+'–'+field.maximum+'°）';
+      input.value=saved.settings[input.name];
+    }
+    fields.disabled=false;
+    preview();
+  }
+
+  async function refresh(discard=false) {
+    if(!active || loading || (dirty && !discard)) return;
     loading=true;
     try {
-      const next=await request('/api/grasp-pose-view');
-      if(!config || ruleKeys.some(k=>next.limits_deg[k]!==config.limits_deg[k])){
-        for(const id of ['A','B']){
-          if(guides[id]) disposeGuides(guides[id]);
-          guides[id]=makeGuides(next.arms[id].inward_y,next.limits_deg);
-          groups[id].add(...Object.values(guides[id]));
-        }
-      }
-      config=next;
-      get('.grasp-heading h2').textContent='抓取/放置姿态限制';
-      get('.grasp-heading p').textContent='指端 TCP · 基座坐标系 · 按执行臂检查抓取与放置';
-      ruleKeys.forEach((k,i)=>get('[data-limit="'+i+'"]').textContent=displayAngle(config.limits_deg[k]));
-      update();
+      const [view,payload]=await Promise.all([request('/api/grasp-pose-view'),request('/api/planning-settings')]);
+      if(dirty && !discard) return;
+      config=view;
+      loadSettings(payload);
       if(!modelsLoaded) {
         const models=await loadGripperModels(config);
         for(const id of ['A','B']) posed[id].add(models[id]);
         modelsLoaded=true;
       }
-      error.hidden=true;invalidate();
+      invalidate();
     } catch(e) {
-      error.textContent='读取夹爪姿态限制失败：'+e.message;error.hidden=false;
+      error.textContent='读取姿态或模型失败：'+e.message;error.hidden=false;
     } finally {loading=false;}
   }
+
+  form.addEventListener('focusin',event=>{
+    const row=event.target.closest('.grasp-profile');
+    if(!row || event.target.type==='radio') return;
+    row.querySelector('input[type=radio]').checked=true;
+    preview();
+  });
+  form.addEventListener('input',preview);
+  reload.addEventListener('click',()=>conflict?refresh(true):loadSettings(saved));
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(!saved || fields.disabled || apply.disabled) return;
+    const settings={...saved.settings,[toggle.name]:toggle.checked};
+    for(const input of numbers) settings[input.name]=input.valueAsNumber;
+    fields.disabled=true;
+    try {
+      loadSettings(await request(...planningSettingsUpdate(settings,saved.revision)));
+    } catch(e) {
+      conflict=e.message==='planning_settings_changed';
+      const busy=['run_active_reset_first','algorithm_request_pending'].includes(e.message);
+      error.textContent=conflict?'参数已在其他页面更新，请重新读取后修改。':
+        busy?'任务或算法仍在运行，请结束后再应用。':'保存姿态限制失败：'+e.message;
+      error.hidden=false;
+      preview();
+    } finally {fields.disabled=false;}
+  });
   controls.addEventListener('change',invalidate);
   controls.addEventListener('start',()=>{get('[data-camera]').value='free';});
   for(const b of all('[data-arm]')) b.addEventListener('click',()=>{arm=b.dataset.arm;update();});
@@ -161,8 +245,7 @@ export function mountGraspPoseView(root) {
     const p=presets[e.target.value];selectors.forEach((el,i)=>{el.value=p[i];});update();
   });
   new ResizeObserver(invalidate).observe(plot);
-  document.getElementById('planning-dialog').addEventListener('close',refresh);
-  window.addEventListener('focus',refresh);
+  window.addEventListener('focus',()=>refresh());
   setCamera('oblique');update();
   return {setActive(visible) {
     if(visible===active) return;

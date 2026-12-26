@@ -1,9 +1,10 @@
 """Coalesce the effects of one release and the evidence needed for the next step."""
 from ..memory.contracts import ObjectOperation
-from ..robot_skills.transfer_receipts import demo_endpoint, valid_release_receipt
-from ..scene.occupancy import confirm_placement
+from ..robot_skills.transfer_receipts import task1_endpoint
+from ..robot.transfer_receipts import valid_release_receipt
+from .release import confirm_placement
 from ..task_graph.decisions import JudgmentRequest
-from .diagnostics import DiagnosticError
+from ..robot.errors import DiagnosticError
 from .grounding import _check_capture, prepare_grounding, review_followup
 
 
@@ -27,7 +28,7 @@ def placement_subject(controller, context, frame):
         raise DiagnosticError('placement_observation_not_bound', {'observation_id': frame['observation_id']})
     box = receipt['acceptance_case'] == 'container'
     support = receipt['visual_evidence']['support_entity_id']
-    subject = {'operation': 'demo' if demo_endpoint(receipt) else 'pick_place',
+    subject = {'operation': 'task1' if task1_endpoint(receipt) else 'pick_place',
                'target_id': target, 'destination_id': destination, 'support_id': support,
                'relation': 'in' if box else 'on', 'goal': deepcopy(record.get('placement_goal')),
                'destination_ref': record.get('destination_ref')}
@@ -45,14 +46,14 @@ def placement_subject(controller, context, frame):
             old['reference_xy_1000'] = projected
     if box:
         subject['bin_interior_xy_1000'] = boxed_object_hints(frame, [receipt])
-    elif receipt['acceptance_case'] == 'station_a':
-        table = (context.get('observation') or {}).get('table') or context.get('frozen_table') or {}
+    elif subject['operation'] == 'task1':
+        table = (context.get('observation') or {}).get('table') or {}
         subject['station_polygons_xy_1000'] = station_polygons(frame, receipt, table)
     return subject
 
 
 def _placement_question(subject):
-    if subject['operation'] == 'demo':
+    if subject['operation'] == 'task1':
         goal = ('Is the SAME pink package now resting directly on the work table in station A? '
                 'Use station_polygons_xy_1000 for A. Seeing a different pink package does not identify this one. ')
     elif subject['relation'] == 'in':
@@ -60,8 +61,6 @@ def _placement_question(subject):
                 'An allowed drop does not prove the final location. ')
     else:
         goal = 'Check direct support on the specified surface and every requested placement relation or region. '
-        if 'station_polygons_xy_1000' in subject:
-            goal += 'Use station_polygons_xy_1000 for station A. '
         if (subject['goal'] or {}).get('conditions'):
             goal += ('For historical_reference use the former site projected in reference_xy_1000. '
                      'same_position refers to that site, not the current location of the reference. ')
@@ -137,7 +136,7 @@ def record_review(controller, context, frame, answer, needs):
     controller.emit('placement_review', '放置效果核验', proof)
     if status != 'yes':
         record['transport_status'] = 'release_unconfirmed' if status == 'unknown' else 'outside_destination'
-        controller.record_object_operation(context, ObjectOperation(
+        controller.memory.record_operation(ObjectOperation(
             entity_id=receipt['target_id'], event_key=frame['observation_id'] + ':placement_review',
             kind='placement_review', observation_id=frame['observation_id'],
             transport_status=record['transport_status'], evidence=proof,

@@ -12,25 +12,31 @@ IN_BOX = '盒内'
 ON_OBJECT = '物体上'
 
 
-def pink_demo_phases(task, selectors):
+def task1_phases(task, selectors):
     """A prior placement identifies the subject. Only the current leg declares the pickup source."""
-    phases = {1} if pink_box_demo(task, selectors) else set()
+    phases = {1} if requires_task1(task, selectors) else set()
     subjects = {1: task['target_refs']}
     for phase, step in enumerate(task.get('then_transfers', ()), 2):
         target = step['target']
         prior = target.get('phase') if isinstance(target, dict) else None
         subjects[phase] = subjects.get(prior, ()) if prior else [target]
         leg = {**step, 'supported': task['supported'], 'target_refs': subjects[phase]}
-        if pink_box_demo(leg, selectors):
+        if requires_task1(leg, selectors):
             phases.add(phase)
     return phases
 
 
-def pink_box_demo(task, selectors):
+def requires_task1(task, selectors):
     """Use the operator's requested roles, never an item's observed colour or a whole-sentence match."""
     destination = task.get('work_area_ref') if task.get('processing') else task.get('destination_ref')
     if not task.get('supported') or destination != TABLE_POSITION:
         return False
+    if not _pink_from_left_bin(task, selectors):
+        raise ValueError('station_a_requires_task1')
+    return True
+
+
+def _pink_from_left_bin(task, selectors):
     by_ref = {s['ref']: s for s in selectors}
     targets = [by_ref.get(ref) for ref in task['target_refs']]
     if not targets or not all(item and item['kind'] == 'object' and item.get('color') == 'pink' for item in targets):
@@ -64,6 +70,7 @@ PLACEMENT_VERB = re.compile(r'放置?|置于|移[至到入]|送[至到入]|搬[�
 
 def _normalized_positions(clause):
     compact = re.sub(r'\s+', '', unicodedata.normalize('NFKC', clause)).upper()
+    compact = re.sub(r'工作台面?|桌(?=上)', '桌面', compact)
     compact = re.sub(r'桌[面子](?:上)?的?(?:放置)?位置(?=[A-Z])', '桌面放置位置', compact)
     compact = re.sub(r'桌(?:[面子]上?|上)的?(?:工位|点位)?A(?=点|中心|区|范围|处|[。.!！]*$)', '桌面放置位置A', compact)
     compact = re.sub(r'(?:TABLE(?:TOP)?(?:POINT|STATION)A|(?:POINT|STATION)AON(?:THE)?TABLE(?:TOP)?)', '桌面放置位置A点', compact)
@@ -86,11 +93,13 @@ def destination_words(clause):
 
 def bare_box_destination(clause):
     tail = destination_words(clause).rstrip('。.!！')
-    return bool(re.fullmatch(r'(?:到|置|在|入|进|至|回|于|TO|AT|IN|INTO)*盒子?(?:里面|内部|里|内|中)?', tail))
+    return bool(re.fullmatch(r'(?:到|置|在|入|进|至|回|于|TO|AT|IN|INTO)*[盒箱]子?(?:里面|内部|里|内|中)?', tail))
 
 
 # “放进右盒后再取” ends a placement. “右盒后方” is still part of a location.
-DESTINATION_END = (r'(?=$|[。.!！？，,；;\s]|然后|之后|以后|并|再'
+# A space in "桌面 A 点" cannot terminate an ordinary table quote.
+DESTINATION_END = (r'(?!\s+(?:的\s*)?(?:(?:放置)?位置|工位|点位)?\s*[AaＡａ](?![a-zA-Z]))'
+                   r'(?=$|[。.!！？，,；;\s]|然后|之后|以后|并|再'
                    r'|后(?:[。.!！？，,；;\s]|再|才|就|继续|接着|开始|回到|返回))')
 
 
@@ -134,6 +143,11 @@ def validate_placement_language(plan):
         if task.supported:
             from .pose_language import validate_pose_requests
             validate_pose_requests(task, action)
+            # Only the input leg can end at A. Processing has a separate product destination.
+            other = task.destination_ref if task.processing else task.work_area_ref
+            if (TABLE_POSITION in (task.source_ref, other, *task.allowed_intermediate_refs)
+                    or any(c.reference_ref == TABLE_POSITION for c in task.placement_conditions)):
+                raise ValueError('station_a_requires_task1')
             if ('vla_unpack' in task.processing and TABLE_POSITION in {task.work_area_ref, *task.allowed_intermediate_refs}
                     and TABLE_NAME not in _normalized_positions(action)):
                 raise ValueError('unrequested_unpack_staging:use_observed_input_without_station_a')
@@ -145,6 +159,8 @@ def validate_placement_language(plan):
         end_of_destination = re.search(re.escape(clause.rstrip('。.!！')) + DESTINATION_END, action)
         in_action = bool(clause and clause in action and tail and end_of_destination and
                          not re.search(r'(?:不要|禁止|勿|不得|别|不能)\s*$', action.split(clause, 1)[0]))
+        if TABLE_NAME in tail and dst != TABLE_POSITION:
+            raise ValueError('station_a_requires_task1')
         if task.placement_position == '普通桌面':
             if not in_action or kinds.get(dst) != 'table' or not re.search(r'桌(?:面|子(?:的)?(?:上|中心|中央))', tail) or re.search(r'位置[A-Z]', tail):
                 raise ValueError('ordinary_table_requires_explicit_measured_table')
@@ -157,7 +173,7 @@ def validate_placement_language(plan):
             if not in_action or re.search(r'[，。；;！？]|放置位置[A-Z]', tail):
                 raise ValueError('放置关系需要动作中的明确目的地')
             if task.placement_position == IN_BOX:
-                if kinds.get(dst) != 'bin' or not re.search(r'盒子?(?:里面|内部|底面?|里|内|中)?(?:的?(?:正中间|正中|中心点?|中央))?$', tail):
+                if kinds.get(dst) != 'bin' or not re.search(r'[盒箱]子?(?:里面|内部|底面?|里|内|中)?(?:的?(?:正中间|正中|中心点?|中央))?$', tail):
                     raise ValueError('盒内任务需要指明目标盒子')
                 if box_count > 1 and bare_box_destination(clause):
                     raise ValueError('多个盒子可用，请指明目标盒子，例如右侧盒子')

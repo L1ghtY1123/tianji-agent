@@ -1,13 +1,14 @@
 """Bind a three-camera exposure to task roles and history, locating instances when boxes are needed."""
 import json
+import re
 
 import numpy as np
+from PIL import Image
 from jsonschema import Draft202012Validator
 
-from ..perception.instances.visual_input import draw_subject_annotations
-from .visual_api import VisualDecisionError
-from ..perception.instances.visual_input import image_part
 from ..perception.instances.image_masks import mask_box
+from ..perception.instances.visual_input import draw_subject_annotations, image_content, image_part
+from .visual_api import VisualDecisionError
 
 CAMERAS = {'3': 'H', '2': 'L', '1': 'R'}
 SOURCE_STATES = ('HAS_MATCH', 'EMPTY_CONFIRMED', 'NOT_COVERED', 'NOT_REQUESTED')
@@ -17,6 +18,23 @@ VIEW_RULE = (
     ' Give each instance a tight xyxy box around its visible portion in each CURRENT RGB, including '
     'objects cut by the image edge or viewed at an angle. Use null if absent. Never extrapolate hidden '
     'boundaries. Cropping and camera angle do not disqualify a target. ')
+
+
+SURVEY_RULE = (
+    'Inventory all identifiable objects on the work surface and in bins, the work surface itself, and BOTH '
+    'visible bins including the one outside the task. Box contents and their bin separately. Include visible '
+    'deliveries. Mark head_fragment true only when an occluder hides enough of the head view to make '
+    'shape or pose measurement unreliable. Keep the visible boxes. Normal perspective is not occlusion. '
+    'Task roles, quantities and source membership select only from this inventory. Omit robot '
+    'parts, background furnishings and indistinguishable regions. ')
+
+
+CAD_RULE = (
+    'Choose cad_asset_id per physical instance by comparing CURRENT visible shape and kind with the '
+    'canonical known_assets visible_signature fields. If exactly one signature matches, return its ID even if '
+    'the prompt gives no model code. Use visible gross features. Do not require hidden faces, tiny details '
+    'or identical viewpoint. Multiple objects can share a model. Use null for tables, unbound groups, '
+    'no match or ambiguity. Never match by color, category or the word CAD alone.')
 
 
 SUPPORT_RULE = (
@@ -78,6 +96,12 @@ def _choice(values):
     return {'type': 'string', 'enum': list(values)} if values else {'type': 'string'}
 
 
+def visible_category_schema():
+    text = {'type': 'string'}
+    return _record({'scene_quote': text, 'kind': _choice(('object', 'bin', 'table')),
+                    'color': text, 'segmentation_prompt': text})
+
+
 def _text(value):
     return {'type': 'input_text', 'text': value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(',', ':'))}
 
@@ -123,6 +147,35 @@ def _history(content, reference, entities, table_ids):
                         image_part(draw_subject_annotations(rgb, masks, boxes))])
 
 
+def named_assets(text, known_assets):
+    """Only complete catalog IDs or source aliases are explicit instructions."""
+    return [code for code in known_assets
+            if re.search(r'(?<![A-Za-z0-9_])' + re.escape(code) + r'(?![A-Za-z0-9_])', text)]
+
+
+def catalog_references(asset_ids, *, thumbnail=False):
+    """One model reference per canonical CAD ID, separate from all current camera evidence."""
+    from ..cad.catalog import CadCatalog
+
+    if not asset_ids:
+        return []
+    catalog = CadCatalog.from_file()
+    content = []
+    for asset_id in asset_ids:
+        asset = catalog.record(asset_id)
+        metadata = {'modality': 'catalog_reference', 'reference': asset['asset_id'],
+                    'appearance': asset['description'], 'scope': 'appearance only, no scene position or identity'}
+        preview = catalog.preview(asset)
+        if preview is None:
+            content.append(_text(metadata))
+            continue
+        if thumbnail:
+            preview = Image.fromarray(preview)
+            preview.thumbnail((936, 416), Image.Resampling.LANCZOS)
+        content.extend(image_content(preview, **metadata))
+    return content
+
+
 def initial_inventory_schema(definitions, entities):
     """One physical instance can describe several independently visible camera boxes."""
     box = {'type': 'array', 'items': {'type': 'integer', 'minimum': 0, 'maximum': 1000},
@@ -134,6 +187,8 @@ def initial_inventory_schema(definitions, entities):
         _record({'bbox': nullable_box, 'description': {'type': 'string'}})]}
     fields = {'scene_index': {'type': 'integer', 'minimum': 1}, 'instance': {'type': ['integer', 'null'], 'minimum': 1},
               'description': {'type': 'string'}, 'views': _record(dict.fromkeys(CAMERAS, {'$ref': '#/$defs/InitialCameraView'}))}
+    fields['cad_asset_id'] = {'$ref': '#/$defs/InitialCadAsset'}
+    fields['head_fragment'] = {'type': 'boolean'}
     fields['support'] = _support_schema({key: {'type': 'integer', 'minimum': 1}
                                          for key in ('scene_index', 'instance')})
     if entities:
@@ -150,11 +205,15 @@ def initial_hold_schema():
 def expand_initial_inventory(groups, selectors, initial_hold):
     """Convert class-local instance numbers to frame-wide IDs for normal validation."""
     rows = []
-    instance_ids, histories = {}, {}
+    instance_ids, histories, models, fragments = {}, {}, {}, {}
     for group in groups:
         instance = group['instance']
         if instance is not None:
             instance = instance_ids.setdefault((group['scene_index'], instance), len(instance_ids) + 1)
+            if models.setdefault(instance, group['cad_asset_id']) != group['cad_asset_id']:
+                raise ValueError('conflicting_initial_instance_cad')
+            if fragments.setdefault(instance, group['head_fragment']) != group['head_fragment']:
+                raise ValueError('conflicting_initial_instance_visibility')
             history = group.get('history', 'NEW')
             if histories.setdefault(instance, history) != history:
                 raise ValueError('conflicting_initial_instance_history')
@@ -193,7 +252,7 @@ def expand_initial_inventory(groups, selectors, initial_hold):
             link = {'relation': link['relation'], 'group': f'g{ref}'}
         if supports.setdefault(number, link) != link:
             raise ValueError('conflicting_initial_instance_support')
-    return rows, histories, supports
+    return rows, histories, supports, models, fragments
 
 
 def _located_groups(answer, categories, evidence):
@@ -270,7 +329,7 @@ def _validate_assignment(answer, current, selector_map, entities, inspect_source
 
 
 def initial_scene_assignment(plan, capture, evidence, box_instances, role_instances, histories, entities,
-                             source_state, source_match_count, initial_hold, supports, delivery_ids=()):
+                             source_state, source_match_count, initial_hold, supports, models, fragments, known_assets, delivery_ids):
     """Turn the compiler's frame-local instance numbers into checked SAM3 proposal and role bindings."""
     current = {}
     groups = {}
@@ -288,15 +347,40 @@ def initial_scene_assignment(plan, capture, evidence, box_instances, role_instan
         else:
             name = f'g{number}'
             group = groups.setdefault(name, {'group': name, 'history': histories[number],
-                                              'members': [], 'support': supports[number]})
+                                              'members': [], 'support': supports[number], 'head_fragment': fragments[number]})
             group['members'].append(key)
+    declarations = {d.scene_quote: d for d in plan.declared_objects}
+    explicit_models = {}
+    for role, numbers in zip(plan.task_selectors, role_instances, strict=True):
+        codes = named_assets(role.instruction_quote, known_assets)
+        for code in codes:
+            record = known_assets[code]
+            if declarations[role.scene_quote].kind in record['kinds']:
+                for number in numbers:
+                    if explicit_models.setdefault(number, record['asset_id']) != record['asset_id']:
+                        raise VisualDecisionError('ambiguous_instruction_cad_binding', evidence=evidence)
+    for number, model in models.items():
+        group = groups.get(f'g{number}')
+        if group is None:
+            continue
+        subject = declarations[current[group['members'][0]].scene_quote]
+        # A catalog code quoted by the operator takes precedence over visual similarity.
+        explicit = explicit_models.get(number) or subject.asset_id
+        if explicit:
+            model = known_assets[explicit]['asset_id']
+        if model and subject.kind not in known_assets[model]['kinds']:
+            raise VisualDecisionError('cad_subject_kind_mismatch', evidence=evidence)
+        prior = entities.get(group['history'], {}).get('asset_id')
+        if prior and model and prior != model:
+            raise VisualDecisionError('instance_cad_binding_conflict', evidence=evidence)
+        group.update(cad_asset_id=model, asset_source='instruction' if explicit else 'responses_initial_scene')
     roles = {s.ref: [f'g{n}' for n in numbers] for s, numbers in zip(plan.task_selectors, role_instances, strict=True)}
     survey = plan.task.scope == 'all'
     if not survey and source_state != 'NOT_REQUESTED':
         raise VisualDecisionError('unexpected_initial_source_survey', evidence=evidence)
     answer = {'groups': list(groups.values()), 'hold': held, 'reject': [], 'selector_groups': roles,
               'source_state': source_state, 'source_match_count': source_match_count, 'initial_hold': initial_hold,
-              'request_hash': evidence['request_hash'], 'purpose': 'compile_task',
+              'request_hash': evidence['request_hash'], 'purpose': evidence['stage'],
               'observation_id': capture['observation_id'], 'generation': capture['generation']}
     # A new task can explicitly take a previous delivery from its observed source.
     targets = {name for s in plan.task_selectors if s.selection.role == 'target' for name in roles[s.ref]}
@@ -329,20 +413,30 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         group_name = {'type': 'string', 'pattern': '^g[1-9][0-9]*$'}
         bbox = {'type': ['array', 'null'], 'items': {'type': 'integer', 'minimum': 0, 'maximum': 1000},
                 'minItems': 4, 'maxItems': 4}
-        group_fields = {'category': _choice(categories), 'views': _record(dict.fromkeys(CAMERAS, bbox))}
+        group_fields = {'category': {'anyOf': [_choice(categories), visible_category_schema()]},
+                        'views': _record(dict.fromkeys(CAMERAS, bbox)), 'head_fragment': {'type': 'boolean'}}
+        models = {k: v for k, v in client.known_assets.items() if k == v['asset_id'] and v['kinds']}
+        group_fields['cad_asset_id'] = ({'anyOf': [_choice(models), {'type': 'null'}]} if models else {'type': 'null'})
         group_fields['history'] = history
+        if entities:
+            group_fields['position_changed'] = {'type': 'boolean'}
         group_fields['support'] = _support_schema({'group': group_name})
         group = _record(group_fields)
         fields = {'groups': _array(group)}
         rules = (
-            'Use CURRENT full RGB only for current facts. Locate all possible inputs, task references, '
-            'supports, known IDs and deliveries in the requested categories. Ignore robot parts, background '
-            'and unrelated bins. Include all plausible matches when uncertain. '
+            SURVEY_RULE + CAD_RULE +
+            ' Use CURRENT full RGB only for current facts. Survey visible known instances even for an action '
+            'review. Do not infer removal from occlusion. Include all plausible matches when uncertain. '
+            'Use the supplied category code whenever applicable. For a different visible obstacle supply '
+            'its own category with a unique descriptive scene_quote and a short English SAM3 noun phrase '
+            'without location. Do not assign a task role to an extra category. '
+            'For an existing ID mark position_changed only on positive evidence of movement since the '
+            'dated reference. A new viewpoint, occlusion and a missing box cannot establish movement. '
             'One group per physical instance. One view suffices for identity. '
             'Use integer box coordinates (0..1000). ' + VIEW_RULE)
         if empty_source_finishes:
-            rules += ('Inspect the entire source. On EMPTY_CONFIRMED skip boxes needed solely for the next '
-                      'pickup. Still answer all reviews and bind visible deliveries and their containers. ')
+            rules += ('Inspect the entire source. On EMPTY_CONFIRMED still locate visible instances, '
+                      'including deliveries and their containers for the collision scene. ')
         purpose = 'locate_and_assign_instances'
     else:
         group_name = _choice(named_groups)
@@ -358,16 +452,7 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
             'Use at most one supplied box per camera per group. A target without a supplied box cannot be assigned. ')
         purpose = 'scene_identity_and_roles'
     fields['selector_groups'] = _record({s: _array(group_name) for s in selector_map})
-    station_reviews = reference.get('delivery_station_reviews', {})
     delivery_ids = reference.get('delivery_ids', ())
-    if station_reviews:
-        decision = _record({'state': _choice(('REMOVED', 'PRESENT', 'UNKNOWN')),
-                            'camera': {'type': ['string', 'null'], 'enum': [*CAMERAS, None]}})
-        fields['station_review'] = _record(dict.fromkeys(station_reviews, decision))
-        rules += ('For each delivered_at_station_A ID inspect the CURRENT station polygon (xy 0..1000). '
-                  'REMOVED requires a fully visible empty station and no sign of this item elsewhere. '
-                  'PRESENT requires identification. Cite the camera or use UNKNOWN and null for incomplete '
-                  'coverage or uncertain identity. Distinguish remaining inputs. A receipt proves only release. ')
     recovery_id = reference.get('recovery_target_id')
     if recovery_id:
         rules += (f' The unfinished item {recovery_id} may now be outside its original source. Look across the '
@@ -414,16 +499,22 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
                   'include the table group and link the new part to it with support relation on. '
                   'For FAIL or REOBSERVE use null. NO_BIND without an explicit verified selection '
                   'never creates a product. Cite the decisive visible detail and camera in reason. ')
-        if product.get('transfer_destination_id'):
-            rules += (' The next pickup is this new product. Give its per-view boxes, '
-                      'identify its immediate support and separately locate the future transfer_destination_id '
-                      'using its existing ID when visible. Pickup readiness is '
-                      'checked later. Do not judge delivery or select another input now. ')
+    sites = reference.get('departure_sites', {}) if categories else {}
+    if sites:
+        fields['departures'] = _array(_record({
+            'entity_id': _choice(sites), 'camera_id': _choice(CAMERAS),
+            'event': _choice(['carried_out', 'conveyed_out']), 'site_fully_visible_and_clear': {'type': 'boolean'},
+            'outside_workspace': {'type': 'boolean'}, 'visible_evidence': {'type': 'string'}}))
+        rules += (' Return departures=[] unless a current camera directly shows a previously delivered item '
+                  'completely outside the robot work area after an external handoff or conveyor exit. '
+                  'Its delivery site must be fully visible and clear in that same camera. Describe the direct '
+                  'exit evidence. Absence, a clear source, an empty site alone, a move within the work area '
+                  'or uncertainty never establish departure. Do not list a departed ID in current groups. ')
     schema = _record(fields)
     rules += SUPPORT_RULE + 'Use the current g-number of the support group in support.group. '
     rules += 'Groups are numbered g1, g2, ... by array position. Use those names in role lists. '
     if first_assignment:
-        rules += 'There is no prior ID. Each group has a members list of labels. Put ambiguous labels and excluded receiving-bin contents in hold. '
+        rules += 'There is no prior ID. Each group has a members list of labels. Hold ambiguous labels. Group identifiable contents separately from their bins. '
     if not first_assignment:
         rules += ('Match each active_history ID at most once using dated references, motion history and current '
                   'pixels. Keep known batch IDs. previous_bindings may include retired IDs. NEW is an identified '
@@ -456,17 +547,20 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
     if reference.get('current_unpack_product'):
         state['current_unpack_product'] = product
         if not verify_unpack:
-            rules += ('Locate only the previously verified product using its current pixels and dated references. '
+            rules += ('Locate the previously verified product using its current pixels and dated references. '
                       'Match its product_id once or leave it unmatched when uncertain. It can have moved. '
                       'Exclude other parts and receiving-bin contents from product selection. Do not rejudge unpacking or create a product. ')
+        if product.get('transfer_destination_id'):
+            rules += ('Give the product boxes and its immediate support. Separately locate transfer_destination_id '
+                      'in each current view where visible, using its existing ID. Do not judge delivery or '
+                      'select another input now. ')
+    if sites:
+        state['departure_sites'] = sites
     if delivery_ids:
         state['delivery_ids'] = delivery_ids
         rules += DELIVERY_RULE
-    if station_reviews:
-        state['delivered_at_station_A'] = {
-            key: {'station_polygons_xy_1000': item['station_polygons_xy_1000']}
-            for key, item in station_reviews.items()}
     if categories:
+        state['known_assets'] = models
         state['categories'] = {key: {'phrase': s.scene_quote, 'appearance': s.segmentation_prompt, 'color': s.color,
                                      'kind': s.kind} for key, s in categories.items()}
         regions = reference.get('completed_box_regions', ())
@@ -501,15 +595,7 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         reference_ids.add(review['subject']['target_id'])
     _history(content, reference, reference_ids, {key for key, entity in entities.items() if entity.get('kind') == 'table'})
     if verify_unpack:
-        from ..cad.catalog import CadCatalog
-
-        catalog = CadCatalog.from_file()
-        asset = catalog.record(product['asset_id'])
-        content.append(_text({'reference_asset': asset['asset_id'], 'appearance': asset['description'],
-                              'scope': 'catalog appearance only; no scene position or instance identity'}))
-        preview = catalog.preview(asset)
-        if preview is not None:
-            content.append(image_part(preview))
+        content.extend(catalog_references([product['asset_id']]))
     if before is not None:
         for camera in CAMERAS:
             content.extend([_text({'before_unpack_camera': camera, 'frame': before['observation_id'],
@@ -529,7 +615,7 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
                                      else ('yes', 'no', 'unknown')) for q in review['questions']}
         schema = _record({'scene': schema, 'visual_checks': _record(checks)})
 
-    payload = {'model': client.model, 'reasoning': {'effort': client.reasoning_effort},
+    payload = {'reasoning': {'effort': client.reasoning_effort},
                'input': [{'role': 'developer', 'content': [_text(rules)]}, {'role': 'user', 'content': content}],
                'text': {'format': {'type': 'json_schema', 'name': purpose, 'strict': True, 'schema': schema}}}
 
@@ -555,6 +641,33 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
                 row['history'] = 'NEW'
         for index, row in enumerate(answer['groups'], start=1):
             row['group'] = f'g{index}'
+            if categories:
+                model = row.pop('cad_asset_id')
+                if isinstance(row['category'], dict):
+                    from .schema import DeclaredObject
+
+                    extra = DeclaredObject.model_validate(row['category'])
+                    name = next((k for k, v in categories.items() if v.scene_quote == extra.scene_quote), None)
+                    if name is None:
+                        name = f'c{len(categories) + 1}'
+                        categories[name] = extra
+                        answer.setdefault('additional_subjects', []).append(extra.model_dump(mode='json'))
+                    row['category'] = name
+                subject = categories[row['category']]
+                previous = entities.get(row['history'], {})
+                if row.get('position_changed') and not previous:
+                    raise VisualDecisionError('movement_requires_known_instance', evidence=evidence)
+                if row['history'] == 'NO_BIND':
+                    continue
+                explicit = client.known_assets.get(subject.asset_id, {}).get('asset_id')
+                asset = explicit or model
+                if (subject.asset_id and not explicit) or (asset and subject.kind not in models.get(asset, {}).get('kinds', ())):
+                    raise VisualDecisionError('cad_subject_kind_mismatch', evidence=evidence)
+                if asset and previous.get('asset_id') and previous['asset_id'] != asset:
+                    raise VisualDecisionError('instance_cad_binding_conflict', evidence=evidence)
+                if asset and not previous.get('asset_id'):
+                    source = 'instruction' if explicit else 'responses_scene_assignment'
+                    row.update(cad_asset_id=asset, asset_source=source)
         if verify_unpack:
             comparison = answer['unpack_comparison']
             groups_by_name = {g['group']: g for g in answer['groups']}

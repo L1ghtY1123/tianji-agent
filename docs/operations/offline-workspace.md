@@ -19,7 +19,7 @@ python3 /opt/jev/scripts/build_workspaces.py --arm B --output /evidence/maps
 
 `choose_arm` 取目标当前点云的均值作为取件点，通过 `WorkspaceAtlas` 对允许的每条臂分别查表。同一条臂的离线工作空间必须覆盖取件点和目的区域内至少一个采样点。两臂都符合时，取件点与目的区域参考点的基座 Y 均值非负选左臂 A，否则选右臂 B。指定臂或已锁定的臂也须通过两端筛选。
 
-普通任务按实测支撑面查表。指定落点只查该点，自由区域按不超过 1 cm 的间距采样，并纳入区域参考点和多边形顶点，过滤区域外和不满足空间约束的点。demo 直接查已有的 8 个释放位置。命中点只记录为选臂依据，实际释放位姿由 `plan_place` 确定。
+普通任务按实测支撑面查表。指定落点只查该点，自由区域按不超过 1 cm 的间距采样，并纳入区域参考点和多边形顶点，过滤区域外和不满足空间约束的点。task1 直接查已有的 8 个释放位置。命中点只记录为选臂依据，实际释放位姿由 `plan_place` 确定。
 
 每条臂的 `evaluations` 分别记录 `source.reachable` 和 `destination.reachable`，两者同时成立才有 `reachable=true`。`destination.sample_count` 是参与查表的点数，`reachable_position_world_m` 记录首个可达点，未命中时为空。中点规则始终使用目的区域参考点。离线网格是有限采样，狭窄区间可能漏检。没有一条允许的臂同时覆盖两端时返回 `no_reachable_transfer_arm`。选臂不等待模型候选，也不调用 cuRobo。后续只对锁定臂规划抓放，实际姿态、带载碰撞与路径可行性由规划技能检查。
 

@@ -9,7 +9,6 @@ from scipy.spatial import ConvexHull
 from ..paths import PROJECT_ROOT
 from ..robot.frames import points_digest
 from .catalog import CadCatalog
-from .placement_region import catalog_placement_reference
 from .pose_estimation import CadPoseEstimator
 
 
@@ -31,23 +30,25 @@ def _mask_evidence(entry):
             'geometry_mask_sha256': hashlib.sha256(np.ascontiguousarray(geometry).tobytes()).hexdigest()}
 
 
-def published_seed_continues(seed, motion_context, published, identifier, generation):
+def measured_seed_continues(seed, motion_context, measured, identifier, generation):
     """Publication can clear initial invalidation without moving the measured object."""
-    if not seed or not published or not motion_context or motion_context.get('geometry_invalidated') is not False:
+    if not seed or not measured or not motion_context or motion_context.get('geometry_invalidated') is not False:
         return False
     if seed.get('motion_context') != {**motion_context, 'geometry_invalidated': True}:
         return False
-    return (published.get('instance_id') == identifier and published.get('generation') == generation
-            and published.get('observation_id') == seed['observation_id']
-            and published.get('mesh_sha256') == seed['mesh_sha256']
-            and np.array_equal(published.get('T_world_object'), seed['T_world_object']))
+    return (measured.get('instance_id') == identifier and measured.get('generation') == generation
+            and measured.get('observation_id') == seed['observation_id']
+            and measured.get('mesh_sha256') == seed['mesh_sha256']
+            and np.array_equal(measured.get('T_world_object'), seed['T_world_object']))
 
 
 class CadGeometryResolver:
     def __init__(self, catalog, pose_estimator=None):
         self.catalog, self.pose_estimator = catalog, pose_estimator
         self.confirmed_models = {}
-        self.subject_policy = json.loads((PROJECT_ROOT / 'config/workcell/cad-bindings.json').read_text(encoding='utf-8'))
+        policy = json.loads((PROJECT_ROOT / 'config/workcell/cad-bindings.json').read_text(encoding='utf-8'))
+        self.allowed_kinds = policy['allowed_subject_kinds']
+        self.visible_signatures = policy['visible_signatures']
 
     @classmethod
     def from_environment(cls):
@@ -66,14 +67,14 @@ class CadGeometryResolver:
                 'instance_id': identifier, 'generation': generation}
         return result
 
-    def matching_models(self, subject):
-        declared = (subject.get('segmentation_query') or {}).get('asset_id')
-        if declared:
-            return [self.catalog.record(declared)]
-        color = subject.get('color', 'unknown').strip().lower()
-        colors, kinds = self.subject_policy['allowed_subject_colors'], self.subject_policy['allowed_subject_kinds']
-        return [record for asset, record in self.catalog.records.items()
-                if color in colors.get(asset, ()) and subject.get('kind') in kinds.get(asset, ())]
+    def matching_model(self, subject):
+        """Use the instance's selected model. Color never selects geometry."""
+        asset_id = subject.get('asset_id')
+        if not asset_id:
+            return None
+        if subject.get('kind') not in self.allowed_kinds.get(asset_id, ()):
+            raise ValueError('cad_subject_kind_mismatch:' + asset_id)
+        return self.catalog.record(asset_id)
 
     def resolve(self, capture, group, target, *, instruction):
         if not group or any(entry.get('entity_id') != target['id'] for entry in group):
@@ -84,32 +85,23 @@ class CadGeometryResolver:
                     or view['robot_generation'] != capture['generation']):
                 raise ValueError('cad_capture_mismatch')
         generation = capture['generation']
-        color = target.get('color', 'unknown').strip().lower()
-        records = self.matching_models(target)
+        record = self.matching_model(target)
         cache_key = (generation, target['id'])
-        if not records:
+        evidence = {'source': target.get('asset_source'), 'instance_id': target['id'],
+                    'observation_id': capture['observation_id'], 'generation': generation}
+        if record is None:
             self.confirmed_models.pop(cache_key, None)
             result = deepcopy(target)
             result.pop('cad', None)
             result['cad_match'] = {'status': 'not_requested', 'geometry_policy': 'measured_obb',
-                'evidence': {**deepcopy(self.subject_policy), 'instance_id': target['id'],
-                            'confirmed_identity_color': color},
-                'observation_id': capture['observation_id'], 'generation': generation}
+                                   'evidence': evidence}
             return result
-        self.confirmed_models = {key: value for key, value in self.confirmed_models.items()
-                                 if key[0] == generation}
-        if len(records) != 1:
-            raise ValueError('user_declared_cad_binding_ambiguous')
-        record = records[0]
         saved = self.confirmed_models.get(cache_key)
         if saved and (saved['asset_id'] != record['asset_id']
                       or saved['source_sha256'] != record['source_sha256']):
             self.confirmed_models.pop(cache_key)
             saved = None
-        match = {'evidence': {**deepcopy(self.subject_policy), 'asset_id': record['asset_id'],
-            'instance_id': target['id'], 'confirmed_identity_color': color,
-            'observation_id': capture['observation_id'], 'generation': generation,
-            'role': 'user_declared_model_binding', 'current_foundationpose_required': True}}
+        evidence.update(asset_id=record['asset_id'], current_foundationpose_required=True)
         result = deepcopy(target)
         geometry = self.catalog.geometry(record['mesh_key'])
         selection = target['measurement_camera_selection']
@@ -122,50 +114,39 @@ class CadGeometryResolver:
         motion_history = capture.get('cad_motion_context')
         motion_context = deepcopy(motion_history.get(target['id'])) if isinstance(motion_history, dict) else None
         tracking_seed = None
-        published_continuity = published_seed_continues(
+        measured_continuity = measured_seed_continues(
             seed, motion_context, capture.get('measured_static_cad'), target['id'], generation)
         if (seed and motion_context is not None
-                and (seed.get('motion_context') == motion_context or published_continuity)
+                and (seed.get('motion_context') == motion_context or measured_continuity)
                 and seed['mesh_sha256'] == geometry['mesh_sha256']
                 and seed['observation_id'] != capture['observation_id']
                 and seed['capture_time'] < capture['time']):
             tracking_seed = {**seed, 'instance_id': target['id'], 'source_sha256': record['source_sha256']}
-        fixed = capture.get('depth_confirmed_published_pose')
-        if (camera == '3' and fixed and fixed['instance_id'] == target['id'] and fixed['mesh_sha256'] == geometry['mesh_sha256']
-                and fixed['source_sha256'] == record['source_sha256']):
-            pose = np.asarray(fixed['T_world_object'])
-            source_pose = fixed['T_world_source']
-            estimated = {'source': 'published_pose_confirmed_by_head_rgbd', 'camera_id': '3', 'status': 'reused',
-                         'geometry_observation_id': fixed.get('pose_evidence', {}).get('geometry_observation_id',
-                                                                                     fixed['observation_id']),
-                         'capture_id': capture['observation_id']}
-            view_estimation['policy'] = estimated['source']
-        else:
-            try:
-                estimated = self._estimate_view(capture, entry, record, tracking_seed=tracking_seed)
-            except (ValueError, RuntimeError, OSError) as error:
-                if not (published_continuity and tracking_seed):
-                    raise
-                view_estimation['attempts'].append({'camera_id': camera, 'status': 'tracking_failed', 'reason': str(error)})
-                estimated = self._estimate_view(capture, entry, record)
-            pose = np.asarray(estimated['T_world_object'])
-            source_pose = estimated['T_world_source']
-        if published_continuity and estimated.get('tracking_seed'):
+        try:
+            estimated = self._estimate_view(capture, entry, record, tracking_seed=tracking_seed)
+        except (ValueError, RuntimeError, OSError) as error:
+            if not (measured_continuity and tracking_seed):
+                raise
+            view_estimation['attempts'].append({'camera_id': camera, 'status': 'tracking_failed', 'reason': str(error)})
+            estimated = self._estimate_view(capture, entry, record)
+        pose = np.asarray(estimated['T_world_object'])
+        source_pose = estimated['T_world_source']
+        if measured_continuity and estimated.get('tracking_seed'):
             view_estimation['tracking_basis'] = 'published_pose_with_reciprocal_current_depth'
         view_estimation['attempts'].append({'camera_id': entry['camera_id'],
             'valid_depth_count': selection['valid_depth_pixels_by_camera'][camera], 'status': estimated['status'],
             'pose_evidence': deepcopy(estimated)})
         mask_evidence = [_mask_evidence(entry)]
         view = capture['views'][view_estimation['selected_camera_id']]
-        match_evidence = deepcopy(match['evidence'])
+        match_evidence = deepcopy(evidence)
         match_evidence.update(
             historical_match_reused=saved is not None,
-            match_source_observation_id=match['evidence'].get('observation_id'),
+            match_source_observation_id=evidence['observation_id'],
             current_identity_binding={'entity_id': target['id'], 'observation_id': capture['observation_id'],
                 'generation': generation, 'source': target.get('identity_source', 'preconfirmed_group'),
                 'evidence': deepcopy(target.get('identity_evidence', []))})
         self.confirmed_models[cache_key] = {'asset_id': record['asset_id'],
-            'source_sha256': record['source_sha256'], 'evidence': deepcopy(match['evidence']),
+            'source_sha256': record['source_sha256'], 'evidence': deepcopy(evidence),
             'pose_seed': {'T_world_object': pose.tolist(), 'mesh_sha256': geometry['mesh_sha256'],
                 'observation_id': capture['observation_id'], 'capture_time': capture['time'],
                 'motion_context': motion_context},
@@ -197,8 +178,6 @@ class CadGeometryResolver:
         result['position'] = pose[:3, 3].tolist()
         result['position_source'] = 'registered_cad_pose'
         result.pop('cad_match', None)
-        if record.get('placement_support'):
-            return catalog_placement_reference(result, geometry, record['placement_support'])
         return result
 
     def _estimate_view(self, capture, entry, record, *, tracking_seed=None):

@@ -2,7 +2,7 @@
 
 ## 当前位姿处理
 
-蓝盒、黑色 CAD 工件按实例调用 FoundationPose。按头部、左腕、右腕选第一路合格输入。相机、帧和 CAD 资产标识用于绑定数据。Agent 保留原生 `T_camera_object`，以 `T_world_camera @ T_camera_object` 得到世界位姿，按模型坐标系换算原 CAD 抓姿。注册和跟踪都直接使用返回值，不按掩码轮廓、深度残差、盒底、盒沿或桌高校正位姿，也不按这些指标拒绝结果或切换相机。
+蓝盒、黑色 CAD 工件按实例调用 FoundationPose。工件和两个盒子只用头部相机 3 的合格输入，缺测时不换腕部。相机、帧和 CAD 资产标识用于绑定数据。Agent 保留原生 `T_camera_object`，以 `T_world_camera @ T_camera_object` 得到世界位姿，按模型坐标系换算原 CAD 抓姿。注册和跟踪都直接使用返回值，不按掩码轮廓、深度残差、盒底、盒沿或桌高校正位姿，也不按这些指标拒绝结果或切换相机。
 
 盒内底与开口边界取自 CAD 目录。固定衬垫若未建模，盒底与真实承托面会有高度差。位姿输出本身不包含衬垫厚度。运动规划仍需检查接触、可达性和碰撞。见[观测技能](../../skills/observe_scene/SKILL.md)和[配准实现](../../src/tianji_agent/cad/registration.py)。
 

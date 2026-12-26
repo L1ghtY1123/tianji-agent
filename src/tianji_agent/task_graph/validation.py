@@ -79,17 +79,15 @@ COMPUTATION_FACTS = {
 def _observation_work(node):
     """A graph request that can already have been satisfied on this incoming path."""
     if node['type'] == 'router':
-        if node.get('rule') == 'observation_pose':
+        if node.get('rule') in {'observation_pose', 'unpack_approach'}:
             return None
         # Choice routers also depend on the remaining budget of each branch.
         return None if node.get('choices') else ('visual_condition', node['condition'])
     skill, args = node.get('skill'), node.get('arguments', {})
     if skill == 'observe_scene':
         return skill, args.get('analysis_scope', 'scene')
-    if skill == 'global_map':
-        return skill, args.get('exclusion_state', 'selected')
-    if skill == 'local_map':
-        return skill, ''
+    if skill == 'update_scene':
+        return skill, 'pickup' if args.get('bind_target') else 'observation'
     if skill == 'choose_arm':
         return skill, args.get('arm', 'auto')
     if skill in COMPUTATION_FACTS or skill in {'ground_task', 'check_remaining_inputs', 'verify_placement'}:
@@ -115,14 +113,15 @@ def _completed_observation_work(completed, node, contract, status, work):
     effects = contract.get('planning_effects', {})
     invalidated = {name for name, fact in COMPUTATION_FACTS.items() if fact in effects and effects[fact] is not True}
     current = frozenset(pair for pair in completed if pair[0] != 'visual_condition' and pair[0] not in invalidated)
-    if skill in {'global_map', 'local_map'}:
-        return frozenset(pair for pair in current if pair[0] not in {'global_map', 'local_map'}
+    if skill == 'update_scene':
+        return frozenset(pair for pair in current if pair[0] != skill
                          and pair[0] not in COMPUTATION_FACTS) | {work}
     if skill == 'bind_next_transfer':
         # This skill proves the preceding physical deliveries before it can select the next input.
         return frozenset({('bind_next_transfer', '')})
     if skill in {'select_target', 'identify_target', 'identify_destination'}:
-        return frozenset(pair for pair in current if pair[0] not in COMPUTATION_FACTS) - {('global_map', 'selected'), ('check_remaining_inputs', '')}
+        return frozenset(pair for pair in current if pair[0] not in COMPUTATION_FACTS) - {
+            ('update_scene', 'pickup'), ('check_remaining_inputs', '')}
     if work:
         return frozenset(pair for pair in current if pair[0] != skill) | {work}
     return current
@@ -130,19 +129,24 @@ def _completed_observation_work(completed, node, contract, status, work):
 
 def _invocation_conflict(node, facts, completed, single_transfer):
     """Check alternative receipt sources and frame provenance across expanded scopes."""
+    if facts.get('vla_pose_ready') and node['type'] in {'skill', 'router'} and node.get('skill') != 'vla_unpack':
+        return 'vla_preparation_requires_immediate_start'
     if facts.get('task_verified'):
         # A verified task may only prepare and perform its final, empty-handed return.
         if node['type'] == 'router' and node.get('rule') != 'observation_pose':
             return 'visual_judgment_after_task_verification'
         if node['type'] == 'skill':
             allowed = {'observe_scene': {'analysis_scope': 'return_motion'},
-                       'local_map': {}, 'move_to_observe': {}}
+                       'update_scene': {}, 'move_to_observe': {}}
             args = allowed.get(node['skill'])
             if args is None or any(node['arguments'].get(k) != v for k, v in args.items()):
                 return 'only_return_after_task_verification'
     if node['type'] == 'router':
+        if node.get('rule') == 'unpack_approach':
+            return None
         if node.get('rule') == 'observation_pose':
-            if not (facts.get('unpack_verified') or facts.get('release_verified')
+            initial = facts.get('initial_capture') and completed == {('ground_task', '')}
+            if not (initial or facts.get('unpack_verified') or facts.get('release_verified')
                     or ('bind_next_transfer', '') in completed
                     or facts.get('task_verified') and facts.get('observation_pose_ready')):
                 return 'pose_check_requires_action_receipt'
@@ -153,6 +157,12 @@ def _invocation_conflict(node, facts, completed, single_transfer):
             return 'fresh_observation_required_before_visual_judgment'
         return None
     skill = node.get('skill')
+    if skill == 'update_scene':
+        depth = ('observe_scene', 'return_motion') in completed
+        if facts.get('task_verified') and not depth:
+            return 'return_requires_action_depth'
+        if not depth and not facts.get('grasp_view_ready'):
+            return 'scene_update_requires_measurement'
     if skill == 'move_to_observe':
         if single_transfer and not (facts.get('release_verified') or facts.get('unpack_verified') or facts.get('task_verified')):
             return 'single_transfer_requires_initial_pickup_view'
@@ -165,7 +175,7 @@ def _invocation_conflict(node, facts, completed, single_transfer):
 
 def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=None,
                           require_completion=False, required_final_facts=None, single_transfer=False,
-                          phase_demo_targets=(), product_delivery=None):
+                          phase_task1_targets=(), product_delivery=None):
     data = graph.model_dump()
     scopes = {scope['id']: scope for scope in [data, *data['subgraphs']]}
     all_nodes = {node['id']: node for scope in scopes.values() for node in scope['nodes']}
@@ -200,7 +210,9 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                 unknown = refs(node['arguments']) - derived - {'$target', '$source', '$destination', '$work_area'}
                 if unknown:
                     issues.append('invalid_argument_binding:' + node['id'] + ':' + ','.join(sorted(unknown)))
-            # A local pose predicate refines only the measured pose fact. Visual routers choose edges.
+            elif node.get('rule') == 'unpack_approach' and (scope.get('template_id') != 'unpack_v1'
+                    or scope['entry'] != node['id'] or not any(n.get('skill') == 'prepare_unpack' for n in scope['nodes'])):
+                issues.append('unpack_approach_requires_template:' + node['id'])
     if issues:
         raise GraphValidationError(issues)
 
@@ -281,10 +293,12 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                     issues.append('action_requires_immediate_review:' + scope['id'] + '/' + identifier)
                     continue
             if kind == 'skill':
+                motion_survey_update = node['skill'] == 'update_scene' and ('observe_scene', 'return_motion') in completed
                 if require_completion:
                     call = root_call or identifier
-                    demo = scope.get('template_id') == 'demo' or state.get('pending_demo_review', False)
-                    for recovery in sorted(required_recoveries(node['skill'], node['arguments'], demo=demo)):
+                    task1 = scope.get('template_id') == 'task1' or state.get('pending_task1_review', False)
+                    required = required_recoveries(node['skill'], node['arguments'], task1=task1, motion_survey_update=motion_survey_update)
+                    for recovery in sorted(required):
                         if call not in authorized.get(recovery, ()):
                             issue = 'missing_recovery_route:' + recovery + ':' + call
                             issues.append(issue)
@@ -292,30 +306,30 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                                 'required_kind': recovery, 'skill': node['skill'], 'node': identifier,
                                 'scope': scope['id'], 'symbolic_path': list(path)})
                 phase = state.get('transfer_phase', 1)
-                if (state.get('return_for_demo') and node['skill'] in {'identify_target', 'prepare_unpack'}
-                        and scope.get('template_id') != 'demo'):
+                if (state.get('return_for_task1') and node['skill'] in {'identify_target', 'prepare_unpack'}
+                        and scope.get('template_id') != 'task1'):
                     issues.append('unnecessary_observation_return:' + scope['id'] + '/' + identifier)
                     continue
                 if node['skill'] == 'bind_next_transfer':
-                    if node['arguments']['phase'] != phase + 1 or phase >= len(phase_demo_targets):
+                    if node['arguments']['phase'] != phase + 1 or phase >= len(phase_task1_targets):
                         issues.append('transfer_phase_out_of_order:' + identifier)
                         continue
-                elif node['skill'] == 'verify_task_completion' and phase < len(phase_demo_targets):
+                elif node['skill'] == 'verify_task_completion' and phase < len(phase_task1_targets):
                     issues.append('transfer_phase_unfinished:' + identifier)
                     continue
-                elif node['skill'] == 'identify_target' and phase_demo_targets:
+                elif node['skill'] == 'identify_target' and phase_task1_targets:
                     target = node['arguments']['target_id']
                     if phase > 1 and target != '$selected':
                         issues.append('transfer_phase_requires_selected:' + identifier)
                         continue
-                    # A verified product belongs to its own delivery, even when its input required demo.
-                    expected = phase_demo_targets[phase - 1]
-                    if scope.get('template_id') == 'demo':
+                    # A verified product belongs to its own delivery, even when its input required task1.
+                    expected = phase_task1_targets[phase - 1]
+                    if scope.get('template_id') == 'task1':
                         if target not in expected:
-                            issues.append('pink_demo_source_or_scope_mismatch:' + identifier)
+                            issues.append('task1_source_or_scope_mismatch:' + identifier)
                             continue
                     elif expected and target != '$product':
-                        issues.append('pink_demo_required:' + identifier)
+                        issues.append('task1_required:' + identifier)
                         continue
                 missing = refs(node['arguments']) & (derived | {'$target'}) - available
                 if missing:
@@ -353,6 +367,8 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                     # This path cannot establish effects. Other reachable paths can still be checked.
                     continue
                 effects = contract.get('planning_effects', {})
+                if motion_survey_update:
+                    effects = {**effects, 'observation_map_ready': False}
                 if node['skill'] == 'verify_unpack' and delivery is not None:
                     effects = {**effects, 'needs_place': delivery}
                 produced = set(contract.get('result_bindings', {}))
@@ -372,15 +388,15 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                         changed.update({key: value for key, value in effects.items() if value is not None})
                         if (node['skill'] == 'move_to_observe' and not state.get('task_verified')
                                 and (state.get('release_verified') or state.get('unpack_verified'))):
-                            changed['return_for_demo'] = True
+                            changed['return_for_task1'] = True
                         elif node['skill'] == 'identify_target':
-                            changed.pop('return_for_demo', None)
+                            changed.pop('return_for_task1', None)
                         if node['skill'] == 'bind_next_transfer':
                             changed['transfer_phase'] = node['arguments']['phase']
-                        elif node['skill'] == 'execute_place' and scope.get('template_id') == 'demo':
-                            changed['pending_demo_review'] = True
+                        elif node['skill'] == 'execute_place' and scope.get('template_id') == 'task1':
+                            changed['pending_task1_review'] = True
                         elif node['skill'] == 'verify_placement':
-                            changed.pop('pending_demo_review', None)
+                            changed.pop('pending_task1_review', None)
                         # A successful command leaves an obligation across subgraph boundaries.
                         for fact in contract.get('expected_effects', ()):
                             key = 'pending_effect:' + fact
@@ -401,6 +417,14 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                                     changed[key] = value
                     established = _completed_observation_work(completed, node, contract, status, work)
                     outcomes.append((status, changed, retained | (produced if status == 'success' else set()), established, path))
+            elif node.get('rule') == 'unpack_approach':
+                # The current joint feedback is available at execution only.
+                statuses = ['prepare', 'unknown']
+                if state.get('release_verified'):
+                    statuses.append('survey')
+                elif not state.get('observation_map_ready'):
+                    statuses.append('map')
+                outcomes = [(s, state, available, completed, path) for s in statuses]
             elif pose_check:
                 if state.get('task_verified') and not (state.get('release_verified') or state.get('unpack_verified')):
                     # Initially empty, already observed. There is no action map to return on.

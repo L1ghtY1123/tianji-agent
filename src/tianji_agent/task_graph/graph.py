@@ -238,8 +238,8 @@ class SubgraphNode(StrictModel):
 class RouterNode(StrictModel):
     type: Literal['router']
     id: Identifier
-    rule: Literal['visual', 'observation_pose'] = 'visual'
-    condition: str = Field(min_length=1, description='Quoted visual condition, or observation_pose_ready inside the fixed return template.')
+    rule: Literal['visual', 'observation_pose', 'unpack_approach'] = 'visual'
+    condition: str = Field(min_length=1, description='Quoted visual condition or a local feedback predicate. unpack_approach is internal to unpack_v1.')
     choices: tuple[str, ...] = Field(default=(), max_length=64, description=(
         'For branch selection, list the exact outgoing edge.on values, including unknown. '
         'Use meaningful alternatives for the quoted condition. Responses selects one on the current observation. '
@@ -249,6 +249,9 @@ class RouterNode(StrictModel):
     def declared_choices(self):
         if self.rule == 'observation_pose' and (self.condition != 'observation_pose_ready' or self.choices):
             raise ValueError('invalid_observation_pose_predicate')
+        if self.rule == 'unpack_approach' and (self.condition != 'unpack_approach'
+                or self.choices != ('prepare', 'survey', 'map', 'unknown')):
+            raise ValueError('invalid_unpack_approach_router')
         if self.rule == 'visual' and len(set(self.choices) - {'unknown'}) > 3:
             raise ValueError('visual_router_requires_at_most_three_concrete_branches')
         if self.choices and (len(self.choices) < 2 or len(set(self.choices)) != len(self.choices)
@@ -315,7 +318,7 @@ class Subgraph(StrictModel):
 RECOVERY_TRIGGERS = {
     'observation': {
         'observe_scene', 'ground_task', 'select_target', 'check_remaining_inputs', 'identify_target',
-        'identify_destination', 'global_map', 'perceive_placement_zone', 'choose_arm', 'generate_grasps',
+        'identify_destination', 'update_scene', 'perceive_placement_zone', 'choose_arm', 'generate_grasps',
         'filter_grasp_poses', 'plan_grasp', 'verify_task_completion', 'verify_placement', 'verify_unpack',
     },
     'planning': {'filter_grasp_poses', 'plan_grasp'},
@@ -325,11 +328,11 @@ RECOVERY_TRIGGERS = {
 }
 
 
-def required_recoveries(skill, arguments, *, demo):
-    if skill == 'observe_scene' and arguments.get('analysis_scope') == 'return_motion':
+def required_recoveries(skill, arguments, *, task1, motion_survey_update):
+    if motion_survey_update or (skill == 'observe_scene' and arguments.get('analysis_scope') == 'return_motion'):
         return set()
     kinds = {kind for kind, skills in RECOVERY_TRIGGERS.items() if skill in skills}
-    if demo:
+    if task1:
         kinds -= {'place_planning', 'placement'}
     if kinds & {'empty_grasp', 'placement'}:
         kinds.update(('observation', 'planning'))
@@ -364,9 +367,9 @@ class Graph(StrictModel):
     recovery_routes: tuple[RecoveryRoute, ...] = Field(default_factory=tuple, max_length=5, description=(
         'Declare every applicable fixed recovery at each ROOT call including its nested steps. '
         'Group all source IDs once per kind. Ordinary transfer: observation, planning, empty_grasp, '
-        'place_planning. Demo transfer: observation, planning, empty_grasp. Ordinary verify_placement: '
-        'observation, placement, planning, place_planning. Demo review and verify_unpack: observation. '
-        'Include grounding, surveys, selection, global maps and task verification in observation.'))
+        'place_planning. task1 transfer: observation, planning, empty_grasp. Ordinary verify_placement: '
+        'observation, placement, planning, place_planning. task1 review and verify_unpack: observation. '
+        'Include grounding, surveys, selection, instance scene updates and task verification in observation.'))
 
     @model_validator(mode='after')
     def coherent_topology(self):

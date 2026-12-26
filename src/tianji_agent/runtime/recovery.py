@@ -3,10 +3,12 @@ from copy import deepcopy
 
 from ..task_graph.graph import RECOVERY_TRIGGERS
 from ..task_graph.outcomes import GraphSkillResult
-from ..robot_skills.transfer_receipts import demo_endpoint, placement_review_matches, valid_release_receipt
+from ..robot_skills.transfer_receipts import task1_endpoint
+from ..robot.transfer_receipts import placement_review_matches, valid_release_receipt
 from ..planning.place import OBJECT_POLICY
 from .recovery_view import prepare_recovery_view
-from .diagnostics import DiagnosticError, skill_error_result
+from ..robot.errors import DiagnosticError
+from .diagnostics import skill_error_result
 from .observation_failures import observation_gap
 from .execution_state import bind_failure_context, result_status
 
@@ -71,15 +73,14 @@ class TransferRecovery:
             fault = self.stack[-1]
             trigger.update(source='recovery', kind=fault['kind'], fault_invocation_id=fault['fault_invocation_id'])
         result = await self.controller._invoke_policy_skill(name, args, self.context, trigger=trigger)
-        if self.stack and result.status in {'success', 'empty'}:
-            contract = self.controller.registry.contracts[name]
-            effects = (result.evidence.get('completion') or {}).get('effects') or {}
-            if not result.confirmed_for(name) or set(effects) != set(contract.expected_effects).difference(contract.verify_by):
-                return GraphSkillResult(status='unknown', evidence={'skill': name,
-                    'reason': 'recovery_completion_unconfirmed', 'details': result.evidence})
+        if result.status in {'success', 'empty'} and not result.confirmed_for(self.controller.registry.contracts[name]):
+            return GraphSkillResult(status='unknown', evidence={'skill': name,
+                'reason': 'recovery_completion_unconfirmed' if self.stack else 'node_effect_unconfirmed',
+                'details': result.evidence})
         if result.status == 'success':
             target = self.controller.state.get('target_id')
-            if name == 'observe_scene' and self.context.get('recovery_observation', {}).get('target_id'):
+            if (name == 'observe_scene' and args.get('analysis_scope') != 'return_motion'
+                    and self.context.get('recovery_observation', {}).get('target_id')):
                 expected = self.context['recovery_observation']['target_id']
                 proof = self.context.get('recovery_identity') or {}
                 capture = self.context['latest_capture']
@@ -109,6 +110,10 @@ class TransferRecovery:
         return await self.handle(name, args, await self.raw(name, args))
 
     async def handle(self, name, args, result):
+        if ((name == 'observe_scene' and args.get('analysis_scope') == 'return_motion')
+                or (name == 'update_scene' and (self.context.get('observation') or {}).get('return_motion') is not None)):
+            # Do not recursively repeat the survey that is already preparing a safe return.
+            return result
         kind = failure_kind(name, result)
         if not kind:
             return result
@@ -131,11 +136,13 @@ class TransferRecovery:
             'process_clear': not c.state['facts'].get('unpack_pending') or name == 'verify_unpack',
             'budget_available': key not in self.spent,
         }
-        if name == 'observe_scene':
-            checks['identity_survey'] = args.get('analysis_scope') != 'return_motion'
         if kind == 'place_planning':
             holding = ctx.get('holding') or {}
             checks['ordinary_placement'] = (ctx.get('placement_zone') or {}).get('policy') == OBJECT_POLICY
+            scene = c.memory.collision.motion_binding
+            checks['holding_scene_current'] = bool(not c.memory.collision.refresh_required and scene.get('scene_token')
+                and scene.get('generation') == c.state['generation'] and scene.get('target_id') == target
+                and holding.get('scene_token') == scene['scene_token'])
             checks['verified_attachment'] = bool(holding.get('verified') and holding.get('attached')
                                                  and holding.get('instance_id') == target)
         elif kind != 'empty_grasp':
@@ -179,6 +186,8 @@ class TransferRecovery:
                           if key in review})
         if kind == 'observation':
             frame['observation_gap'] = observation_gap(result.evidence)
+            if name == 'update_scene':
+                frame['observation_purpose'] = ctx.get('observation_purpose')
         self.stack.append(frame)
         c.emit('recovery_enter', '进入失败恢复', frame)
         try:
@@ -205,7 +214,7 @@ class TransferRecovery:
                 if k in {'skill', 'reason', 'error_code', 'failure_source', 'target_id', 'details'}})
         finally:
             self.stack.pop()
-        if recovered.status in {'success', 'empty'} and not recovered.confirmed_for(name):
+        if recovered.status in {'success', 'empty'} and not recovered.confirmed_for(contract):
             recovered = GraphSkillResult(status='unknown', evidence={'skill': name,
                 'reason': 'recovery_completion_unconfirmed', 'details': recovered.evidence})
         c.emit('recovery_return', '恢复返回调用点',
@@ -221,7 +230,7 @@ class TransferRecovery:
             await self.clear_pickup(target)
         prepared = await prepare_recovery_view(self, target_id=target, reason=reason,
                                                require_pose=kind == 'observation' or
-                                               (c.state.get('active_policy_node') or {}).get('template_id') == 'demo')
+                                               (c.state.get('active_policy_node') or {}).get('template_id') == 'task1')
         if (prepared.get('status') != 'success' or prepared.get('gripper_open_verified') is not True
                 or prepared.get('target_id') != target or prepared.get('after_time') is None):
             raise DiagnosticError('recovery_view_unconfirmed', {'target_id': target})
@@ -269,12 +278,17 @@ class TransferRecovery:
                     returned['next_capture_id'] = ctx['latest_capture']['observation_id']
             return await self.raw(name, args)
         retry_next_view = name == 'observe_scene' and args.get('analysis_scope') == 'next_input'
-        if (name in {'check_remaining_inputs', 'select_target'} or retry_next_view) and ctx.get('delivery_view'):
+        retry_next_update = (name == 'update_scene' and not args.get('bind_target')
+                             and self.stack[-1].get('observation_purpose') == 'next_input')
+        if (name in {'check_remaining_inputs', 'select_target'} or retry_next_view or retry_next_update) and ctx.get('delivery_view'):
             returned = ctx['delivery_view']
             returned.pop('source_presence', None)
             returned.pop('next_capture_id', None)
             returned['feedback_time'] = max(returned['feedback_time'], self.view_after_time)
-            if name == 'check_remaining_inputs' or retry_next_view:
+            if name == 'check_remaining_inputs' or retry_next_view or retry_next_update:
+                if retry_next_update:
+                    # Repeat the failed publication with the same next-item census and handoff.
+                    await self.needed('observe_scene', {'capture_mode': 'reuse_current', 'analysis_scope': 'next_input'})
                 return await self.raw(name, args)
             # The census skill owns its fresh exposure; the survey consumes that same triplet.
             census = await self.call('check_remaining_inputs', {})
@@ -286,7 +300,7 @@ class TransferRecovery:
             if census.status != 'success':
                 return census
             await self.needed('observe_scene', {'capture_mode': 'reuse_current', 'analysis_scope': 'next_input'})
-            await self.needed('global_map', {'exclusion_state': 'observation'})
+            await self.needed('update_scene')
             return await self.call(name, args)
         if name == 'ground_task':
             ctx['recovery_observation'] = {'reason': failure.evidence['reason'], 'census': True, 'after_time': self.view_after_time}
@@ -295,34 +309,33 @@ class TransferRecovery:
             finally:
                 ctx.pop('recovery_observation', None)
         original = ctx.get('recovery_observation', {})
-        needs_identity = name not in {'observe_scene', 'select_target'} and args.get('exclusion_state') != 'observation'
+        needs_identity = name not in {'observe_scene', 'select_target', 'update_scene'} or args.get('bind_target')
         bound = original.get('target_id') or (target if needs_identity else None)
         result = await self.survey(bound, failure.evidence['reason'], census=name == 'select_target')
         if name == 'observe_scene':
             # After selection the transfer entry normally reuses its already mapped frame.
-            # A fresh recovery exposure replaces it; identify_target consumes that same global map.
-            if c.task_progress.completed_input_ids() and ctx.get('delivery_view'):
-                frame = ctx['observation']['observation_id']
-                if c.spatial_memory.refresh_required or c.spatial_memory.scene.get('global_observation_id') != frame:
-                    await self.needed('global_map', {'exclusion_state': 'observation'})
+            # A fresh recovery exposure replaces it; identify_target uses that same measured scene.
+            if (c.task_progress.completed_input_ids() and ctx.get('delivery_view')
+                    and not c.memory.collision.instance_scene_ready(ctx['observation'])):
+                await self.needed('update_scene')
             return result
         task = c.active_object_task or c.task_spec
         if name == 'select_target' or (name == 'identify_target' and (
                 c.task_progress.completed_input_ids() or (task and 'vla_unpack' in task.processing and not task.work_area_ref))):
-            await self.needed('global_map', {'exclusion_state': 'observation'})
+            await self.needed('update_scene')
         # A new survey invalidates the previous source and destination evidence.
         if (name in {'identify_destination', 'perceive_placement_zone', 'choose_arm', 'generate_grasps',
                      'filter_grasp_poses', 'plan_grasp'}
-                or name == 'global_map' and args.get('exclusion_state') == 'selected'):
+                or name == 'update_scene' and args.get('bind_target')):
             return await self.grasp_inputs(target, until=name, surveyed=True, failed_args=args)
         return await self.call(name, args)
 
     def can_reuse_grasp_inputs(self, target):
         c, ctx = self.controller, self.context
         capture = ctx['latest_capture']
-        scene = c.spatial_memory.motion_binding
+        scene = c.memory.collision.motion_binding
         zone = ctx['placement_zone']
-        return (not c.spatial_memory.refresh_required and scene.get('target_id') == target
+        return (c.memory.collision.instance_scene_ready(ctx['observation'], target_id=target)
                 and scene.get('generation') == capture['generation'] == zone['generation']
                 and scene.get('scene_token') == zone['scene_token']
                 and bool((ctx.get('_observation_analysis') or {}).get('key'))
@@ -333,7 +346,7 @@ class TransferRecovery:
     async def grasp_inputs(self, target, *, until, surveyed=False, failed_args=None, capture_mode='fresh'):
         c, ctx = self.controller, self.context
         destination = failed_args if until == 'identify_destination' else self.destination_args.get(target)
-        if not target or target != c.task_progress.current_id or (not destination and until != 'global_map'):
+        if not target or target != c.task_progress.current_id or (not destination and until != 'update_scene'):
             raise DiagnosticError('recovery_binding_unavailable', {'target_id': target})
         relocated = ctx.get('recovery_pickup_id')
         identity = ctx.get('recovery_identity') if surveyed and relocated else None
@@ -356,7 +369,7 @@ class TransferRecovery:
             await self.survey(target, self.stack[-1]['reason'], capture_mode=capture_mode)
         for name, args in (
             ('identify_target', {'target_id': target}), ('identify_destination', destination),
-            ('global_map', {'exclusion_state': 'selected'}), ('perceive_placement_zone', {}),
+            ('update_scene', {'bind_target': True}), ('perceive_placement_zone', {}),
             ('choose_arm', self.arm_args.get(target, {})), ('generate_grasps', {}),
             ('filter_grasp_poses', {}), ('plan_grasp', {}),
         ):
@@ -396,7 +409,7 @@ class TransferRecovery:
                         and held.get('state') == 'empty' and not held.get('attached') and not held.get('verified')
                         for held in (ctx.get('holding'), c.holding_state)))
         receipt = ctx.get('release_receipt') or {}
-        if ctx.get('holding') or c.holding_state or demo_endpoint(receipt):
+        if ctx.get('holding') or c.holding_state or task1_endpoint(receipt):
             return False
         review = record.get('placement_review') or {}
         return (valid_release_receipt(receipt, target, c.state['destination_id'], record.get('release_feedback_id'))
@@ -411,7 +424,7 @@ class TransferRecovery:
         holding = ctx.get('holding') or c.holding_state or {}
         if holding.get('verified') or holding.get('attached'):
             raise DiagnosticError('observation_motion_requires_empty_hands', {'target_id': target})
-        c.spatial_memory.invalidate([target])
+        c.memory.collision.invalidate([target])
         c.holding_state = None
         ctx.pop('holding', None)
         for key in ('plan', 'place_plan', 'grasp_execution', 'release_execution_evidence', 'place_plan_binding'):

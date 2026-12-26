@@ -7,9 +7,11 @@ from copy import deepcopy
 import numpy as np
 
 from ..task_graph.placement import ReleaseLedgerSnapshot
-from ..planning.place import DEMO_POLICY, OBJECT_POLICY
-from ..planning.place.release_pose import JOINT_RELEASE_SOURCE
-from ..robot.errors import joint_endpoint_evidence
+from ..planning.place import TASK1_POLICY, OBJECT_POLICY
+from ..robot.transfer_receipts import (
+    confirmed_joint_arrival, delivery_site, execution_key, placement_review_matches,
+    release_execution_evidence_id, valid_release_receipt,
+)
 from ..robot.contracts import WRIST_CAMERAS
 from ..robot.gripper import gripper_feedback_state, position_state
 from ..perception.instances.identity import valid_placement_region
@@ -20,144 +22,10 @@ def _require(condition, reason):
         raise ValueError("release_verification_" + reason)
 
 
-def _execution_key(evidence):
-    return hashlib.sha256(json.dumps({key: value for key, value in evidence.items() if key != 'sha256'},
-        sort_keys=True, allow_nan=False, default=lambda value: value.tolist()).encode()).hexdigest()
-
-
-def release_execution_evidence_id(evidence):
-    """Validate a Base release measurement, including a measured failure to open."""
-    if (evidence.get('source') != 'bound_release_execution' or not evidence.get('execution_evidence_id')
-            or evidence.get('identity_source') != 'execution_chain' or evidence.get('placement_outcome') != 'unmeasured'
-            or evidence.get('post_release_metric_pose_measured') is not False or evidence.get('arm') not in {'A', 'B'}
-            or type(evidence.get('generation')) is not int
-            or not all(evidence.get(k) for k in ('observation_id', 'binding_id', 'target_id',
-                                                  'destination_id', 'release_feedback_id'))):
-        return None
-    presence = evidence.get('holding_presence') or {}
-    feedback = presence.get('feedback') or {}
-    measured = feedback.get('measured') or {}
-    state = position_state(measured.get('position_counts'))
-    if (presence.get('source') != 'measured_gripper_opening' or measured.get('source') != 'tianji_base'
-            or state is None or state != measured.get('position_state')
-            or any(feedback.get(k) != evidence[k] for k in ('arm', 'generation', 'observation_id'))):
-        return None
-    expected = ('released', 'yes', 'no') if state == 'fully_open' else ('rejected', 'no', 'unknown')
-    if (evidence.get('status'), (evidence.get('judgments') or {}).get('target_released'), presence.get('status')) != expected:
-        return None
-    receipt = {k: v for k, v in evidence.items() if k != 'execution_evidence_id'}
-    digest = _execution_key(receipt)
-    return digest if evidence['execution_evidence_id'] == digest else None
-
-
-def _confirmed_joint_arrival(endpoint, opening, target_joints):
-    try:
-        arrival = joint_endpoint_evidence(opening.get('joints_rad'), target_joints)
-    except (TypeError, ValueError):
-        return False
-    return (endpoint.get('source') == JOINT_RELEASE_SOURCE
-            and arrival['reached'] and arrival == endpoint.get('joint_arrival'))
-
-
-def _measured_opening(opening, endpoint, target, destination, mode):
-    """Verify that arrival and gripper opening refer to the same Base sample."""
-    arrival = endpoint.get('joint_arrival') or {}
-    if not _confirmed_joint_arrival(endpoint, opening, arrival.get('target_joints_rad')):
-        return False
-    sample = opening.get('opening') or {}
-    tcp = opening.get('actual_tcp_world')
-    return bool(target and destination and opening.get('target_id') == target
-        and opening.get('destination_id') == destination and opening.get('arm') in {'A', 'B'}
-        and opening.get('session_id') and opening.get('scene_token') and type(opening.get('generation')) is int
-        and sample.get('source') == 'tianji_base' and position_state(sample.get('position_counts')) == 'fully_open'
-        and endpoint.get('release_mode') == mode and endpoint.get('at_release_goal') is True
-        and tcp is not None and np.shape(tcp) == (4, 4) and np.array_equal(tcp, endpoint.get('actual_tcp_world')))
-
-
-def measured_container_opening(opening, endpoint, geometry, target, destination):
-    return (_measured_opening(opening, endpoint, target, destination, 'container_release')
-            and geometry.get('entity_id') == destination and geometry.get('generation') == opening['generation']
-            and geometry.get('scene_token') == opening['scene_token'])
-
-
-def valid_container_entry(evidence, target_id, destination_id, feedback_id):
-    return (evidence.get('source') == 'bound_container_release'
-            and valid_delivery_receipt(evidence, target_id, destination_id, feedback_id))
-
-
-def delivery_site(destination_id, release_mode):
-    """Classify the destination for occupancy and subsequent station pickup only."""
-    from ..workcell.named_positions import TABLE_POSITION
-
-    if release_mode == 'container_release':
-        return 'container'
-    return 'station_a' if destination_id == TABLE_POSITION else 'surface'
-
-
-def placement_review_matches(proof, receipt, *, status):
-    """Require an independent, later three-camera observation of this release."""
-    opening = receipt.get('opening_feedback') or (receipt.get('evidence') or {}).get('opening_feedback') or {}
-    return (proof.get('status') == status and proof.get('source') == 'openai_responses'
-            and proof.get('request_hash') and proof.get('observation_id')
-            and proof['observation_id'] not in (opening.get('event_id'), (receipt.get('visual_evidence') or {}).get('observation_id'))
-            and proof.get('session_id') == opening.get('session_id') and proof.get('session_id')
-            and type(proof.get('frame_time')) in (int, float)
-            and type(opening.get('release_feedback_time')) in (int, float)
-            and proof['frame_time'] > opening['release_feedback_time']
-            and isinstance(proof.get('camera_ids'), (tuple, list))
-            and all(proof['camera_ids'].count(k) == 1 for k in ('1', '2', '3')) and len(proof['camera_ids']) == 3
-            and all(proof.get(k) == receipt.get(k) and receipt.get(k) is not None
-                    for k in ('target_id', 'destination_id', 'arm', 'generation', 'binding_id', 'release_feedback_id')))
-
-
-def demo_endpoint(evidence):
+def task1_endpoint(evidence):
     endpoint = evidence.get('release_endpoint') or {}
     return (evidence.get('source') == 'bound_surface_release' and evidence.get('acceptance_case') == 'station_a'
-            and endpoint.get('orientation_policy') == endpoint.get('height_policy') == DEMO_POLICY)
-
-
-def valid_delivery_receipt(evidence, target_id, destination_id, feedback_id):
-    confirmed = (evidence.get('verification_basis') == 'visual'
-                 and evidence.get('placement_outcome') == 'visually_confirmed'
-                 and placement_review_matches(evidence.get('placement_observation') or {}, evidence, status='yes'))
-    return confirmed and _valid_receipt(evidence, target_id, destination_id, feedback_id)
-
-
-def valid_release_receipt(evidence, target_id, destination_id, feedback_id):
-    return (evidence.get('verification_basis') == 'opening_feedback'
-            and evidence.get('placement_outcome') == 'pending'
-            and _valid_receipt(evidence, target_id, destination_id, feedback_id))
-
-
-def _valid_receipt(evidence, target_id, destination_id, feedback_id):
-    source = evidence.get('source')
-    if source not in {'bound_container_release', 'bound_surface_release'}:
-        return False
-    visual = evidence.get('visual_evidence') or {}
-    opening = evidence.get('opening_feedback') or {}
-    endpoint = evidence.get('release_endpoint') or {}
-    fields = ('target_id', 'destination_id', 'arm', 'observation_id', 'binding_id', 'release_feedback_id', 'generation')
-    if source == 'bound_container_release':
-        measured = measured_container_opening(opening, endpoint, evidence.get('container_geometry') or {}, target_id, destination_id)
-        status = 'inside'
-    else:
-        measured = _measured_opening(opening, endpoint, target_id, destination_id, 'surface_setdown')
-        status = 'delivered'
-    if evidence.get('verification_basis') == 'opening_feedback':
-        status = 'released'
-    if evidence.get('acceptance_case') != delivery_site(destination_id, endpoint.get('release_mode')):
-        return False
-    return bool(measured and evidence.get('receipt_id') and endpoint.get('at_release_goal') is True
-        and evidence.get('status') == status and evidence.get('rule') == 'bound_release_and_empty_gripper'
-        and evidence.get('target_id') == target_id and evidence.get('destination_id') == destination_id
-        and feedback_id and evidence.get('release_feedback_id') == feedback_id
-        and all(evidence.get(key) is not None and evidence[key] == visual.get(key) for key in fields)
-        and opening.get('source') == 'tianji_base'
-        and all(opening.get(k) == evidence[k] for k in ('arm', 'generation'))
-        and visual.get('placement_outcome') == 'unmeasured'
-        and visual.get('status') == 'released' and visual.get('holding_presence', {}).get('status') == 'no'
-        and evidence.get('post_release_metric_pose_measured') is False and release_execution_evidence_id(visual)
-        and evidence['receipt_id'] == _execution_key({k: v for k, v in evidence.items() if k not in ('observation_id', 'receipt_id')}))
+            and endpoint.get('orientation_policy') == endpoint.get('height_policy') == TASK1_POLICY)
 
 
 def opening_receipt(binding, release_reference, capture, visual):
@@ -206,7 +74,7 @@ def opening_receipt(binding, release_reference, capture, visual):
         receipt['station_a_region'] = deepcopy(zone['station_a_region'])
     if box:
         receipt['container_geometry'] = deepcopy(release_reference['rim_provenance'])
-    receipt['receipt_id'] = _execution_key({key: value for key, value in receipt.items() if key != 'observation_id'})
+    receipt['receipt_id'] = execution_key({key: value for key, value in receipt.items() if key != 'observation_id'})
     return receipt
 
 
@@ -216,7 +84,7 @@ def delivery_receipt(opening, review):
     receipt = {**opening, 'verification_basis': 'visual', 'placement_outcome': 'visually_confirmed',
                'status': 'inside' if opening['source'] == 'bound_container_release' else 'delivered',
                'placement_observation': deepcopy(review)}
-    receipt['receipt_id'] = _execution_key({k: v for k, v in receipt.items() if k not in ('observation_id', 'receipt_id')})
+    receipt['receipt_id'] = execution_key({k: v for k, v in receipt.items() if k not in ('observation_id', 'receipt_id')})
     return receipt
 
 
@@ -246,7 +114,7 @@ def freeze_release_execution(state, context, run_id, *, scene):
         evidence['place']['placement_zone'] = deepcopy(plan['placement_zone'])
     evidence['execution']['stages'] = {
         'release_collision_check': deepcopy(execution['stages']['release_collision_check'])}
-    evidence['sha256'] = _execution_key(evidence)
+    evidence['sha256'] = execution_key(evidence)
     return evidence
 
 
@@ -257,7 +125,7 @@ def release_execution_context(state, context, run_id):
     _require(evidence.get('owner_id') == run_id
              and all(evidence.get(key) == state.get(key) for key in (
                  'target_id', 'destination_id', 'arm', 'generation'))
-             and evidence.get('sha256') == _execution_key(evidence), 'execution_evidence_changed')
+             and evidence.get('sha256') == execution_key(evidence), 'execution_evidence_changed')
     return {**context, 'release_scene': deepcopy(evidence['scene']), 'place_plan': evidence['place'],
         'holding': evidence['held'], 'demo_place_execution': evidence['execution'],
         **{key: evidence[key] for key in ('pending_transfer', 'release_tcp', 'release_endpoint_evidence')}}
@@ -424,7 +292,7 @@ def release_position_check(binding):
     proof, zone = binding['object_release_reference'], binding['placement_zone']
     index = proof['candidate_index']
     policy = zone['policy']
-    _require(policy in (DEMO_POLICY, OBJECT_POLICY)
+    _require(policy in (TASK1_POLICY, OBJECT_POLICY)
              and policy == proof['orientation_policy'] == endpoint['height_policy']
              and proof['object_id'] == binding['target_id']
              and proof['release_mode'] == zone['intent']['release_mode'] == endpoint['release_mode']
@@ -433,7 +301,7 @@ def release_position_check(binding):
              and proof['input_sha256'] == endpoint['candidate_input_sha256'],
              'object_release_reference_changed')
     _require(endpoint['at_release_goal'] is True
-             and _confirmed_joint_arrival(endpoint, opening, binding['planned_release_joints_rad']),
+             and confirmed_joint_arrival(endpoint, opening, binding['planned_release_joints_rad']),
              'opening_joint_endpoint_unconfirmed')
     point = endpoint['actual_reference_world_m']
     return {'source': endpoint['source'], 'time_scope': 'at_gripper_opening_before_current_images',
@@ -479,7 +347,7 @@ def verify_release_result(capture, binding):
         observation_assessment=observation)
     if capture.get('source') == 'gripper_opening_event':
         visual['measurement_checkpoint'] = 'at_release_waypoint'
-    visual['execution_evidence_id'] = _execution_key(visual)
+    visual['execution_evidence_id'] = execution_key(visual)
     return {'visual_evidence': visual, 'evidence': {**evidence, 'answers': raw_answers},
             'demo_objects_check': {'status': 'not_requested'}, 'observation_assessment': observation,
             'binding_id': binding['binding_id'], 'observation_id': capture['observation_id'], 'geometry_updated': False}

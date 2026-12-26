@@ -366,7 +366,7 @@ def argument_schema(contract):
 
 def validate_graph(graph, catalog, *, initial_bindings=(),
                    initial_facts=None, require_completion=False, required_final_facts=None, single_transfer=False,
-                   phase_demo_targets=(), product_delivery=None):
+                   phase_task1_targets=(), product_delivery=None):
     """Validate the graph and skill contracts without generating or rewriting nodes."""
     from ..task_graph.validation import validate_capabilities
 
@@ -374,7 +374,7 @@ def validate_graph(graph, catalog, *, initial_bindings=(),
     validate_capabilities(graph, skill_catalog(catalog), initial_bindings=initial_bindings,
                           initial_facts=initial_facts, require_completion=require_completion,
                           required_final_facts=required_final_facts, single_transfer=single_transfer,
-                          phase_demo_targets=phase_demo_targets, product_delivery=product_delivery)
+                          phase_task1_targets=phase_task1_targets, product_delivery=product_delivery)
     return graph
 
 
@@ -407,7 +407,7 @@ def response_schema(model, catalog):
 
     schema = model.model_json_schema()
     definitions = schema.get('$defs', {})
-    # Only the reviewed return template may introduce a local pose check.
+    # Online authors must use the return template for local pose checks.
     definitions['RouterNode']['properties']['rule'] = {'type': 'string', 'enum': ['visual']}
     definitions['Relation'] = relation_wire_schema()
     definitions['Edge'] = RouteGroup.model_json_schema()
@@ -488,7 +488,7 @@ def response_schema(model, catalog):
             mode['enum'] = ['surface_setdown', 'container_release']
             mode.pop('default', None)
         if name == 'identify_destination':
-            # The reserved demo mode can only come from the reviewed template.
+            # The reserved task1 mode can only come from the reviewed template.
             variant['properties']['arguments']['properties']['placement_mode'] = {'type': 'string', 'const': 'configured_xy'}
             destination_variants = []
             for kind, mode in (('support_region', 'surface_setdown'), ('container', 'container_release')):

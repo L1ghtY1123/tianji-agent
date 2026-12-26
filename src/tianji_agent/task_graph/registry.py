@@ -121,16 +121,16 @@ def argument_contract(contract, arguments):
 SkillFact = Literal[
     'arm_bound', 'collision_scene', 'compiled_task', 'current_measurement', 'destination_bound',
     'filtered_pool', 'goal_confirmed', 'grasp_path', 'grasp_pool', 'gripper_open', 'holding_target',
-    'lift_completed', 'instance_measurement', 'collision_parent', 'return_depth',
+    'lift_completed', 'instance_measurement', 'return_survey',
     'recovery_bound', 'arm_obstructed', 'arm_cleared',
-    'global_map_published', 'local_map_published', 'no_held_target', 'no_pending_release', 'observation_pose', 'opening_bound',
+    'scene_update_input', 'scene_updated', 'no_held_target', 'no_pending_release', 'observation_pose', 'opening_bound',
     'pink_on_table', 'place_path', 'process_stopped', 'release_region', 'placement_candidates', 'remaining_known', 'retreat_completed', 'return_map',
     'rgb_triplet', 'roles_bound', 'scene_observed', 'selection_known', 'source_matched',
     'target_at_destination', 'target_measured', 'unpack_input_bound', 'unpack_ready', 'unpacked_product'
 ]
 VisualNeed = Literal[
     'boxes', 'delivery_identity', 'graph', 'identity', 'next_target', 'object_held', 'placement', 'object_poses', 'roles', 'source_census',
-    'station_review', 'support', 'unpack_input', 'unpack_result', 'visual_conditions'
+    'support', 'unpack_input', 'unpack_result', 'visual_conditions'
 ]
 
 
