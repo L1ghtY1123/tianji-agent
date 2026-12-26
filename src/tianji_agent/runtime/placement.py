@@ -17,10 +17,53 @@ from ..planning.place.containers import bind_bin_placement, container_release_re
 from .grounding import _check_capture
 from ..memory.contracts import valid_product_creation
 from ..perception.geometry.observation_geometry import observed_object
+from ..perception.geometry.measured_regions import measured_object_region
+from ..perception.geometry.table_region import measured_table_region
 from ..task_graph.evidence_versions import digest
 from ..planning.place.explicit_pose import bind_pose_request
 from ..planning.place.zone import perceive_placement_zone
 
+
+def bind_region(controller, observation):
+    identifier = controller.state.get('destination_id') or controller.task_bindings.get('destination_id')
+    if identifier.startswith(('table-region:', 'surface-region:')):
+        destination = (measured_table_region(observation, identifier.removeprefix('table-region:'))
+            if identifier.startswith('table-region:') else
+            measured_object_region(observation, identifier.removeprefix('surface-region:')))
+        goal = controller.task_progress.records[controller.task_progress.current_id].get('placement_goal') or {}
+        if goal.get('conditions'):
+            destination['placement_reference'].update(placement_conditions=deepcopy(goal['conditions']), fixed_xy=False)
+        observation['objects'] = [obj for obj in observation['objects'] if obj['id'] != identifier]
+        observation['objects'].append(destination)
+        observation.setdefault('scene_entities', {})[identifier] = deepcopy(destination)
+        controller.planning_regions[identifier] = deepcopy(destination)
+        controller.task_progress.bind_shared_work_area(destination, observation)
+        request = controller.task_progress.placement_requests[(controller.task_progress.current_id, controller.task_progress.transfer_index(), identifier)]
+        request['release_mode'] = controller.task_progress.records[controller.task_progress.current_id]['release_mode']
+        request['source'] = destination['source']
+        request.update(free_placement=True, fixed_xy=False)
+        request['placement_preference'] = controller.task_progress.records[controller.task_progress.current_id].get(
+            'placement_preference', 'clearance')
+        return controller.task_progress.placement_request(identifier)
+    destination = observed_object(observation, identifier)
+    if destination['kind'] == 'bin':
+        bind_bin_placement(observation, destination)
+    controller.task_progress.bind_shared_work_area(destination, observation)
+    key = (controller.task_progress.current_id, controller.task_progress.transfer_index(), identifier)
+    request = controller.task_progress.placement_requests[key]
+    request['release_mode'] = controller.task_progress.records[controller.task_progress.current_id]['release_mode']
+    reference = destination['placement_reference']
+    request['fixed_xy'] = bool(reference.get('fixed_xy') or reference.get('precise_xy'))
+    request['free_placement'] = not request['fixed_xy']
+    request['placement_preference'] = controller.task_progress.records[controller.task_progress.current_id].get(
+        'placement_preference', 'clearance')
+    if reference.get('precise_xy'):
+        request.update(selected_reference_world_xy_m=deepcopy(reference['position_world_m'][:2]),
+                       xy_tolerance_m=reference['xy_tolerance_m'], precise_xy=True)
+    else:
+        request.pop('precise_xy', None)
+        request.pop('selected_reference_world_xy_m', None)
+    return controller.task_progress.placement_request(identifier)
 
 def discard_pose_request(context):
     context.pop('pose_inputs', None)
@@ -348,8 +391,8 @@ async def prepare_placement(controller, context, observation, request):
         return {'status': 'failure', 'reason': 'placement_semantics_not_compiled'}
     controller.state['current_step'].update(stage='prepare_placement', stage_started_at=time())
     result = await controller.call_algorithm(controller.algorithms.prepare_placement,
-        observation, controller.state['target_id'], controller.state['arm'], controller.memory.collision.scene,
-        context['holding'], controller.state['destination_id'], placement_request=request,
+        observation, target, controller.state['arm'], controller.memory.collision.scene,
+        context['holding'], destination, placement_request=request,
         placement_zone=context['placement_zone'], planning_settings=controller.transfer_settings(context), report_progress=True)
     context['placement_resolution'] = result
     return result

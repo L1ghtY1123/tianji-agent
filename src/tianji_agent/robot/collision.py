@@ -6,7 +6,7 @@ from functools import lru_cache
 import numpy as np
 import yaml
 
-from ..planning.carrying import configure_gripper_feedback
+from .gripper_geometry import configure_gripper_feedback
 from .kinematics import link_poses
 
 

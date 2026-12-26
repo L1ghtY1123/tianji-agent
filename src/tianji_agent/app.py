@@ -76,9 +76,9 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
     settings_path = (run_directory.parent / "planning-settings.json" if data_dir is not None
                      else ROOT / "data/settings/planning.json")
     settings = load_settings(settings_path)
-    from .workcell.configuration import configured_observation_poses
+    from .planning.observation_motion import observation_poses
     settings = PlanningSettings.model_validate(
-        {**settings.model_dump(), "observation": configured_observation_poses()})
+        {**settings.model_dump(), "observation": observation_poses()})
     experiment_root = experiment_dir or os.environ.get("LUNA_EXPERIMENT_DIR") or (
         Path(data_dir) / "experiments" if data_dir is not None else
         ROOT / "data" / "experiments")

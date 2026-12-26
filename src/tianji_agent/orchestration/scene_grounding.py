@@ -8,7 +8,7 @@ from jsonschema import Draft202012Validator
 
 from ..perception.instances.image_masks import mask_box
 from ..perception.instances.visual_input import draw_subject_annotations, image_content, image_part
-from .visual_api import VisualDecisionError
+from ..perception.errors import VisualDecisionError
 
 CAMERAS = {'3': 'H', '2': 'L', '1': 'R'}
 SOURCE_STATES = ('HAS_MATCH', 'EMPTY_CONFIRMED', 'NOT_COVERED', 'NOT_REQUESTED')
@@ -626,7 +626,7 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         answer = json.loads(raw)
         Draft202012Validator(schema).validate(answer)
         if review:
-            from .visual_conditions import condition_result
+            from .visual_contracts import condition_result
             from ..task_graph.decisions import JudgmentRequest
 
             questions = [JudgmentRequest.model_validate(q) for q in review['questions']]

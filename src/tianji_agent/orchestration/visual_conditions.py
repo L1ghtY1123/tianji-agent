@@ -5,21 +5,9 @@ from jsonschema import Draft202012Validator
 
 from ..task_graph.decisions import ChoiceRequest
 from ..perception.instances.visual_input import capture_content, reference_content
-from .visual_api import VisualDecisionError
+from ..perception.errors import VisualDecisionError
 from .scene_grounding import _choice, _record, _text
-
-
-def condition_result(requests, answers, evidence):
-    judgments = {}
-    for request in requests:
-        value = answers[request.name]
-        if isinstance(request, ChoiceRequest):
-            judgments[request.name] = {'status': 'unknown' if value == 'unknown' else 'proposed',
-                                       'value': value, 'selection_mode': 'proposal'}
-        else:
-            judgments[request.name] = {'status': value}
-    return {'judgments': judgments, 'evidence': {**evidence, 'component': 'responses',
-            'questions': [q.model_dump(mode='json') for q in requests], 'answers': answers}}
+from .visual_contracts import condition_result
 
 
 def evaluate_visual_conditions(client, capture, *, requests, context, reference=None, masks=None):

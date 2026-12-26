@@ -221,7 +221,7 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
                 return record.get('confirmed_observation_id') == proof.get('observation_id')
             return None
         if name == 'unpack_input_bound':
-            from ..memory.contracts import valid_unpack_input
+            from ..workcell.unpack import valid_unpack_input
 
             if not target or not current(frame) or target not in controller.task_progress.records:
                 return False
@@ -238,7 +238,7 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
                 binding = {'observed_input': record.get('observed_support')}
             return valid_unpack_input(binding, target, generation, frame['observation_id'])
         if name == 'pink_on_table':
-            from ..memory.contracts import valid_unpack_input
+            from ..workcell.unpack import valid_unpack_input
             from ..workcell.unpack import vla_processing_effect
 
             staged = context.get('vla_pose_execution') or {}
@@ -260,7 +260,7 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
                     and staged.get('goal_joints_deg') == vla_unpack_configuration()['preparation_joints_deg'])
         if name == 'process_stopped':
             receipt = context.get('processing_action') or {}
-            from ..memory.contracts import valid_timed_unpack
+            from ..workcell.unpack import valid_timed_unpack
             return (bound(receipt) and receipt.get('completed') is True and bool(receipt.get('process_id'))
                     and valid_timed_unpack(receipt.get('provenance')))
         if name == 'unpacked_product':

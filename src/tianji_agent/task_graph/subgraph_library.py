@@ -7,12 +7,13 @@ from ..paths import PROJECT_ROOT
 import hashlib
 import json
 from copy import deepcopy
+from typing import get_args
 
 from jsonschema import Draft202012Validator
 from pydantic import Field
 
 from .graph import StrictModel
-from .registry import argument_contract, missing_alternatives, required_facts
+from .registry import SkillFact, argument_contract, missing_alternatives, required_facts
 
 LIBRARY_PATH = PROJECT_ROOT / 'config/task-graphs/subgraphs.json'
 
@@ -63,7 +64,7 @@ def library_catalog(catalog):
         entry = contract_entry(body)
         # Fixed inputs resolve here. Parameterised conditions resolve after expansion.
         inputs = entry.get('arguments', {})
-        # A pose router has no skill prerequisites. The moving branch checks its own map inputs.
+        # A router entry declares its own evidence. Only its moving branch needs a map.
         first = argument_contract(catalog[entry['skill']], inputs) if entry['type'] == 'skill' else {'requires': {}}
         interface = {k: v for k, v in template.items() if k not in ('body', 'dependencies', 'failure', 'unknown')}
         interface['outcomes'] = [node['status'] for node in body['nodes'] if node['type'] == 'end']
@@ -73,6 +74,8 @@ def library_catalog(catalog):
         for key in ('preconditions', 'requires_any', 'requires_after'):
             if first.get(key):
                 interface[key] = first[key]
+        if not interface.get('preconditions') or set(interface['preconditions']) - set(get_args(SkillFact)):
+            raise ValueError('invalid_subgraph_preconditions:' + name)
         if any(key in first['requires'] and first['requires'][key] != value
                for key, value in template['requires'].items()):
             raise ValueError('conflicting_subgraph_requirement:' + name)

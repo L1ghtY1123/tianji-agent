@@ -156,7 +156,7 @@ class RobotRuntime:
         return {**state, 'geometry_poses': [], 'base_scene': scene}
 
     def collision_snapshot(self):
-        from ..planning.grasp.contact import grasp_contact_links
+        from .gripper_geometry import grasp_contact_links
         from .collision import configuration_spheres
         state = self.robot_snapshot(include_tcp=False)
         joints_deg = {arm: np.rad2deg(state['arms'][arm]['joints_rad']).tolist() for arm in ('A', 'B')}
@@ -511,8 +511,7 @@ class RobotRuntime:
         return self.gateway.dwell(duration_s, generation)
 
     def unpack_at_pose(self, work_area, task_id=None, *, generation, target_id=None, owner_id=None):
-        from ..memory.contracts import valid_timed_unpack
-        from ..workcell.unpack import vla_unpack_prompt
+        from ..workcell.unpack import valid_timed_unpack, vla_unpack_prompt
 
         cancelled = self._cancelled
         before = self.joint_feedback(generation, refresh=True)

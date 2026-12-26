@@ -2,7 +2,8 @@
 from copy import deepcopy
 
 from ..memory.contracts import GeometryMeasurement, GeometryObservation
-from ..perception.geometry.observation_geometry import current_table_measurements, measured_position
+from ..memory.measurements import measured_position
+from ..perception.geometry.observation_geometry import current_table_measurements
 
 
 def geometry_update(observation):
@@ -17,14 +18,6 @@ def geometry_update(observation):
     for identifier, item in current_table_measurements(observation).items():
         measured[identifier] = GeometryMeasurement.model_validate({**item, 'geometry_status': 'measured'})
     return GeometryObservation(observation_id=observation['observation_id'], measurements=measured)
-
-
-def merge_geometry_measurements(previous, update: GeometryObservation):
-    retained = {}
-    for identifier, item in previous.items():
-        status = 'cached' if item.kind == 'table' else 'missing'
-        retained[identifier] = GeometryMeasurement.model_validate(item.model_dump() | {'geometry_status': status})
-    return retained | {key: row.model_copy(deep=True) for key, row in update.measurements.items()}
 
 
 def freeze_scene_observation(observation):
@@ -58,15 +51,28 @@ def perception_motion_context(object_memory, spatial_memory):
             for identifier, history in object_motion_history(object_memory).items()}
 
 
+def measured_scene_entities(entities, geometry_measurements, frame):
+    """Overlay only display samples that belong to the committed geometry."""
+    scene_entities = deepcopy(entities)
+    for key, entity in scene_entities.items():
+        # A cached point only describes the exact measurement still bound in SQLite.
+        ref = entity.get('geometry_reference')
+        if not ref or entity['status'] != 'active':
+            entity['geometry_status'] = 'missing'
+            continue
+        sample = geometry_measurements.get(key)
+        if sample and sample.observation_id == ref['observation_id']:
+            entity.update(sample.model_dump(mode='json', exclude_none=True,
+                exclude={'id', 'observation_id', 'description', 'kind', 'color', 'geometry_status'}))
+        entity['geometry_status'] = 'measured' if ref['observation_id'] == frame else 'cached'
+    return scene_entities
+
+
 def execution_snapshot(task_progress, object_memory, geometry_measurements, planning_regions, *, memory=None):
     """Compose the workbench response without giving either memory a task dependency."""
     if memory is None:
         memory = object_memory.snapshot()
-    entities = memory['entities']
-    measurements = {key: row.model_dump(mode='json', exclude_none=True)
-                    for key, row in geometry_measurements.items()}
-    scene_entities = {key: deepcopy(entity) | deepcopy(measurements.get(key, {}))
-                      for key, entity in entities.items()}
+    scene_entities = measured_scene_entities(memory['entities'], geometry_measurements, object_memory.observation_id)
     scene_entities.update(deepcopy(planning_regions))
     return {**task_progress.snapshot(), **memory, 'scene_entities': scene_entities,
             'scene_objects_observation_id': object_memory.observation_id}

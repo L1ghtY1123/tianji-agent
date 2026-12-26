@@ -84,13 +84,13 @@ class SimulationSceneClient:
         return self._request('POST', state, '/' + path, json=payload)
 
     def reset(self, expected_revision=None, *, initial_state=None):
-        from ..workcell.configuration import configured_observation_poses
+        from ..planning.observation_motion import observation_poses
 
         state = self.robot_state() if initial_state is None else initial_state
         identity = self._identity(state)
         initial_scene = self._scene(state)
         expected = initial_scene['config_revision'] if expected_revision is None else expected_revision
-        goals = configured_observation_poses()
+        goals = observation_poses()
         result = self._write('reset', {'expected_revision': expected}, expected_identity=identity)
         revision = result['config_revision']
         deadline = time.monotonic() + 20.

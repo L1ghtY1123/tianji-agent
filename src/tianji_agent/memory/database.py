@@ -1,4 +1,5 @@
 """Permanent instance identities and dated memory, independent of task control."""
+import hashlib
 import json
 import sqlite3
 from contextlib import closing, contextmanager
@@ -12,6 +13,12 @@ import numpy as np
 
 from .contracts import ObjectRecord
 from .objects import ObjectMemory, restored_object_record
+
+
+def _array_stamp(value):
+    array = np.ascontiguousarray(value)
+    return {'sha256': hashlib.sha256(array.tobytes()).hexdigest(),
+            'shape': list(array.shape), 'dtype': array.dtype.str}
 
 
 def _encode_arrays(arrays):
@@ -381,13 +388,12 @@ class ObjectDatabase:
                         or capture_id != attributes['creation_evidence']['observation_id']
                         or set(reference_masks) != {attributes.get('reference_camera_id')}):
                     raise ValueError('product_reference_measurement_mismatch')
-                from ..perception.instances.identity import array_stamp
 
                 with np.load(BytesIO(capture['rgb_npz']), allow_pickle=False) as images:
                     for camera, mask in reference_masks.items():
                         if (camera not in metadata['cameras'] or camera not in images
                                 or mask.dtype != np.bool_ or mask.shape != images[camera].shape[:2]
-                                or array_stamp(mask) != attributes['creation_evidence']['localization']['mask']):
+                                or _array_stamp(mask) != attributes['creation_evidence']['localization']['mask']):
                             raise ValueError('product_reference_mask_conflict')
                 stream = BytesIO()
                 np.savez_compressed(stream, **reference_masks)

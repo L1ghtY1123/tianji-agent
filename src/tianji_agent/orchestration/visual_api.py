@@ -12,14 +12,9 @@ from threading import Lock
 
 import httpx
 
+from ..perception.errors import VisualDecisionError
 from ..task_graph.decisions import predicate_status
 from ..task_graph.evidence_versions import DECISION_INPUT_VERSION, implementation_manifest
-
-
-class VisualDecisionError(ValueError):
-    def __init__(self, reason, *, evidence=None):
-        super().__init__(reason)
-        self.evidence = evidence or {}
 
 
 class HttpPhaseTimings:

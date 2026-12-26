@@ -106,6 +106,7 @@
         "additionalProperties": false
       },
       "requires": {"grasp_held": false, "task_grounded": true},
+      "preconditions": ["roles_bound", "no_held_target", "no_pending_release"],
       "expected_effects": ["observation_pose"],
       "planning_effects": {
         "observation_pose_ready": true

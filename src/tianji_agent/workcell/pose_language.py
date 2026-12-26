@@ -2,7 +2,11 @@
 import re
 import unicodedata
 
-from .named_positions import TABLE_NAME, TABLE_POSITION, destination_words
+from ..task_graph.task_instruction import task_text
+from .named_positions import (
+    IN_BOX, ON_OBJECT, TABLE_NAME, TABLE_POSITION, _normalized_positions,
+    bare_box_destination, destination_words,
+)
 
 MOVE = re.compile(r'放(?:到|置到|在|入|进|至|回)|置于|送(?:到|至|入)|移(?:到|入|至)|\b(?:put|place|move)\b', re.I)
 NEXT = re.compile(r'然后|随后|接着|再(?:把|将)|\bthen\b', re.I)
@@ -106,3 +110,97 @@ def validate_pose_requests(task, action):
     point_in_clause = (bool(re.search(TABLE_NAME + r'(?:点|中心)', tail)) or bool(CENTER.search(tail)))
     if point_in_clause and not any(r.point_kind for r in requests):
         raise ValueError('copy_explicit_point_into_placement_pose_requests')
+
+
+DESTINATION_END = (r'(?!\s+(?:的\s*)?(?:(?:放置)?位置|工位|点位)?\s*[AaＡａ](?![a-zA-Z]))'
+                   r'(?=$|[。.!！？，,；;\s]|然后|之后|以后|并|再'
+                   r'|后(?:[。.!！？，,；;\s]|再|才|就|继续|接着|开始|回到|返回))')
+
+
+def _placement_rank(clause):
+    """Cross-check an explicit event ordinal, leaving unrecognized phrasing undecided."""
+    ranks = set()
+    for term in re.findall(r'(?:第\s*(?:[1-9]\d*|[一二三四五六七八九十])|最后一|首)(?=\s*[件个次只块])', clause):
+        term = term.replace(' ', '')
+        if term == '最后一':
+            ranks.add(-1)
+        elif term == '首':
+            ranks.add(1)
+        else:
+            n = term[1:].strip()
+            ranks.add(int(n) if n.isdecimal() else '一二三四五六七八九十'.index(n) + 1)
+    return ranks.pop() if len(ranks) == 1 else None
+
+
+def validate_placement_language(plan):
+    action = task_text(plan.task.instruction)
+    kinds = {s.ref: s.kind for s in plan.task_selectors}
+    box_count = sum(d.declared_count or 1 for d in plan.declared_objects if d.kind == 'bin')
+    later = [plan.task.transfer_task(step, step.target if isinstance(step.target, str) else '$item')
+             for step in plan.task.then_transfers]
+    if later:
+        offset = 0
+        for index, stage in enumerate([plan.task, *later]):
+            quote = stage.placement_quote or ''
+            start = action.find(quote, offset)
+            if start < 0 or not quote:
+                raise ValueError('transfer_clause_order_conflict')
+            end = start + len(quote)
+            if index:
+                target = plan.task.then_transfers[index - 1].target
+                if not isinstance(target, str):
+                    rank = _placement_rank(action[offset:end])
+                    if rank is not None and rank != target.ordinal:
+                        raise ValueError('transfer_event_order_conflict')
+            offset = end
+    for task in (plan.task, *later, *(node.task for node in plan.graph.subgraphs if node.task)):
+        if task.supported:
+            validate_pose_requests(task, action)
+            # Only the input leg can end at A. Processing has a separate product destination.
+            other = task.destination_ref if task.processing else task.work_area_ref
+            if (TABLE_POSITION in (task.source_ref, other, *task.allowed_intermediate_refs)
+                    or any(c.reference_ref == TABLE_POSITION for c in task.placement_conditions)):
+                raise ValueError('station_a_requires_task1')
+            if ('vla_unpack' in task.processing and TABLE_POSITION in {task.work_area_ref, *task.allowed_intermediate_refs}
+                    and TABLE_NAME not in _normalized_positions(action)):
+                raise ValueError('unrequested_unpack_staging:use_observed_input_without_station_a')
+        if not task.supported or not task.destination_ref:
+            continue
+        dst = task.destination_ref
+        clause = task.placement_quote
+        tail = destination_words(clause).rstrip('。.!！')
+        end_of_destination = re.search(re.escape(clause.rstrip('。.!！')) + DESTINATION_END, action)
+        in_action = bool(clause and clause in action and tail and end_of_destination and
+                         not re.search(r'(?:不要|禁止|勿|不得|别|不能)\s*$', action.split(clause, 1)[0]))
+        if TABLE_NAME in tail and dst != TABLE_POSITION:
+            raise ValueError('station_a_requires_task1')
+        if task.placement_position == '普通桌面':
+            if not in_action or kinds.get(dst) != 'table' or not re.search(r'桌(?:面|子(?:的)?(?:上|中心|中央))', tail) or re.search(r'位置[A-Z]', tail):
+                raise ValueError('ordinary_table_requires_explicit_measured_table')
+            continue
+        if task.placement_position == '空间关系':
+            if not in_action or not task.placement_conditions:
+                raise ValueError('relative_placement_requires_quoted_destination')
+            continue
+        if task.placement_position in (IN_BOX, ON_OBJECT):
+            if not in_action or re.search(r'[，。；;！？]|放置位置[A-Z]', tail):
+                raise ValueError('放置关系需要动作中的明确目的地')
+            if task.placement_position == IN_BOX:
+                if kinds.get(dst) != 'bin' or not re.search(r'[盒箱]子?(?:里面|内部|底面?|里|内|中)?(?:的?(?:正中间|正中|中心点?|中央))?$', tail):
+                    raise ValueError('盒内任务需要指明目标盒子')
+                if box_count > 1 and bare_box_destination(clause):
+                    raise ValueError('多个盒子可用，请指明目标盒子，例如右侧盒子')
+            elif kinds.get(dst) not in {'object', 'cube', 'sphere', 'cylinder'} or not re.search(r'(?:上面|顶面|顶部|上)(?:的?(?:正中间|正中|中心点?|中央))?$', tail):
+                raise ValueError('叠放任务需要指明承托物体')
+            continue
+        if dst == TABLE_POSITION or kinds.get(dst) == 'table':
+            name = TABLE_NAME
+        elif task.processing and dst == task.work_area_ref and not task.placement_position:
+            continue
+        else:
+            raise ValueError('最终放置动作需要命名目的位置')
+        if (task.placement_position != name or not in_action
+                or not re.search(re.escape(name) + r'(?:的?(?:中心点?|中央)|点|区域内|区域|范围内|里面|内|里|处)?$', tail)
+                or re.search(r'[，。；;！？]', tail.split(name)[0]) or re.search(r'位置[B-Z]', tail)
+                or (name == TABLE_NAME and dst != TABLE_POSITION)):
+            raise ValueError('请在放置动作中指明目的地，例如桌面位置A或右侧盒子')

@@ -1,5 +1,9 @@
 """The planner and both model clients use the same information contracts."""
 
+from ..perception.errors import VisualDecisionError
+from ..task_graph.decisions import ChoiceRequest
+
+
 def visual_needs(registry, *skills):
     return list(dict.fromkeys(need for name in skills for need in registry.contracts[name].visual_needs))
 
@@ -13,7 +17,7 @@ def endpoint_for(needs):
 
 
 # The same permission table is published to the compiler and enforced at the HTTP boundary.
-GROUNDING_CALLERS = ('observe_scene', 'check_remaining_inputs', 'select_target', 'verify_task_completion', 'ground_task', 'verify_placement')
+GROUNDING_CALLERS = ('observe_scene', 'check_remaining_inputs', 'ground_task', 'verify_placement')
 VISUAL_CALL_POLICY = {
     'route_task': {'expected_effects': ['task_route'], 'callers': ('route_task',),
         'call_when': 'One text-only choice before capture. Select one complete fixed task or online.'},
@@ -62,7 +66,6 @@ for purpose, rule in VISUAL_CALL_POLICY.items():
 
 
 def check_request(endpoint, payload, capture, purpose, call):
-    from .visual_api import VisualDecisionError
 
     from ..robot.contracts import WRIST_CAMERAS
     from ..robot.gripper import position_state
@@ -127,7 +130,6 @@ def check_request(endpoint, payload, capture, purpose, call):
 
 def resolved_effects(call, result, initial_assignment=None):
     """Evaluate Known(P) independently of P. An explicit no also resolves P."""
-    from .visual_api import VisualDecisionError
 
     needs = call['needs']
     if call['skill'] in ('compile_task', 'initial_scene'):
@@ -196,3 +198,16 @@ def resolved_effects(call, result, initial_assignment=None):
             raise VisualDecisionError('unknown_visual_need:' + need)
         effects[need] = True if known else None
     return effects
+
+
+def condition_result(requests, answers, evidence):
+    judgments = {}
+    for request in requests:
+        value = answers[request.name]
+        if isinstance(request, ChoiceRequest):
+            judgments[request.name] = {'status': 'unknown' if value == 'unknown' else 'proposed',
+                                       'value': value, 'selection_mode': 'proposal'}
+        else:
+            judgments[request.name] = {'status': value}
+    return {'judgments': judgments, 'evidence': {**evidence, 'component': 'responses',
+            'questions': [q.model_dump(mode='json') for q in requests], 'answers': answers}}

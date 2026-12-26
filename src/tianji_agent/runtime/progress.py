@@ -5,8 +5,6 @@ from copy import deepcopy
 
 import numpy as np
 
-from ..perception.geometry.observation_geometry import measured_position
-
 
 def confirmed_task_source(record):
     """Return the original input’s registered visual task source."""
@@ -121,45 +119,24 @@ class TaskProgress:
             raise ValueError('requested_arm_cannot_switch')
         self.records[self.current_id]['execution_arm'] = arm
 
-    def observe(self, objects, observation_id, *, searched_ids=None):
-        before = deepcopy(self.records)
+    def observe(self, visible_ids, observation_id, *, searched_ids=None):
+        """Track which registered task IDs were seen. Geometry belongs to instance memory."""
         self.observation_id = observation_id
-        self.visible_ids = {obj['id'] for obj in objects}
-        for record in self.records.values():
-            if searched_ids is None or record['id'] in searched_ids:
-                record['visibility'] = 'visible' if record['id'] in self.visible_ids else 'unseen'
-        for obj in objects:
-            if obj.get('kind') in {'table', 'bin', 'marker'}:
+        self.visible_ids = set(visible_ids)
+        changed = False
+        for identifier, record in self.records.items():
+            if identifier in self.visible_ids:
+                update = {'visibility': 'visible', 'association_status': 'matched',
+                          'last_seen_observation_id': observation_id}
+            elif searched_ids is None or identifier in searched_ids:
+                update = {'visibility': 'unseen'}
+            else:
                 continue
-            record = self.records.setdefault(obj['id'], {'id': obj['id'], 'status': 'observed'})
-            self.membership.setdefault(obj['id'], 'unknown')
-            if obj.get('visual_membership') in {'required', 'excluded'}:
-                record['visual_membership'] = obj['visual_membership']
-            record.update(visibility='visible', association_status='matched',
-                          last_seen_observation_id=observation_id,
-                          position_source=obj.get('position_source', 'rgbd_visible_surface'))
-            record['observation_reference'] = {'observation_id': observation_id, 'instance_id': obj['id']}
-            record['last_observed_attributes'] = {key: deepcopy(obj[key]) for key in
-                ('kind', 'color', 'coverage', 'visual_semantics') if key in obj}
-            position = measured_position(obj)
-            if position is not None:
-                record['last_observed_position'] = position.tolist()
-            if record['status'] in {'selected', 'completed', 'deferred'}:
-                continue  # Preserve source-region semantics and quotas after moving the object.
-            for key in ('kind', 'color', 'position', 'visual_semantics'):
-                if key in obj:
-                    record[key] = deepcopy(obj[key])
-            if not record.get('transfers') and not self.attempts.get(obj['id']):
-                # Discovery creates a proposal before RGBD association. Add the
-                # first measured source evidence before selection or movement.
-                initial = record.setdefault('initial_source', {})
-                initial.update({key: deepcopy(obj[key]) for key in
-                    ('position', 'visual_semantics') if key in obj})
-                initial['measurement_observation_id'] = observation_id
-        if self.records != before:
+            if any(record.get(key) != value for key, value in update.items()):
+                record.update(update)
+                changed = True
+        if changed:
             self.ledger_revision += 1
-        if self.records and self.scope == 'single' and self.selection_order == 'visual':
-            self.objects_initialized = True
 
     def register_entities(self, entities, memberships=None):
         """Initialize task-local records from identity metadata and explicit task membership."""

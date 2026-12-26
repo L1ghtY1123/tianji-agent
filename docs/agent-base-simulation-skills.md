@@ -46,12 +46,12 @@ flowchart LR
 
 ### 在源码里跟踪一次任务
 
-从工作台提交任务后，[应用入口](../src/tianji_agent/app.py) 将请求交给 [运行控制器](../src/tianji_agent/runtime/controller.py)。[Decisions](../src/tianji_agent/orchestration/decisions.py) 选择[固化 Graph](../config/task-graphs/graphs.json)或[在线编排](../src/tianji_agent/orchestration/responses.py)，[图执行器](../src/tianji_agent/runtime/native_graph.py) 按执行回执推进。查图与技能参数时先看 [技能注册](../src/tianji_agent/task_graph/registry.py)。
+从工作台提交任务后，[应用入口](../src/tianji_agent/app.py) 将请求交给 [运行控制器](../src/tianji_agent/runtime/controller.py)。[Decisions](../src/tianji_agent/orchestration/decisions.py) 选择[固化 Graph](../config/task-graphs/graphs.json)或[在线编排](../src/tianji_agent/orchestration/responses.py)，[图执行器](../src/tianji_agent/runtime/native_graph.py) 按执行回执推进。查图与技能参数时先看 [契约校验](../src/tianji_agent/task_graph/registry.py)与[处理函数绑定](../src/tianji_agent/runtime/skill_bindings.py)。
 
 | 现象 | 对应源码 |
 | --- | --- |
 | 图像有目标但身份或几何不对 | [视觉输入](../src/tianji_agent/perception/instances/visual_input.py)、[实例证据](../src/tianji_agent/perception/instances/identity.py)、[CAD 目录](../src/tianji_agent/cad/catalog.py) |
-| 抓放规划或场景更新有误 | [抓放规划](../src/tianji_agent/planning/manipulation.py)、[碰撞场景更新](../src/tianji_agent/scene/memory.py) |
+| 抓放规划或场景更新有误 | [抓放规划](../src/tianji_agent/planning/manipulation.py)、[碰撞场景更新](../src/tianji_agent/memory/spatial.py) |
 | 运动回执、空抓与放置失败 | [Base 网关](../src/tianji_agent/robot/gateway.py)、[抓放验收](../src/tianji_agent/robot_skills/transfer_receipts.py)、[恢复流程](../src/tianji_agent/runtime/recovery.py) |
 | 实验回放或物体历史不符 | [实验存储](../src/tianji_agent/lab/store.py)、[实例数据库](../src/tianji_agent/memory/database.py)、[释放事件登记](../src/tianji_agent/memory/release.py) |
 
@@ -95,11 +95,11 @@ flowchart TD
 | 需要回答的问题 | 记录在哪里 | 使用规则 |
 |---|---|---|
 | “这还是刚才那件吗，最后一次在哪里看到？” | 每个实验的 `data/state/instances/<run_id>/object-memory.sqlite3`。对象、观测、掩码、操作历史与变化记录写入 SQLite，`ObjectMemory` 提供运行时对象视图 | 临时图像分组由登记器分配或匹配永久 ID，同帧一对一。一件暂时看不见时保留最后测量及时间。新实验有独立实例库 |
-| “哪件已领取、哪件交付、加工产物来自谁？” | 任务进度账本、实体操作和交付回执 | `all` 可以在后续帧加入新物体。入盒核销后该件退出活动身份匹配并保留交付记录。当前粉件与加工产物各有永久 ID，由定时加工回执建立父子关系。新黑件的视觉身份由后续 Responses 认领 |
+| “哪件已领取、哪件交付、加工产物来自谁？” | 任务进度账本、实体操作和交付回执 | `all` 可以在后续帧加入新物体。交付件保留原 ID 和回执，可见时继续关联，不计入本轮余件。拆包停机后由 `verify_unpack` 结合加工前后三图确认产物，再以独立永久 ID 登记并记录与输入的谱系 |
 | “这张图和这条路径还能用吗？” | `SpatialMemory` 记录已发布场景、`scene_token`、数据库版本、来源帧和失效层。`MotionPlanBinding` 绑定目标、目的地、执行臂、代次、观测 ID、场景及设置哈希 | 动作或数据库变更可能使观测、某个物体层或计划过期。执行节点重新核对绑定与实测起点。重新看到目标和重新发布可用于规划的图，是两个步骤 |
 | “以前哪类编排失败过，怎样复盘？” | `data/state/compilation-memory.sqlite3` 按技能契约和配置指纹保存编译与执行失败证据。每次实验另在 `data/experiments/<分类>/<开始时间>/` 保存事件、模型输入输出、观测、碰撞快照及可用的视频 | 编排记忆给下一次编译提供失败上下文。物体当前是否存在、是否持有或已交付，仍由本次实验的证据确定 |
 
-[实例登记与事务](../src/tianji_agent/memory/registration.py) · [对象数据库](../src/tianji_agent/memory/database.py) · [空间记忆](../src/tianji_agent/scene/memory.py) · [任务账本](../src/tianji_agent/runtime/task_ledger.py) · [计划绑定](../src/tianji_agent/task_graph/manipulation.py) · [编排记忆](../src/tianji_agent/orchestration/compilation_memory.py)
+[实例登记与事务](../src/tianji_agent/memory/registration.py) · [对象数据库](../src/tianji_agent/memory/database.py) · [空间记忆](../src/tianji_agent/memory/spatial.py) · [任务账本](../src/tianji_agent/runtime/task_ledger.py) · [计划绑定](../src/tianji_agent/task_graph/manipulation.py) · [编排记忆](../src/tianji_agent/orchestration/compilation_memory.py)
 
 <a id="instance-audit"></a>
 
@@ -200,7 +200,7 @@ cuRobo 的单臂、双臂、批量规划和 IK 均按双爪全开建模（A、B 
 在线 GraspGen 对同一目标点云连续请求四批 top-100。服务复用仅由该点云确定的去离群点结果，每批各自采样、打分，并在 GPU 上稳定排序。CAD 和在线抓姿共用同一套天机指端实体检查。cuRobo 的指令碰撞复核复用由连杆、关节、碰撞连接关系和球数确定的模板，每个物体都重新装入实测球心与半径，并绑定当前世界和场景净距。[GraspGen 服务](../../tianji-algorithms/algorithms/graspgen/service/graspgen_service/service.py) · [指令碰撞复核](../../tianji-algorithms/algorithms/curobov2fast/robot_service/src/curobov2fast_robot_service/carrying.py)
 
 - **求解。** 机器人服务使用 cuRoboV2-Fast v0.9.0 的公开 IK、运动规划、FK 和碰撞查询接口。当前构造器沿用 SDK 默认图规划器 PRM 和启用的轨迹时间优化。CAD 和 GraspGen 都按筛选后的顺序分批，每批最多 32 个独立抓姿。每批只调用一次 `BatchMotionPlanner.plan_grasp`，每个抓姿分别返回预抓、进抓和抬升的结果。cuRobo 内部以 5 mm 位置精度和 0.05 rad 旋转精度求解 IK，批量抓取每个问题默认使用 16 个 IK 种子、2 个 TrajOpt 种子。抓放沿用原生笛卡尔求解结果。放置三段的末点误差仅作记录。抓放执行以编码器与所选轨迹终点的逐轴偏差验收。执行前仍须检查关节限位、轨迹衔接和碰撞。[机器人规划器构造](../../tianji-algorithms/algorithms/curobov2fast/robot_service/src/curobov2fast_robot_service/backend_builder.py) · [SDK 默认配置](../../tianji-algorithms/algorithms/curobov2fast/upstream/curobo/_src/motion/motion_planner_cfg.py) · [Agent 规划入口](../src/tianji_agent/planning/services.py)
-- **抓取。** 预抓目标沿夹爪工具 −Z 距抓取点 150 mm。从当前姿态到预抓点允许绕障。进抓沿工具 +Z 跟踪直线参考，闭爪后沿基座 +Z 跟踪 150 mm 抬升参考。`plan_grasp` 三段均按夹爪张开、尚未挂载物体的几何规划。这三段都忽略执行夹爪的 Link3、Link4 碰撞球。闭爪前核对七个实测关节与进抓段最后一帧，每轴误差须 ≤ 1°，闭爪后从关节反馈复核抬升起点。[接触连杆规则](../src/tianji_agent/planning/grasp/contact.py) · [抓取执行与起点复核](../src/tianji_agent/runtime/runner.py)
+- **抓取。** 预抓目标沿夹爪工具 −Z 距抓取点 150 mm。从当前姿态到预抓点允许绕障。进抓沿工具 +Z 跟踪直线参考，闭爪后沿基座 +Z 跟踪 150 mm 抬升参考。`plan_grasp` 三段均按夹爪张开、尚未挂载物体的几何规划。这三段都忽略执行夹爪的 Link3、Link4 碰撞球。闭爪前核对七个实测关节与进抓段最后一帧，每轴误差须 ≤ 1°，闭爪后从关节反馈复核抬升起点。[接触连杆规则](../src/tianji_agent/robot/gripper_geometry.py) · [抓取执行与起点复核](../src/tianji_agent/runtime/runner.py)
 - Agent 只发开合终点。仿真和真机普通抓放时，Base 从执行爪的实测开度平滑过渡到全闭 0 或全开 10050。开合速度在 Base 的「夹爪 → 实时目标 → 高级设置 · 开合速度」中设置。Base 和 Agent 的手动闭合按钮共用 0.5× 至 4.0× 设置，普通任务闭合固定 2.0×。张开仍共用 0.5× 至 2.0× 设置。默认设置均为 1.0×。4.0× 全程闭合的标称指令时长约 0.45 秒，实际到位取决于反馈。VLA 沿用独立控制。保存只影响下一次开合，不下发指令。最后一条指令发出后才开始计算到位超时。同一最终指令下连续取得 5 次时间戳递增的反馈。后 4 次均在首个读数 ±50 内，超出就从新读数重计。闭爪在任意开度停稳后都先抬升。张开还要求全部读数在 10000 到 10050 之间。上传前若超出稳定窗口就复核同一指令下的新窗口及关节起点。Base 在预张开后接近、闭合后抬升、释放后上撤的轨迹上传前复查执行爪的指令和实测状态。持物判断仍在抬升后。取消或超时会阻止下一段轨迹。普通抓放的开合曲线不改设备速度和力矩设置，不用于回放或 VLA。
 - 预抓、进抓和抬升只豁免执行爪两侧的 Link3、Link4，Link2 参与碰撞检查。正式挂载时，挂载物可以与执行爪的全部碰撞球相交，包括底座和两侧 Link1 至 Link4。腕部相机、安装座及其余机械臂仍与挂载物避碰。夹爪和挂载物均检查环境与另一臂。全开到位后从释放点的静止关节位姿上撤，不继承上一段的采样间隔和导数。
 - **持物**　抬升并确认持物后立即建立挂载，无需等待放置候选。验握成功后由 cuRobo 的 AttachmentManager 挂载。三段放置规划、开爪前后的实测检查和回放共用同一组球，上撤后解除挂载。每臂默认预留 32 个槽位，上限 64。黑件 CAD 球库含 32 球，槽位不足时在抓取规划前报错，禁止截断。[持物参考生成](../src/tianji_agent/planning/place/surfaces.py)
@@ -241,7 +241,7 @@ A 点仅限 `task1` 使用。子图核验开爪和上撤，外层核对同件视
 
 工件和蓝盒沿用同一条位姿处理路径。先用相机外参把 FoundationPose 原生输出转换到世界坐标，黑件按模型坐标系换算离线抓姿和挂载球。盒底、盒沿和内腔边界由 CAD 模型和该位姿计算。盒内若有 CAD 未建模的衬垫，垫面可能高于模型内底。抓姿、放置和碰撞仍按各自的约束检查。[位姿绑定](../src/tianji_agent/cad/registration.py) · [内腔几何](../src/tianji_agent/cad/placement_region.py)
 
-`update_scene` 按当前测量更新同一碰撞场景。选件或空手运动使用默认参数，抓取前用 `bind_target=true` 绑定本次测量的目标。回位要核对当前三图的 Responses 和已提交的测量，绑定本件动作或授权恢复。拆包在停机后就地验收，需要搬运黑件时复用验收帧测量抓取几何。新 RGBD、数据库新记录、已发布碰撞图分别有自己的版本，计划使用其中已核对的组合。[更新碰撞场景](../skills/update_scene/SKILL.md) · [地图与来源绑定](../src/tianji_agent/scene/objects.py) · [地图失效与发布](../src/tianji_agent/scene/memory.py) · [匿名层融合](../../tianji-algorithms/algorithms/curobov2fast/robot_service/src/curobov2fast_robot_service/workspace_mapping.py)
+`update_scene` 按当前测量更新同一碰撞场景。选件或空手运动使用默认参数，抓取前用 `bind_target=true` 绑定本次测量的目标。回位要核对当前三图的 Responses 和已提交的测量，绑定本件动作或授权恢复。拆包在停机后就地验收，需要搬运黑件时复用验收帧测量抓取几何。新 RGBD、数据库新记录、已发布碰撞图分别有自己的版本，计划使用其中已核对的组合。[更新碰撞场景](../skills/update_scene/SKILL.md) · [地图与来源绑定](../src/tianji_agent/scene/objects.py) · [地图失效与发布](../src/tianji_agent/memory/spatial.py) · [匿名层融合](../../tianji-algorithms/algorithms/curobov2fast/robot_service/src/curobov2fast_robot_service/workspace_mapping.py)
 
 ## 如何区分释放预检和轨迹规划失败
 
@@ -445,7 +445,7 @@ skill 仍独立核对帧 ID、动作代次、关节及夹爪反馈、物体变�
 
 **触发与前提**　空手且本次测量有效。首次发布须有同步三图、实测双臂关节和已提交的实例测量。曝光与发布反馈相对采集值逐轴偏差不超过 1°。缺少当前 Responses 证据时不得发布场景。无需处于配置的观测位。
 
-**参数和完成判断**　`bind_target` 默认关闭，抓取前设为 `true` 并核对同帧实测目标。已有同帧有效场景时可直接复用或只绑定目标。每次核对采集、版本、必要物体及匿名环境碰撞层。历史障碍仅供避障，当前目标和目的地须有实测依据。缺层、禁用、过期或待发布时停止运动。 [契约](../skills/update_scene/contract.json) · [技能说明](../skills/update_scene/SKILL.md) · [场景发布](../src/tianji_agent/runtime/runner.py) · [空间记忆](../src/tianji_agent/scene/memory.py)
+**参数和完成判断**　`bind_target` 默认关闭，抓取前设为 `true` 并核对同帧实测目标。已有同帧有效场景时可直接复用或只绑定目标。每次核对采集、版本、必要物体及匿名环境碰撞层。历史障碍仅供避障，当前目标和目的地须有实测依据。缺层、禁用、过期或待发布时停止运动。 [契约](../skills/update_scene/contract.json) · [技能说明](../skills/update_scene/SKILL.md) · [场景发布](../src/tianji_agent/runtime/runner.py) · [空间记忆](../src/tianji_agent/memory/spatial.py)
 
 <a id="skill-perceive_placement_zone"></a>
 
@@ -729,7 +729,7 @@ Agent 从首次读到有效推理进度起计时 60 秒。到时核对已接收�
 | 只有旧黑件、看不见产物，或多个相似件无法区分 | 报 `unpack_visual_unconfirmed`，主图停止，粉件 ID 保持有效。 |
 | 已在右盒目标位实测开爪 | 上撤并核对释放、回观测位，再用新三图核实本件入盒，确认后按需处理下一件。 |
 
-环境的匿名 TSDF 只融合头部相机 3 的深度，ESDF 从该 TSDF 计算。这个相机限制只作用于环境距离场。抓取几何按当前实例可用的标定视角测量。
+环境的匿名 TSDF 只融合头部相机 3 的深度，ESDF 从该 TSDF 计算。这个相机限制只作用于环境距离场。抓取几何按契约用头部 3，只有 task1 从左盒抓粉件用左腕 2，指定相机缺测时停止测量。
 
 早期的视觉验收实验使用保持原关节目标的拆包推理测试服务。事件 223 记录 50 秒停机，233 记录局部图，241 记录双臂回位，248 记录 Responses 判定包装仍在。数据库保留本件粉色 ID，没有生成黑件。另用项目 CAD 渲染拆包前后的三视图，并保留一个旧黑件作对照。实际 Responses 认出新露出的工件，独立测试数据库保存父子 ID，后续抓取读取同一次请求的框。仿真实验（历史归档）
 

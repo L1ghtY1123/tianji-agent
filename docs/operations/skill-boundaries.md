@@ -38,6 +38,12 @@
 
 ## 任务图、技能和视觉输入输出
 
+[控制流、模型调用与证据表](../architecture/agent-control-and-evidence.md)列出主图、子图、技能和视觉请求各自的入口与验收。技能契约由 `task_graph/registry.py` 核对，`runtime/skill_bindings.py` 将技能名与参数类型、处理函数一一绑定。主图和恢复共用同一份绑定。`skill_error` 只记已开始的调用，任务终止单独记为 `task_failure`。
+
+- `observe_scene(next_input)` 消费已确认的 `more_inputs`。`check_remaining_inputs` 优先读取验收同帧的清点。`verify_task_completion` 要求全量任务已有本轮来源清空证据，只按需核验额外视觉条件。二者均不委托观测技能隐式清点。
+- `return_observe_v1` 进入路由前须已绑定任务、空手、无待验放动作。需要移动时先取得有效避障图。`return_motion` 与普通测量一样核对三图身份和请求记录，不能只用头部深度发布。
+- `MemoryManager` 在提交事实后同步实体和空间投影。`scene/request.py` 只打包实体清单、本帧掩码和当前头部观测，`planning/services.py` 负责传输。回放只把仍有有效测量引用的几何显示为当前实体位置。
+
 操作员给出目标、范围、顺序和额外条件。Decisions 在采图前选择固化 Graph 或在线编排。程序按已注册的参数、前提、动作回执和当前测量执行。后续视觉请求不能改图、发明永久 ID、授权运动或降低碰撞与限位要求。
 
 ### 从一件粉色物体看清三个层级

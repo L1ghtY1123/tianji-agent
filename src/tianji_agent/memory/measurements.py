@@ -3,7 +3,6 @@ from copy import deepcopy
 
 import numpy as np
 
-from ..perception.geometry.observation_geometry import measured_position
 from .contracts import ObjectObservation, PositionMeasurement
 from .objects import restored_object_record
 from .references import bound_identity_coverage_source
@@ -77,3 +76,67 @@ def observation_update(observation, existing):
         entities=tuple(restored_object_record(entity) for key, entity in entities.items()
                        if key.isascii() and key.isdecimal()),
         visible_ids=tuple(sorted(visible)), positions=positions, searched_ids=evidence.get('searched_ids'))
+
+
+def measured_position(obj):
+    value = obj.get('position', obj.get('visible_centroid_world'))
+    if value is None:
+        return None
+    position = np.asarray(value, dtype=float)
+    return position if position.shape == (3,) and np.isfinite(position).all() else None
+
+
+class CollisionMeasurementRequired(ValueError):
+    code = 'collision_measurement_required'
+
+    def __init__(self, frame, reasons):
+        super().__init__(self.code + ':' + ','.join(sorted(reasons)))
+        self.details = {'status': 'unknown', 'observation_id': frame,
+                        'missing_entity_ids': sorted(reasons), 'reasons': reasons}
+
+
+def collision_models(active, lifecycle, *, frame, generation):
+    """Project one committed object revision into measured obstacles without reading images or a live scene."""
+    geometry_objects, tables, sources = [], {}, {}
+    moved = set(lifecycle['changed_by_operation_ids'])
+    missing = {key: 'tracking_lost' for key in lifecycle['lost_entity_ids']}
+    for key, row in active.items():
+        if row['kind'] == 'marker':
+            continue
+        stored = row.get('geometry_reference')
+        if not stored:
+            invalidated = (row.get('last_motion_receipt') or row.get('processing_history')
+                           or row.get('transport_status') == 'position_unconfirmed')
+            missing[key] = 'position_invalidated' if invalidated else 'unmeasured'
+            continue
+        if stored['generation'] != generation:
+            raise ValueError('collision_measurement_generation_mismatch:' + key)
+        current = stored['observation_id'] == frame
+        if key in moved:
+            missing[key] = 'position_invalidated'
+            continue
+        if row['kind'] == 'table':
+            tables[key] = stored['table']
+            kind = 'cuboid'
+        else:
+            kind = 'cad' if row.get('asset_id') else 'obb'
+            geometry = stored.get(kind)
+            if (not geometry or geometry.get('instance_id') != key
+                    or any(geometry.get(k) != stored[k] for k in ('observation_id', 'generation'))
+                    or (kind == 'cad' and geometry['asset_id'] != row['asset_id'])):
+                raise ValueError('collision_model_binding_mismatch:' + key)
+            geometry_objects.append({'id': key, 'kind': row['kind'], kind: geometry,
+                **({'geometry_type': 'obb'} if kind == 'obb' else {}),
+                **{k: stored[k] for k in ('observation_id', 'generation', 'camera_id', 'capture_time_s')}})
+        proposal = row.get('current_identity_proposal') or {}
+        boxes = proposal.get('boxes', {}) if proposal.get('observation_id') == frame else {}
+        sources[key] = {'box_cameras': sorted(boxes),
+                        'geometry': kind, 'asset_id': row.get('asset_id'), 'asset_source': row.get('asset_source'),
+                        'current': current, 'visibility': row['visibility'],
+                        **{k: stored[k] for k in ('observation_id', 'generation', 'camera_id', 'capture_time_s')}}
+    if missing:
+        raise CollisionMeasurementRequired(frame, missing)
+    primary = next(iter(tables), None)
+    return {'geometry_sources': sources, 'geometry_objects': geometry_objects,
+            'demo_tables': {'tables': tables, 'primary_table_id': primary,
+                            'source_observation_id': tables[primary]['measurement_observation_id'] if primary else frame}}

@@ -1,8 +1,8 @@
 """Published collision scene and its source, version and validity state."""
 from copy import deepcopy
 
-from .objects import matches_geometry
-from ..memory.contracts import (
+from ..scene.objects import matches_geometry
+from .contracts import (
     CollisionLifecycle,
     CollisionSnapshot,
     CollisionUpdate,
@@ -145,7 +145,7 @@ class SpatialMemory:
     def mapping_operation(self, observation, *, exclusion_state, target_id):
         """Choose the service operation from the bound measurement, never from a graph hint."""
         scene = self._scene
-        from ..memory.references import bound_identity_coverage_source
+        from .references import bound_identity_coverage_source
 
         if not bound_identity_coverage_source(observation):
             raise ValueError('scene_responses_evidence_required')

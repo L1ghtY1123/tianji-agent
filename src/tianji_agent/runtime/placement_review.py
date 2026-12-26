@@ -9,7 +9,7 @@ from .grounding import _check_capture, prepare_grounding, review_followup
 
 
 def placement_subject(controller, context, frame):
-    from ..memory.deliveries import station_polygons
+    from ..perception.geometry.projection import station_polygons
     from ..orchestration.scene_grounding import boxed_object_hints
 
     from copy import deepcopy

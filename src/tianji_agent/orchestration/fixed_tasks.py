@@ -8,7 +8,7 @@ from ..task_graph.subgraph_library import bind_parameters
 from ..task_graph.task_instruction import task_text
 from ..workcell.named_positions import IN_BOX, ON_OBJECT
 from .scene_grounding import SOURCE_STATES, _array, _choice, _record, initial_inventory_schema, visible_category_schema
-from .visual_api import VisualDecisionError
+from ..perception.errors import VisualDecisionError
 
 
 SINGLE_TRANSFER_POSITIONS = (IN_BOX, '普通桌面', ON_OBJECT)

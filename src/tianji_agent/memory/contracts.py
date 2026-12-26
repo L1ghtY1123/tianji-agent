@@ -3,6 +3,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
+from ..workcell.unpack import valid_timed_unpack, valid_unpack_input
+
 ObjectId = Annotated[str, StringConstraints(pattern=r'^[1-9][0-9]*$')]
 Vector3 = tuple[float, float, float]
 
@@ -17,52 +19,6 @@ class PositionMeasurement(MemoryData):
     position_world_m: Vector3
     visible_extent_world_m: Vector3 | None = None
     source: str = Field(min_length=1)
-
-
-UNPACK_DURATION_S = 60
-
-
-def valid_timed_unpack(receipt, *, archived=False):
-    """A stopped policy is evidence of execution. Only post-stop vision proves the effect."""
-    if not isinstance(receipt, dict):
-        return False
-    duration = receipt.get('duration_s')
-    start = receipt.get('policy_started_mono_us')
-    if not (receipt.get('ok') is True and receipt.get('completed') is True and receipt.get('run_id')
-            and receipt.get('completion_method') == 'timed_unpack' and type(start) is int and start > 0):
-        return False
-    if archived and 'disabled_sample_mono_us' in receipt:
-        # Earlier recordings used the disabled sample as their time boundary.
-        sample = receipt['disabled_sample_mono_us']
-        if (receipt.get('disable_confirmed') is not True or type(sample) is not int
-                or duration not in (50, 60) or sample - start < duration * 1_000_000):
-            return False
-        if 'stop_requested_mono_us' in receipt:
-            stop = receipt['stop_requested_mono_us']
-            return type(stop) is int and stop - start >= duration * 1_000_000 and sample > stop
-    else:
-        sample = receipt.get('post_stop_sample_mono_us')
-        if receipt.get('policy_stopped') is not True or type(sample) is not int:
-            return False
-    elapsed = receipt.get('elapsed_s')
-    return (duration == UNPACK_DURATION_S and sample > start
-            and type(elapsed) in (int, float) and duration <= elapsed < float('inf')
-            and type(receipt.get('accepted_frames')) is int and receipt['accepted_frames'] > 0
-            and type(receipt.get('stop_epoch')) is int and receipt['stop_epoch'] >= 0)
-
-
-def valid_unpack_input(binding, target, generation, frame, *, archived=False):
-    proof = binding.get('observed_input')
-    if (not isinstance(proof, dict) or not frame or proof.get('status') != 'yes'
-            or proof.get('target_id') != target or proof.get('generation') != generation
-            or proof.get('observation_id') != frame or not proof.get('request_hash')):
-        return False
-    if 'table_release_feedback_id' in binding:
-        return ((proof.get('source') == 'verify_placement' or archived and proof.get('source') == 'verify_unpack_input')
-                and bool(binding['table_release_feedback_id'])
-                and proof.get('release_feedback_id') == binding['table_release_feedback_id'])
-    return (proof.get('source') == 'responses_visual_support' and proof.get('relation') == 'on'
-            and proof.get('source_kind') == 'table' and bool(proof.get('source_id')))
 
 
 def valid_product_creation(evidence, input_id, process_id, *, archived=False):

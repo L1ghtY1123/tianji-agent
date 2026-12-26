@@ -1,7 +1,7 @@
 """Normalized bounds of measured image masks."""
 import numpy as np
 
-from ...orchestration.visual_api import VisualDecisionError
+from ..errors import VisualDecisionError
 
 
 def mask_box(mask):

@@ -281,8 +281,9 @@ class Registry:
         """Execute exactly one selected skill; no fallback, retries or next-step policy."""
         self.validate_selection(name, facts)
         validated = self.validate_arguments(name, arguments)
-        self.validate_selection(name, facts, validated.model_dump())
-        return await self.handlers[name](context, validated)
+        values = validated.model_dump()
+        self.validate_selection(name, facts, values)
+        return await self.handlers[name](context, **values)
 
     def validate_selection(self, skill, facts, arguments=None):
         """Validate the next program skill without selecting a replacement."""

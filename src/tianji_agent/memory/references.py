@@ -58,16 +58,6 @@ def bound_identity_coverage_source(observation):
                 and all(assignment.get(k) == evidence[k] for k in ('request_hash', 'observation_id', 'generation')))
 
 
-
-def current_memory_entities(reference, fallback=None):
-    reference = reference or {}
-    state = reference.get('object_memory_snapshot', {})
-    entities = state.get('entities', fallback if fallback is not None else reference.get('entities', {}))
-    retired = set(state.get('retired_entity_ids', ()))
-    return {identifier: deepcopy(entity) for identifier, entity in entities.items()
-            if identifier not in retired and entity.get('status', 'active') == 'active'}
-
-
 def visual_identity_state(reference):
     """Identity and lineage facts used in the observation reuse key."""
     state = (reference or {}).get('object_memory_snapshot', {})

@@ -9,7 +9,7 @@ from ..perception.instances.visual_input import capture_content
 from ..robot.frames import rigid_matrix
 from .scene_grounding import _choice, _record, _text
 from .sensor_context import rgbd_context
-from .visual_api import VisualDecisionError
+from ..perception.errors import VisualDecisionError
 
 
 def vector(size):

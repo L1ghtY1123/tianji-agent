@@ -89,7 +89,7 @@ export function createTraceList(container, counter) {
       const stageSkill = skillName(event.data?.skill) ?? '执行';
       const skillLabel = SKILL_EVENT_LABELS[event.kind];
       const systemLabel = SYSTEM_EVENT_LABELS[event.kind];
-      const failed = ['error', 'skill_error', 'execution_stage_error', 'algorithm_error'].includes(event.kind);
+      const failed = ['error', 'task_failure', 'skill_error', 'execution_stage_error', 'algorithm_error'].includes(event.kind);
       const algorithmEvent = ['algorithm_start', 'algorithm_complete', 'algorithm_error'].includes(event.kind);
       const placementLabel = PLACEMENT_LABELS[event.kind];
       const batchLabel = PLANNING_BATCH_LABELS[event.kind] && titleForEvent(event,

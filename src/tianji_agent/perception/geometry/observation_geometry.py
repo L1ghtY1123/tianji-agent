@@ -31,14 +31,6 @@ def current_table_measurements(observation):
     return result
 
 
-def measured_position(obj):
-    value = obj.get('position', obj.get('visible_centroid_world'))
-    if value is None:
-        return None
-    position = np.asarray(value, dtype=float)
-    return position if position.shape == (3,) and np.isfinite(position).all() else None
-
-
 def observed_object(observation, identifier):
     matches = [obj for obj in observation.get("objects", []) if obj["id"] == identifier]
     if len(matches) != 1:

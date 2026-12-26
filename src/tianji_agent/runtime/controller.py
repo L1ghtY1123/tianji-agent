@@ -3,10 +3,6 @@ import asyncio
 import copy
 import os
 import time
-from functools import partial
-from typing import Literal
-
-from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..orchestration.decisions import DecisionsJudgments
 from ..orchestration.fixed_tasks import fixed_graphs, resolve_route
@@ -19,138 +15,38 @@ from ..orchestration.schema import (
 )
 from ..orchestration.compilation_memory import CompilationMemory
 from ..planning.observation_motion import observation_poses, source_view_evidence
-from ..planning.place import TASK1_POLICY
-from ..workcell.named_positions import TABLE_POSITION, task1_phases
+from ..workcell.named_positions import task1_phases
 from ..planning.timing import measured, timed_stage
 from ..task_graph.decisions import ChoiceRequest, GraphDecisionRequest, GraphDecisionResult, JudgmentRequest
-from ..memory.references import bound_identity_coverage_source, current_memory_entities
+from ..memory.references import bound_identity_coverage_source
 from ..memory.manager import MemoryManager
 from ..perception.geometry.observation_geometry import observed_object
 from ..perception.geometry.object_surface import require_grasp_surface
 from ..robot_skills.operations import DESTINATION_ID, RobotOperations, configured_destination
-from ..perception.geometry.table_region import measured_table_region
-from ..perception.geometry.measured_regions import measured_object_region
+from ..robot_skills.processing import ProcessingSkills
 from ..robot_skills.unpack import VLAUnpack
 from .runner import Runner, public_summary
-from ..task_graph.registry import NoArguments, SkillSelectionError
+from ..task_graph.registry import SkillSelectionError
+from .skill_bindings import SceneObserveArguments, register_skills
 from ..orchestration.visual_api import VisualAPI
 from ..workcell.unpack import vla_unpack_configuration
 from ..robot.errors import DiagnosticError, exception_details
 from .diagnostics import failure_record, judgment_details, skill_error_result
 from .execution_state import bind_failure_context, result_status
 from .native_graph import NativeGraphExecutor
-from .placement import (
-    discard_pose_request,
-    invalidate_placement,
-    resolve_placement, retry_placement,
-    perceive_for_controller,
-    prepare_placement,
-)
+from .placement import discard_pose_request, invalidate_placement
 from .support import check_task_source
 from .task_ledger import PolicyTaskProgress
 
 
-class TargetArguments(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
-    target_id: str
-
-
-class PhaseArguments(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
-    phase: int = Field(ge=2)
-
-
-class DestinationArguments(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
-    destination_id: str
-    destination_kind: Literal['support_region', 'container']
-    release_mode: Literal['surface_setdown', 'container_release'] = Field(description=(
-        'Use surface_setdown for a support region and container_release for the selected bin.'))
-    placement_mode: Literal['configured_xy', TASK1_POLICY] = Field(default='configured_xy', description=(
-        'Use configured_xy to bind a region for object poses. The fixed task1 owns pink_left_bin_to_a.'))
-    placement_preference: Literal['clearance', 'reach'] = Field(default='clearance', description=(
-        'Record the placement preference for this transfer within its bound region.'))
-
-    @model_validator(mode='after')
-    def coherent_release_mode(self):
-        if self.destination_id == TABLE_POSITION and self.placement_mode != TASK1_POLICY:
-            raise ValueError('station_a_requires_task1')
-        if self.placement_mode == TASK1_POLICY and (self.destination_id != TABLE_POSITION
-                                                    or self.release_mode != 'surface_setdown'):
-            raise ValueError('task1_requires_station_a')
-        if self.release_mode == 'container_release' and self.destination_kind != 'container':
-            raise ValueError('container_release_requires_container')
-        if self.destination_kind == 'container' and self.release_mode != 'container_release':
-            raise ValueError('container_requires_container_release')
-        return self
-
-
-class ArmArguments(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
-    arm: Literal['auto', 'A', 'B'] = 'auto'
-
-
-class PrepareUnpackArguments(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
-    input_mode: Literal['observed', 'released'] = Field(default='released', description=(
-        'observed requires current instance geometry and direct on-table evidence for the selected pink input. '
-        'released checks the same input on the table after the requested transfer.'))
-
-
-class VerifyReleaseArguments(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
-    release_mode: Literal['bound', 'surface_setdown', 'container_release'] = Field(default='bound', description=(
-        'Declare the same mode as identify_destination and the executed transfer. surface_setdown '
-        'requires current mapping before later movement. Ordinary container_release can publish '
-        'operator-authorized contents occupancy. bound resolves an existing direct caller binding.'))
-
-
-class SceneObserveArguments(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
-    capture_mode: Literal['reuse_current', 'fresh'] = Field(default='reuse_current', description=(
-        'Use the latest three-camera capture when its action/scene/command versions and measured '
-        'arm/gripper feedback still match. An identical completed scene measurement is reused even when fresh is repeated. '
-        'Recovery and post-return surveys acquire their own evidence. With reuse_current, age alone and a '
-        'failed decision do not force another capture. A changed viewpoint or scene requires acquisition. '
-        'An identical failed analysis is not repeated. Reuse preserves the original observation ID/time.'))
-    analysis_scope: Literal['scene', 'return_motion', 'next_input'] = 'scene'
-
-
-class ObservationMotionArguments(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
-    viewpoint: Literal['configured'] = 'configured'
-
-
-class UpdateSceneArguments(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
-    bind_target: bool = Field(default=False, description=(
-        'Bind the currently measured pickup target for grasp planning. Leave false for selection or empty-hand motion.'))
-
-
-SKILL_ARGUMENTS = {
-    'bind_next_transfer': PhaseArguments, 'identify_target': TargetArguments,
-    'identify_destination': DestinationArguments, 'choose_arm': ArmArguments,
-    'update_scene': UpdateSceneArguments,
-    'prepare_unpack': PrepareUnpackArguments, 'observe_scene': SceneObserveArguments,
-    'verify_release': VerifyReleaseArguments, 'move_to_observe': ObservationMotionArguments,
-}
-
-
-class PolicyController(RobotOperations, Runner):
+class PolicyController(RobotOperations, ProcessingSkills, Runner):
     """The composition root owns model calls; skills receive only bound state."""
 
     def __init__(self, *args, compiler=None, judgments=None, known_assets=None,
                  environment_assumptions=None, object_database=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.environment_assumptions = copy.deepcopy(environment_assumptions or {})
-        names = ('ground_task', 'bind_next_transfer', 'move_to_observe', 'observe_scene', 'check_remaining_inputs', 'select_target', 'identify_target', 'identify_destination',
-                 'choose_arm', 'update_scene', 'generate_grasps', 'filter_grasp_poses', 'plan_grasp', 'execute_grasp',
-                 'verify_grasp', 'perceive_placement_zone',
-                 'plan_place', 'execute_place', 'verify_release', 'verify_placement', 'prepare_unpack',
-                 'vla_unpack', 'verify_unpack', 'clear_obstructing_arm',
-                 'verify_task_completion')
-        for name in names:
-            self.registry.register(name, SKILL_ARGUMENTS.get(name, NoArguments), partial(self._dispatch, name))
+        register_skills(self)
         config = VisualAPI.from_environment()
         self.judgments = judgments or DecisionsJudgments(api_key=config.api_key, timeout_s=config.timeout_s)
         self.instance_directory = self.data_dir / 'instances'
@@ -182,9 +78,6 @@ class PolicyController(RobotOperations, Runner):
         self.state['facts'].update(scene_available=False, scene_ready=False, views_ready=False,
                                    observation_map_ready=False, observation_motion_scene_ready=False,
                                    grasp_plan_ready=False, place_plan_ready=False)
-
-    async def _dispatch(self, name, context, arguments):
-        return await self.execute(name, context, arguments.model_dump())
 
     async def start(self, instruction, *, experiment=None):
         if (self.state.get('partial_execution_failure')
@@ -364,18 +257,13 @@ class PolicyController(RobotOperations, Runner):
                 raise DiagnosticError('next_input_not_required', {})
             mode = 'reuse_current' if returned.get('next_capture_id') else 'fresh'
         elif after_action:
-            if returned.get('next_capture_id'):
-                mode = 'reuse_current'
-            else:
-                remaining = await self._remaining_inputs(context)
-                final_visual = (args.analysis_scope == 'scene' and remaining['status'] == 'empty'
-                                and (self.task_spec.visual_completion_conditions
-                                     or any(task.visual_completion_conditions for task in self.object_tasks.values())))
-                if remaining['status'] != 'success' and not final_visual:
-                    raise DiagnosticError('next_input_not_required', remaining)
-                mode = 'reuse_current' if returned.get('next_capture_id') else 'fresh'
-                capture = context.get('latest_capture')
-                identifier = (capture or {}).get('observation_id')
+            # After a real return, only a graph-authorized next input can require another survey.
+            if not returned.get('next_capture_id'):
+                more = (bool(set(self.task_spec.target_refs) - self.task_progress.completed_input_ids())
+                        if self.task_spec.scope == 'ids' else self.state['facts'].get('more_inputs'))
+                if not more:
+                    raise DiagnosticError('next_input_not_required', {'scope': self.task_spec.scope})
+            mode = 'reuse_current' if returned.get('next_capture_id') else 'fresh'
         initial_reference = bool(identifier and not context.get('analyzed_capture_ids')
             and identifier == context.get('initial_capture', {}).get('observation_id')
             == context.get('identity_reference', {}).get('observation_id'))
@@ -488,6 +376,8 @@ class PolicyController(RobotOperations, Runner):
                 status = 'failure' if False in unverified.values() else 'unknown'
                 result = {'success': False, 'status': status, 'reason': 'skill_effect_unconfirmed',
                           'details': {'unconfirmed': unverified, 'execution_result': result}}
+            if status not in {'failure', 'unknown'}:
+                self.check_generation()
         except (Exception, asyncio.CancelledError) as error:
             if name == 'observe_scene':
                 invalidate_placement(self, context, zone=True)
@@ -524,8 +414,6 @@ class PolicyController(RobotOperations, Runner):
                 self.state['facts']['capture_ready'] = False
                 self.state['facts']['initial_capture'] = False
                 self.state['facts']['task_verified'] = False
-        if status not in {'failure', 'unknown'}:
-            self.check_generation()
         if final_return and status == 'success':
             # Motion invalidates camera geometry. Preserve the earlier semantic proof with its original epoch.
             context['final_return_epoch'] = self.observation_epoch
@@ -563,14 +451,12 @@ class PolicyController(RobotOperations, Runner):
 
     @measured('memory_checkpoint')
     def record_object_observation(self, context, observation):
-        from .memory import geometry_update, merge_geometry_measurements
+        from .memory import geometry_update
 
-        measured = merge_geometry_measurements(self.geometry_measurements, geometry_update(observation))
+        measured = geometry_update(observation)
         self.memory.commit_observation(context['latest_capture'], observation,
                                        run_id=self.run_id, step=self.state['current_step'])
-        if measured != self.geometry_measurements:
-            self.memory.collision.invalidate([])
-        self.geometry_measurements = measured
+        self.geometry_measurements.update(measured.measurements)
 
     async def _route_task(self):
         graphs = fixed_graphs()
@@ -798,7 +684,7 @@ class PolicyController(RobotOperations, Runner):
         reference = context.get('identity_reference')
         if reference is not None:
             reference['object_memory_snapshot'] = objects
-            reference['entities'] = current_memory_entities(reference)
+            reference['entities'] = self.memory.active_entities()
             with timed_stage('memory_sync_rgbd_reference'):
                 stored = self.memory.reference(reference['entities'])
             reference['identity_references'] = stored['identity_references']
@@ -819,7 +705,7 @@ class PolicyController(RobotOperations, Runner):
                 'identity_coverage': copy.deepcopy(coverage),
                 'measured_entity_ids': sorted(measured)})
 
-    async def _classify_task_inputs(self, context):
+    def _classify_task_inputs(self, context):
         """Use the current Responses role binding for collection membership."""
         observation = context['observation']
         confirmed = context.get('_grounding_attempt', {})
@@ -916,7 +802,8 @@ class PolicyController(RobotOperations, Runner):
 
     def _source_presence(self, context, frame):
         result = context.get('responses_source', {})
-        if result.get('observation_id') != frame or result.get('generation') != self.state['generation']:
+        if (result.get('observation_id') != frame or result.get('generation') != self.state['generation']
+                or not result.get('request_hash')):
             raise DiagnosticError('source_survey_frame_mismatch', {'observation_id': frame})
         status = {'HAS_MATCH': 'yes', 'EMPTY_CONFIRMED': 'no', 'NOT_COVERED': 'unknown'}.get(result['status'])
         if status is None:
@@ -936,7 +823,7 @@ class PolicyController(RobotOperations, Runner):
         if self.task_spec.scope == 'all' and self._source_presence(context, frame)['evidence']['status'] != 'HAS_MATCH':
             raise DiagnosticError('source_inventory_changed', {'observation_id': frame})
 
-    def _bind_next_transfer(self, context, phase):
+    async def _bind_next_transfer(self, context, phase):
         previous = self.task_progress
         view = context.get('delivery_view') or {}
         presence = view.get('source_presence', {}).get('judgments', {}).get('source_has_remaining_input', {})
@@ -955,7 +842,6 @@ class PolicyController(RobotOperations, Runner):
         self.state.update(task_spec=task.model_dump(mode='json'), task_bindings=copy.deepcopy(self.task_bindings))
         self.reset_transfer(context)
         for key in ('pending_transfer', 'delivery_view', 'post_place_capture', 'post_place_verification_input',
-                    'source_presence_evidence',
                     '_grounding_attempt', '_observation_analysis', 'responses_target_order', 'responses_source'):
             context.pop(key, None)
         self.state['facts'].update(observed=False, grasp_view_ready=False, transfer_pending=False)
@@ -988,7 +874,7 @@ class PolicyController(RobotOperations, Runner):
             self._require_next_input_view(context)
         if self.task_spec.quantity is not None and len(completed) >= self.task_spec.quantity:
             return {'status': 'empty', 'success': False, 'reason': 'requested_quantity_selected'}
-        unresolved_membership = await self._classify_task_inputs(context)
+        unresolved_membership = self._classify_task_inputs(context)
         candidates = [obj for obj in observation['objects']
             if self.task_progress.membership.get(obj['id']) == 'required'
             and obj['id'] not in completed
@@ -1033,8 +919,6 @@ class PolicyController(RobotOperations, Runner):
             return {'status': 'unknown', 'success': False, 'reason': 'remaining_input_unlocalized', 'details': details}
         if self.task_spec.scope == 'all':
             presence = self._source_presence(context, observation['observation_id'])
-            context['source_presence_evidence'] = {'observation_id': observation['observation_id'],
-                'epoch': self.observation_epoch, 'result': presence}
             answer = presence['judgments']['source_has_remaining_input']['status']
             if answer != 'no':
                 return {'status': 'failure', 'reason': 'remaining_input_unlocalized' if answer == 'yes'
@@ -1044,112 +928,16 @@ class PolicyController(RobotOperations, Runner):
         return {'status': 'empty', 'success': False, 'reason': 'no_current_eligible_input',
                 'observation_id': observation['observation_id'], 'details': details}
 
-    def _bind_region(self, observation):
-        identifier = self.state.get('destination_id') or self.task_bindings.get('destination_id')
-        if identifier.startswith(('table-region:', 'surface-region:')):
-            destination = (measured_table_region(observation, identifier.removeprefix('table-region:'))
-                if identifier.startswith('table-region:') else
-                measured_object_region(observation, identifier.removeprefix('surface-region:')))
-            goal = self.task_progress.records[self.task_progress.current_id].get('placement_goal') or {}
-            if goal.get('conditions'):
-                destination['placement_reference'].update(placement_conditions=copy.deepcopy(goal['conditions']), fixed_xy=False)
-            observation['objects'] = [obj for obj in observation['objects'] if obj['id'] != identifier]
-            observation['objects'].append(destination)
-            observation.setdefault('scene_entities', {})[identifier] = copy.deepcopy(destination)
-            self.planning_regions[identifier] = copy.deepcopy(destination)
-            self.task_progress.bind_shared_work_area(destination, observation)
-            request = self.task_progress.placement_requests[(self.task_progress.current_id, self.task_progress.transfer_index(), identifier)]
-            request['release_mode'] = self.task_progress.records[self.task_progress.current_id]['release_mode']
-            request['source'] = destination['source']
-            request.update(free_placement=True, fixed_xy=False)
-            request['placement_preference'] = self.task_progress.records[self.task_progress.current_id].get(
-                'placement_preference', 'clearance')
-            return self.task_progress.placement_request(identifier)
-        destination = observed_object(observation, identifier)
-        if destination['kind'] == 'bin':
-            from ..planning.place.containers import bind_bin_placement
+    async def _ground_task(self, context):
+        from .grounding import prepare_grounding
+        capture = (await self.capture_recovery_frame(context) if context.get('recovery_observation')
+                   else context['latest_capture'])
+        return await prepare_grounding(self, context, capture,
+                                       initial=not self.state['facts'].get('task_grounded'))
 
-            bind_bin_placement(observation, destination)
-        self.task_progress.bind_shared_work_area(destination, observation)
-        key = (self.task_progress.current_id, self.task_progress.transfer_index(), identifier)
-        request = self.task_progress.placement_requests[key]
-        request['release_mode'] = self.task_progress.records[self.task_progress.current_id]['release_mode']
-        reference = destination['placement_reference']
-        request['fixed_xy'] = bool(reference.get('fixed_xy') or reference.get('precise_xy'))
-        request['free_placement'] = not request['fixed_xy']
-        request['placement_preference'] = self.task_progress.records[self.task_progress.current_id].get(
-            'placement_preference', 'clearance')
-        if reference.get('precise_xy'):
-            request.update(selected_reference_world_xy_m=copy.deepcopy(reference['position_world_m'][:2]),
-                           xy_tolerance_m=reference['xy_tolerance_m'], precise_xy=True)
-        else:
-            request.pop('precise_xy', None)
-            request.pop('selected_reference_world_xy_m', None)
-        return self.task_progress.placement_request(identifier)
-
-    async def _plan_place(self, context):
-        for key in ('place_plan', 'place_plan_binding', 'place_plan_observation_id'):
-            context.pop(key, None)
-        self.state['facts']['place_plan_ready'] = False
-        await self.verify_scene(context)
-        observation = self.measured_state(context)
-        await self.execution_stage(context, 'prepare_attachment', self.prepare_attachment, context, observation)
-        if 'placement_retry' in context:
-            await retry_placement(self, context, context['placement_retry'])
-        failure = await resolve_placement(self, context)
-        if failure:
-            return failure
-        observation = self.measured_state(context)
-        request = self._bind_region(observation)
-        selection = await prepare_placement(self, context, observation, request)
-        if selection.get('status') != 'success':
-            return selection
-        self.state['current_step'].update(stage='plan_place_path', stage_started_at=time.time())
-        # Goal geometry stays tied to the capture. Start the trajectory from the latest arm feedback.
-        fresh = self.measured_state(context, motion_only=True)
-        if any(observation[k] != fresh[k] for k in ('generation', 'observation_id')):
-            raise ValueError('place_observation_changed')
-        observation = {**observation, 'arms': fresh['arms'], 'feedback_time': fresh['feedback_time']}
-        binding = self.motion_plan_binding(context, observation=observation)
-        context['place_plan'] = await self.call_algorithm(self.algorithms.plan_place, observation,
-            self.state['target_id'], self.state['arm'], self.memory.collision.scene, context['holding'],
-            self.state['destination_id'], planning_settings=self.transfer_settings(context),
-            placement_request=request,
-            placement_resolution=context['placement_resolution'], report_progress=True)
-        binding.require_current(self.motion_plan_binding(context))
-        context['place_plan']['input_binding'] = binding.model_dump()
-        context['place_plan_observation_id'] = context['observation']['observation_id']
-        context['place_plan_binding'] = {key: self.state[key] for key in ('target_id', 'destination_id', 'arm')}
-        return context['place_plan']
-
-    async def execute(self, skill, context, arguments=None):
-        if skill not in self.registry.handlers:
-            raise ValueError('unregistered_skill:' + skill)
-        arguments = arguments or {}
-        if skill == 'clear_obstructing_arm':
-            from .recovery_view import clear_obstructing_arm
-            return await clear_obstructing_arm(self, context)
-        if skill == 'generate_grasps':
-            previous = context.get('generated_grasps')
-            try:
-                result = await super().execute(skill, context, arguments)
-            except (Exception, asyncio.CancelledError):
-                invalidate_placement(self, context)
-                raise
-            if previous is None or previous is not context.get('generated_grasps'):
-                invalidate_placement(self, context)
-            return result
-        if skill in {'identify_target', 'identify_destination', 'update_scene', 'choose_arm'}:
-            invalidate_placement(self, context, zone=skill in {'identify_target', 'identify_destination'})
-        if skill == 'observe_scene' and arguments.get('analysis_scope') == 'next_input':
-            measured = await super().execute(skill, context, arguments)
-            context['observation_purpose'] = 'next_input'
-            # Check the ranked input before a new map replaces the release map needed for recovery.
-            order = self._input_order(context, self.task_progress.completed_input_ids())
-            if order:
-                self._require_pickup_surface(measured, order[0])
-            return measured
-        if skill == 'observe_scene' and arguments.get('analysis_scope') == 'return_motion':
+    async def _observe_scene(self, context, *, analysis_scope, capture_mode):
+        arguments = {'analysis_scope': analysis_scope, 'capture_mode': capture_mode}
+        if analysis_scope == 'return_motion':
             from .return_geometry import observe_process_return, observe_release_return
 
             if context.get('recovery_view'):
@@ -1159,230 +947,44 @@ class PolicyController(RobotOperations, Runner):
                 return await observe_process_return(self, context)
             capture = await self.capture_scene_observation(context, arguments, purpose='return_motion')
             return await observe_release_return(self, context, capture)
-        if skill == 'ground_task':
-            from .grounding import prepare_grounding
-            capture = (await self.capture_recovery_frame(context) if context.get('recovery_observation')
-                       else context['latest_capture'])
-            return await prepare_grounding(self, context, capture,
-                                           initial=not self.state['facts'].get('task_grounded'))
-        if skill == 'perceive_placement_zone':
-            if self.state['destination_id'].startswith(('table-region:', 'surface-region:')):
-                self._bind_region(context['observation'])
-            return await perceive_for_controller(self, context)
-        if skill == 'bind_next_transfer':
-            return self._bind_next_transfer(context, arguments['phase'])
-        if skill in {'identify_target', 'identify_destination', 'execute_grasp', 'execute_place'}:
-            target = arguments['target_id'] if skill == 'identify_target' else self.state['target_id']
-            destination = (arguments['destination_id'] if skill == 'identify_destination'
-                           else (context.get('destination') or {}).get('reference_id'))
-            self.task_progress.check_transfer(skill, target, None if skill == 'identify_target' else destination)
-        if skill == 'identify_target' and self.task_progress.input_ids:
-            identifier = arguments['target_id']
-            root = self.task_progress.records.get(identifier, {}).get('root_input_id') or identifier
-            if root not in self.task_progress.input_ids or (root == identifier and self.task_progress.verified_staging(root)):
-                self._require_next_input_view(context)
-        if skill == 'identify_target' and self.object_tasks:
-            identifier = arguments['target_id']
-            record = self.task_progress.records.get(identifier, {})
-            root = record.get('root_input_id', identifier)
-            if self.active_object_task is not None and root != self.active_object_task.target_refs[0]:
-                raise ValueError('target_outside_active_object_task:' + identifier)
-        if skill == 'check_remaining_inputs':
-            return await self._remaining_inputs(context)
-        if skill == 'select_target':
-            return await self._select_target(context)
-        if skill == 'verify_task_completion':
-            await self._complete(context)
-            context['completion_verification_epoch'] = self.observation_epoch
-            context['completion_verification_ledger_revision'] = self.task_progress.ledger_revision
-            return {'success': True, 'evidence': copy.deepcopy(self.state['completion_evidence'])}
-        if skill == 'update_scene':
-            measured = context['observation']
-            bind = arguments['bind_target']
-            if bind:
-                source = observed_object(measured, self.state['target_id'])
-                evidence = source_view_evidence(measured, source)
-                if not evidence['views_ready']:
-                    raise ValueError('current_target_geometry_required')
-                context['view_evidence'] = evidence
-            scene = await self.publish_scene(context, bind_target=bind)
-            self.state['facts']['views_ready'] = bind and self.state['facts']['scene_ready']
-            return scene
-        if skill == 'identify_target' and self.state['facts'].get('target_selected'):
-            if context.get('holding') or self.state.get('partial_execution_failure'):
-                raise ValueError('target_change_requires_verified_release')
-            previous = self.task_progress.records.get(self.state.get('target_id'), {})
-            if (self.state['facts'].get('grasp_completed') and not previous.get('confirmed_observation_id')
-                    and not self.task_progress.delivery_for(previous)):
-                raise ValueError('target_change_requires_verified_release')
-            pose_facts = {key: self.state['facts'].get(key, False)
-                          for key in ('observation_pose_ready', 'grasp_view_ready', 'objects_ready')}
-            self.reset_transfer(context)
-            self.state['facts'].update(pose_facts)
-        if skill == 'identify_target':
-            identifier = arguments['target_id']
-            capture = context.get('latest_capture') or {}
-            measured = context.get('observation') or {}
-            analysis = context.get('_observation_analysis') or {}
-            if (not capture.get('observation_id') or measured.get('observation_id') != capture['observation_id']
-                    or measured.get('return_motion') or analysis.get('object_geometry_revision') != self.memory.collision.object_geometry_revision):
-                raise DiagnosticError('current_target_geometry_required', {'target_id': identifier,
-                    'observation_id': measured.get('observation_id')})
-            reason = self._scene_capture_rejection(context, capture)
-            if reason:
-                raise DiagnosticError('grasp_view_changed', {'target_id': identifier, 'observation_id': capture['observation_id'],
-                    'reason': reason, 'failure_source': 'tianji_base' if reason in {
-                        'robot_feedback_error', 'command_state_unavailable', 'robot_not_idle'} else 'task'})
-            self._require_pickup_surface(measured, identifier)
-            # A shared staging transfer uses the root source; a later owned pickup can require its new location.
-            task = self.active_object_task or self.task_spec
-            self._refresh_observed_support(context, identifier, task)
-        if skill == 'vla_unpack':
-            return await self._vla_unpack(context)
-        if skill == 'verify_unpack':
-            from .unpack_review import verify_unpack
 
-            return await verify_unpack(self, context)
-        if skill == 'move_to_observe':
-            result = await super().execute(skill, context, arguments)
-            if result_status(result) == 'success':
-                if arguments.get('viewpoint', 'configured') == 'configured':
-                    view = result['observation_view']
-                    if context.get('delivery_view'):
-                        # Retain the physical receipt, never the old camera evidence for selection.
-                        delivery = context['delivery_view']
-                        delivery.update(view)
-                        delivery.pop('next_capture_id', None)
-                        delivery.pop('source_presence', None)
-                context.pop('unpacked_grasp_capture', None)
-                context.pop('unpacked_grasp_target_id', None)
-            return result
-        if skill == 'verify_placement':
-            from .placement_review import verify_placement
+        capture = await self.capture_scene_observation(context, arguments)
+        measured = await self.observe(context, checkpoint='initial', capture=capture, purpose=analysis_scope)
+        context['observation_pose_capture_id'] = measured['observation_id']
+        context['observation_pose_reference'] = {
+            key: copy.deepcopy(measured[key]) for key in ('observation_id', 'time', 'arms')}
+        self._check_source_view(measured)
+        if analysis_scope == 'next_input':
+            context['observation_purpose'] = 'next_input'
+            order = self._input_order(context, self.task_progress.completed_input_ids())
+            if order:
+                self._require_pickup_surface(measured, order[0])
+        return measured
 
-            return await verify_placement(self, context)
-        if skill == 'identify_destination':
-            task1 = self.task_progress.uses_task1(self.state['target_id']) and arguments['destination_id'] == TABLE_POSITION
-            if ((arguments.get('placement_mode') == TASK1_POLICY) != task1
-                    or ((self.state.get('active_policy_node') or {}).get('template_id') == 'task1') != task1):
-                raise ValueError('task1_scope_mismatch')
-            if arguments['release_mode'] == 'container_release' and arguments['destination_kind'] != 'container':
-                raise ValueError('container_release_requires_container')
-            identifier = arguments['destination_id']
-            observation = context['observation']
-            entity = observation.get('scene_entities', {}).get(identifier, {})
-            if entity.get('kind') == 'table':
-                destination = measured_table_region(observation, identifier)
-                identifier = destination['id']
-            else:
-                destination = observed_object(observation, identifier)
-                if destination['kind'] not in {'marker', 'bin'} and arguments['destination_kind'] == 'support_region':
-                    destination = measured_object_region(observation, identifier)
-                    identifier = destination['id']
-            if destination['kind'] not in {'marker', 'bin'}:
-                raise ValueError('destination_requires_measured_region_or_container')
-            measured_kind = 'container' if destination['kind'] == 'bin' else 'support_region'
-            if arguments['destination_kind'] != measured_kind:
-                raise DiagnosticError('destination_kind_mismatch', {
-                    'destination_id': identifier, 'declared_kind': arguments['destination_kind'],
-                    'measured_kind': measured_kind, 'entity_kind': destination['kind'],
-                    'observation_id': observation.get('observation_id')})
-            local_task = self.active_object_task or self.task_spec
-            if local_task and 'vla_unpack' in local_task.processing:
-                item = self.task_progress.records[self.state['target_id']]
-                allowed = (local_task.destination_ref if item.get('input_entity_id') else local_task.work_area_ref)
-                if arguments['destination_id'] not in {allowed, *local_task.allowed_intermediate_refs}:
-                    raise ValueError('transfer_not_requested_for_processing_stage')
-            final_goal = (local_task if local_task and arguments['destination_id'] == local_task.destination_ref else None)
-            if (arguments.get('placement_mode') == 'configured_xy'
-                    and not (final_goal and final_goal.placement_position == '普通桌面'
-                             and destination.get('source') == 'measured_table_region')
-                    and not (final_goal and final_goal.placement_conditions)
-                    and destination.get('source') != 'measured_object_surface'
-                    and destination.get('position_source') != 'configured_xy_measured_support'
-                    and destination['kind'] != 'bin'):
-                raise ValueError('fixed_xy_requires_configured_region')
-            if local_task is not None and arguments['destination_id'] not in {
-                    local_task.destination_ref, local_task.work_area_ref, *local_task.allowed_intermediate_refs}:
-                return {'success': False, 'status': 'failure', 'reason': 'intermediate_destination_not_compiled'}
-            if destination.get('position_source') == 'configured_xy_measured_support':
-                destination['placement_reference']['fixed_xy'] = arguments['placement_mode'] == TASK1_POLICY
-            for key in ('generated_grasps', 'grasps', 'grasp_sampling_input', 'plan', 'place_plan', 'place_plan_binding', 'place_plan_observation_id',
-                        'reachability_evaluations'):
-                context.pop(key, None)
-            for fact in ('grasp_candidates_generated', 'grasps_ready', 'grasp_plan_ready', 'place_plan_ready',
-                         'arm_selected', 'arms_evaluated',
-                         'destination_is_container'):
-                self.state['facts'][fact] = False
-            self.state['destination_id'] = identifier
-            destination = {**destination, 'reference_id': arguments['destination_id'],
-                           'placement_mode': arguments['placement_mode']}
-            context['destination'] = destination
-            from ..planning.place.relations import placement_conditions
-            record = self.task_progress.records[self.state['target_id']]
-            conditions = []
-            if final_goal and final_goal.placement_conditions:
-                retry = context.get('recovery_pickup_id') == record['id']
-                previous = (record.get('placement_goal') or {}).get('conditions', ()) if retry else None
-                conditions = placement_conditions(self.memory.history, final_goal.placement_conditions,
-                    context['initial_capture']['observation_id'], observation, retry=previous)
-            record.update(
-                destination_id=identifier, destination_ref=arguments['destination_id'],
-                destination_kind=destination['kind'], release_mode=arguments['release_mode'],
-                placement_goal=({'position': final_goal.placement_position, 'quote': final_goal.placement_quote,
-                                 'conditions': conditions}
-                                if final_goal and final_goal.placement_position else None),
-                placement_preference=arguments.get('placement_preference', 'clearance'))
-            if destination['kind'] == 'marker':
-                self._bind_region(context['observation'])
-            self.state['facts']['destination_is_container'] = measured_kind == 'container'
-            self.state['facts']['container_release_mode'] = arguments['release_mode'] == 'container_release'
-            return {'destination_id': identifier, 'success': True, 'release_mode': arguments['release_mode'],
-                    'placement_preference': arguments.get('placement_preference', 'clearance'),
-                    'selection_scope': 'bound_region_not_yet_validated_motion_goal'}
-        if skill == 'choose_arm':
-            requested = arguments.get('arm', 'auto')
-            locked = self.task_progress.bound_arm()
-            if locked is not None:
-                if requested not in ('auto', locked):
-                    raise ValueError('single_arm_transfer_cannot_switch_arm')
-                requested = locked
-            evaluations = await self.call_algorithm(self.algorithms.evaluate_reachability,
-                context['observation'], self.state['target_id'], self.state['destination_id'],
-                requested_arm=None if requested == 'auto' else requested,
-                placement_zone=context['placement_zone'])
-            context['reachability_evaluations'] = evaluations
-            available = [arm for arm in ('A', 'B') if evaluations.get(arm, {}).get('reachable')
-                         and requested in ('auto', arm)]
-            if context.get('holding'):
-                available = [arm for arm in available if arm == context['holding']['arm']]
-            if not available:
-                return {'success': False, 'reason': 'no_reachable_transfer_arm', 'evaluations': evaluations}
-            workspace = evaluations[available[0]]
-            source = workspace['source']['position_world_m']
-            release = workspace['destination']['position_world_m']
-            # A and B are mirror-mounted about Link_Base Y=0. The midpoint side
-            # minimizes the sum of squared lateral reaches to these two points.
-            midpoint_y = (source[1] + release[1]) / 2
-            preferred = 'A' if midpoint_y >= 0 else 'B'
-            arm = preferred if preferred in available else available[0]
-            selection = {'source': 'transfer_workspace_and_region_midpoint', 'eligible_arms': available,
-                         'source_world_m': source, 'placement_reference_world_m': release,
-                         'midpoint_y_m': midpoint_y, 'selected_arm': arm}
-            context['arm_selection'] = selection
-            self.state['facts'].update(grasps_ready=False, grasp_plan_ready=False, place_plan_ready=False)
-            for key in ('grasps', 'grasp_sampling_input', 'plan', 'plan_binding'):
-                context.pop(key, None)
-            self.task_progress.bind_arm(arm)
-            self.state['arm'] = arm
-            return {'arm': arm, 'evaluations': evaluations, 'selection': selection, 'success': True}
-        if skill == 'plan_place':
-            return await self._plan_place(context)
-        if skill == 'execute_place':
-            expected = {key: self.state[key] for key in ('target_id', 'destination_id', 'arm')}
-            if context.get('place_plan_binding') != expected:
-                raise ValueError('place_plan_binding_changed')
-        return await super().execute(skill, context, arguments)
+    async def _update_scene(self, context, *, bind_target):
+        invalidate_placement(self, context)
+        measured = context['observation']
+        if bind_target:
+            source = observed_object(measured, self.state['target_id'])
+            evidence = source_view_evidence(measured, source)
+            if not evidence['views_ready']:
+                raise ValueError('current_target_geometry_required')
+            context['view_evidence'] = evidence
+        scene = await self.publish_scene(context, bind_target=bind_target)
+        self.state['facts']['views_ready'] = bind_target and self.state['facts']['scene_ready']
+        return scene
+
+    async def _move_to_observe(self, context, *, viewpoint):
+        result = {**await self.move_to_observe(context), 'viewpoint': viewpoint}
+        if result_status(result) == 'success':
+            if context.get('delivery_view'):
+                delivery = context['delivery_view']
+                delivery.update(result['observation_view'])
+                delivery.pop('next_capture_id', None)
+                delivery.pop('source_presence', None)
+            context.pop('unpacked_grasp_capture', None)
+            context.pop('unpacked_grasp_target_id', None)
+        return result
 
     async def _judge_grasp(self, capture, arm, lift_time):
         if capture.get('generation') != self.state['generation'] or self.state['arm'] != arm:
@@ -1628,30 +1230,24 @@ class PolicyController(RobotOperations, Runner):
                 or self.task_spec.scope == 'ids' and set(completed) != set(self.task_spec.target_refs)
                 or self.task_spec.quantity is not None and len(completed) != self.task_spec.quantity):
             raise ValueError('policy_finished_with_pending_targets')
-        if self.task_spec.scope == 'all' and returned:
-            remaining = await self._remaining_inputs(context)
-            if remaining['status'] != 'empty':
-                raise DiagnosticError('source_not_confirmed_empty', remaining)
         capture = context.get('latest_capture')
         if returned and (not capture or returned.get('next_capture_id') != capture['observation_id']
                          or context['capture_epochs'].get(capture['observation_id']) != self.observation_epoch):
             raise DiagnosticError('completion_requires_verified_action_view', {})
-        if not returned and not context.get('placement_conditions_result') and (self.task_spec.scope == 'all'
-                or self.task_spec.visual_completion_conditions or any(task.visual_completion_conditions for task in self.object_tasks.values())):
-            capture = await self.capture_scene_observation(context, {'capture_mode': 'reuse_current'}, purpose='task_completion')
         requests, condition_subjects = self.completion_questions()
+        if (requests and not returned and self.task_spec.scope != 'all'
+                and not context.get('placement_conditions_result')):
+            capture = await self.capture_scene_observation(context, {'capture_mode': 'reuse_current'}, purpose='task_completion')
         if not capture:
             raise DiagnosticError('completion_frame_unavailable', {})
         self.record_observation(capture, 'task_completion')
-        presence = context.get('source_presence_evidence', {})
-        reuse_presence = (self.task_spec.scope == 'all' and presence.get('observation_id') == capture['observation_id']
-                         and presence.get('epoch') == self.observation_epoch)
-        if self.task_spec.scope == 'all' and returned:
-            presence = {'result': returned['source_presence']}
-            reuse_presence = True
-        if self.task_spec.scope == 'all' and not reuse_presence:
-            presence = {'result': self._source_presence(context, capture['observation_id'])}
-            reuse_presence = True
+        if self.task_spec.scope == 'all':
+            if context['capture_epochs'].get(capture['observation_id']) != self.observation_epoch:
+                raise DiagnosticError('source_survey_frame_mismatch', {'observation_id': capture['observation_id']})
+            presence = self._source_presence(context, capture['observation_id'])
+            if (presence['judgments']['source_has_remaining_input']['status'] != 'no'
+                    or presence['evidence'].get('source_match_count') != 0):
+                raise DiagnosticError('source_not_confirmed_empty', presence)
         checked = context.get('placement_conditions_result') or {}
         proof = checked.get('evidence', {})
         if (requests and proof.get('observation_id') == capture['observation_id']
@@ -1676,11 +1272,11 @@ class PolicyController(RobotOperations, Runner):
                           self.task_progress.snapshot(), self.memory.objects.snapshot())}
         if initial_hold:
             result['initial_no_motion'] = copy.deepcopy(initial_hold)
-        if reuse_presence:
+        if self.task_spec.scope == 'all':
             requests.append(source_presence_request())
             result['judgments']['source_has_remaining_input'] = copy.deepcopy(
-                presence['result']['judgments']['source_has_remaining_input'])
-            result['reused_source_presence'] = copy.deepcopy(presence)
+                presence['judgments']['source_has_remaining_input'])
+            result['reused_source_presence'] = {'result': copy.deepcopy(presence)}
         if self.task_progress.phase_history:
             result['completed_phases'] = copy.deepcopy(self.task_progress.phase_history)
             result['final_placements'] = self.task_progress.phase_placements(self.memory.history, run_id=self.run_id)
@@ -1692,6 +1288,9 @@ class PolicyController(RobotOperations, Runner):
             for check in details['diagnostic_checks']:
                 check['expected_status'] = completion_expected_status(check['name'])
             raise DiagnosticError('task_completion_unconfirmed', details)
+        context['completion_verification_epoch'] = self.observation_epoch
+        context['completion_verification_ledger_revision'] = self.task_progress.ledger_revision
+        return {'success': True, 'evidence': copy.deepcopy(self.state['completion_evidence'])}
 
     async def _run(self, run_id, initial):
         from ..scene.objects import measured_arm_joints
@@ -1778,8 +1377,10 @@ class PolicyController(RobotOperations, Runner):
                                                     report=record['failure_report'])
                 except Exception as memory_error:  # noqa: BLE001 -- preserve the original task failure and its evidence
                     self.emit('compilation_memory_error', '执行经验写入失败', {'error': str(memory_error)})
-            self.emit('skill_error', '策略执行需要处理', {'code': record['error_code'], 'failure_source': record['failure_source'],
-                      'details': record['error_details'], 'failure_report': record['failure_report']})
+            self.emit('task_failure', '策略执行需要处理', {
+                **(self.state.get('failure') or {}), 'code': record['error_code'],
+                'failure_source': record['failure_source'], 'details': record['error_details'],
+                'failure_report': record['failure_report']})
         finally:
             discard_pose_request(context)
             self.state.update(self.memory_state())

@@ -185,8 +185,7 @@ class PolicyTaskProgress(TaskProgress):
             bound_arm=self.bound_arm(), placement_request=deepcopy(self.placement_request(destination_id)),
             visual_progress=deepcopy(self.visual_progress()[target_id]), transfer_index=self.transfer_index(target_id))
 
-    def select(self, source, destination_id=None):
-        identifier = source['id']
+    def select(self, identifier, destination_id=None):
         record = self.records.get(identifier)
         if record is None or self.membership.get(identifier) != 'required':
             raise ValueError('target_not_in_task_bindings')
@@ -426,7 +425,10 @@ class PolicyTaskProgress(TaskProgress):
             raise ValueError('product_requires_confirmed_creation_evidence')
         skill = product['processing_skill']
         origin = {'identity_source': 'confirmed_process_output', 'measurement_observation_id': evidence['observation_id']}
-        self.records[identifier] = {**deepcopy(product), 'status': 'observed',
+        # The task needs the processing receipt, not a second copy of a physical entity.
+        receipt = {k: deepcopy(product[k]) for k in ('id', 'kind', 'color', 'description', 'input_entity_id',
+                   'process_id', 'processing_skill', 'creation_evidence') if k in product}
+        self.records[identifier] = {**receipt, 'status': 'observed',
             'execution_rank': source.get('execution_rank'),
             'root_input_id': source.get('root_input_id', source_id),
             'current_region': product.get('current_region') or (product.get('observed_support') or {}).get('support_entity_id'),

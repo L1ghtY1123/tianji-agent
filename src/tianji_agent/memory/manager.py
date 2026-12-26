@@ -4,22 +4,13 @@ from copy import deepcopy
 from .contracts import ObjectOperation, ObjectRetirement, ProductRegistration
 from .database import ObjectDatabase
 from .deliveries import completed_deliveries, delivery_support
-from .measurements import measurement_reference, observation_update, table_reference
+from .measurements import collision_models, measurement_reference, observation_update, table_reference
 from .references import bound_identity_coverage_source
 from .objects import ObjectMemory, restored_object_record
 from .registration import ObjectRegistrar
 from .relations import ObjectHistory
 from .release import release_memory_changes
-from ..scene.memory import SpatialMemory
-
-
-class CollisionMeasurementRequired(ValueError):
-    code = 'collision_measurement_required'
-
-    def __init__(self, frame, reasons):
-        super().__init__(self.code + ':' + ','.join(sorted(reasons)))
-        self.details = {'status': 'unknown', 'observation_id': frame,
-                        'missing_entity_ids': sorted(reasons), 'reasons': reasons}
+from .spatial import SpatialMemory
 
 
 class MemoryManager:
@@ -192,7 +183,13 @@ class MemoryManager:
                   if row['status'] == 'active' and (surveyed is None or key in surveyed)]
         self._database.commit_observation(capture, observation, events)
         self.objects.observation_id = update.observation_id
-        self._measurement = self._measurement_key(observation)
+        key = self._measurement_key(observation)
+        # A new head exposure changes anonymous occupancy even when every named object is occluded.
+        if key != self._measurement and not self.collision.refresh_required:
+            self.collision.invalidate([], physical=False)
+            if self._on_invalidated:
+                self._on_invalidated()
+        self._measurement = key
 
     def record_operation(self, operation: ObjectOperation):
         proposed = deepcopy(self.objects)
@@ -247,6 +244,7 @@ class MemoryManager:
         self.synchronize()
         if not self.has_measurement(observation):
             raise ValueError('scene_requires_committed_responses_observation')
+        revision = self.collision.database_revision
         active = self.active_entities()
         frame = observation['observation_id']
         samples = {obj['id']: obj for obj in observation['objects'] if obj['kind'] != 'marker'}
@@ -255,58 +253,17 @@ class MemoryManager:
         current_tables = observation['demo_tables']['tables']
         if current_tables.keys() - {key for key, row in active.items() if row['kind'] == 'table'}:
             raise ValueError('collision_observation_table_mismatch')
-        geometry_objects, tables, sources = [], {}, {}
-        lifecycle = self.collision.lifecycle()
-        moved = set(lifecycle['changed_by_operation_ids'])
-        missing = {key: 'tracking_lost' for key in lifecycle['lost_entity_ids']}
-        for key, row in active.items():
-            if row['kind'] == 'marker':
-                continue
-            stored = row.get('geometry_reference')
-            if not stored:
-                invalidated = (row.get('last_motion_receipt') or row.get('processing_history')
-                               or row.get('transport_status') == 'position_unconfirmed')
-                missing[key] = 'position_invalidated' if invalidated else 'unmeasured'
-                continue
-            if stored['generation'] != observation['generation']:
-                raise ValueError('collision_measurement_generation_mismatch:' + key)
-            current = stored['observation_id'] == frame
-            if key in moved:
-                missing[key] = 'position_invalidated'
-                continue
-            if row['kind'] == 'table':
+        models = collision_models(active, self.collision.lifecycle(), frame=frame, generation=observation['generation'])
+        for key, source in models['geometry_sources'].items():
+            source['mask_cameras'] = sorted(k for k, v in observation['views'].items() if key in v['identity_masks'])
+            stored = active[key]['geometry_reference']
+            if source['geometry'] == 'cuboid':
                 if (key in current_tables and stored != table_reference(current_tables[key])
-                        or current and key not in current_tables):
+                        or source['current'] and key not in current_tables):
                     raise ValueError('collision_table_not_committed_to_database:' + key)
-                tables[key] = stored['table']
-                kind = 'cuboid'
             else:
-                kind = 'cad' if row.get('asset_id') else 'obb'
-                geometry = stored.get(kind)
-                if (not geometry or geometry.get('instance_id') != key
-                        or any(geometry.get(k) != stored[k] for k in ('observation_id', 'generation'))
-                        or (kind == 'cad' and geometry['asset_id'] != row['asset_id'])):
-                    raise ValueError('collision_model_binding_mismatch:' + key)
                 sample = samples.get(key)
-                if current != bool(sample) or (sample and stored != measurement_reference(sample, observation)):
+                if source['current'] != bool(sample) or (sample and stored != measurement_reference(sample, observation)):
                     raise ValueError('collision_geometry_not_committed_to_database:' + key)
-                geometry_objects.append({'id': key, 'kind': row['kind'], kind: geometry,
-                    **({'geometry_type': 'obb'} if kind == 'obb' else {}),
-                    **{k: stored[k] for k in ('observation_id', 'generation', 'camera_id', 'capture_time_s')}})
-            proposal = row.get('current_identity_proposal') or {}
-            boxes = proposal.get('boxes', {}) if proposal.get('observation_id') == frame else {}
-            sources[key] = {'box_cameras': sorted(boxes),
-                            'mask_cameras': sorted(k for k, v in observation['views'].items() if key in v['identity_masks']),
-                            'geometry': kind, 'asset_id': row.get('asset_id'), 'asset_source': row.get('asset_source'),
-                            'current': current, 'visibility': row['visibility'],
-                            **{k: stored[k] for k in ('observation_id', 'generation', 'camera_id', 'capture_time_s')}}
-        if missing:
-            raise CollisionMeasurementRequired(frame, missing)
-        required = {obj['id'] for obj in geometry_objects}
-        self.collision.require_entities(required)
-        primary = next(iter(tables), None)
-        table_layer = {'tables': tables, 'primary_table_id': primary,
-                       'source_observation_id': tables[primary]['measurement_observation_id'] if primary else frame}
-        return {**observation, 'scene_entities': active, 'geometry_sources': sources,
-                'geometry_objects': geometry_objects, 'demo_tables': table_layer,
-                'database_revision': self.collision.database_revision}
+        self.collision.require_entities({obj['id'] for obj in models['geometry_objects']})
+        return {**observation, **models, 'scene_entities': active, 'database_revision': revision}

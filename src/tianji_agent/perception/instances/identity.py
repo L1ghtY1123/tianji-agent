@@ -1,17 +1,10 @@
 """Associate current measured subjects with permanent instance memory."""
-import hashlib
 import math
 from copy import deepcopy
 
 import numpy as np
 
-from ...orchestration.visual_api import VisualDecisionError
-
-
-def array_stamp(value):
-    array = np.ascontiguousarray(value)
-    return {'sha256': hashlib.sha256(array.tobytes()).hexdigest(),
-            'shape': list(array.shape), 'dtype': array.dtype.str}
+from ..errors import VisualDecisionError
 
 
 def valid_placement_region(record):

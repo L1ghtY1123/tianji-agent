@@ -237,7 +237,7 @@ class ManipulationPlanner(Algorithms):
     @staticmethod
     def gripper_release_spheres(observation, arm):
         """Fully open release geometry in the front frame. The opening sweep is checked separately."""
-        from .carrying import configure_gripper_feedback
+        from ..robot.gripper_geometry import configure_gripper_feedback
 
         root = PROJECT_ROOT
         urdf_path = root / "assets/marvin_urdf/marvin_with_grippers.urdf"

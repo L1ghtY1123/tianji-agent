@@ -12,7 +12,8 @@ from pydantic import ValidationError
 from .graph_prompt import FINAL_GRAPH_CHECK, graph_context
 from .fixed_tasks import bind_fixed_graph, scene_request
 from .visual_contracts import VISUAL_CALL_POLICY, visual_needs
-from .visual_api import VisualAPI, VisualDecisionError
+from ..perception.errors import VisualDecisionError
+from .visual_api import VisualAPI
 from ..perception.instances.visual_input import image_part, reference_content
 from ..task_graph.graph import direct_single_transfer
 from ..planning.place import TASK1_POLICY
@@ -186,9 +187,7 @@ class ResponsesCompiler(VisualAPI):
         if not policy:
             raise VisualDecisionError('unsupported_task_evidence_purpose')
         caller = model_call.get('skill')
-        if (caller not in policy['callers'] or caller == 'ground_task' and not model_call.get('recovery_observation')
-                or caller in ('select_target', 'verify_task_completion') and purpose != 'verify_task_visual_conditions'
-                and not model_call.get('source_census')):
+        if caller not in policy['callers'] or caller == 'ground_task' and not model_call.get('recovery_observation'):
             raise VisualDecisionError('responses_caller_not_authorized')
         # Placement can overlap scene review. Keep the selected model local to this request.
         model = self.planning_model if purpose in ('compile_task', 'propose_object_poses') else self.model
@@ -561,7 +560,7 @@ class ResponsesCompiler(VisualAPI):
                 revision_allowed = False
                 if result.task.instruction != context['instruction']:
                     raise ValueError('immutable_task_instruction_changed')
-                from ..workcell.named_positions import validate_placement_language
+                from ..workcell.pose_language import validate_placement_language
                 validate_placement_language(result)
                 item_tasks = object_task_specs(result.graph)
                 for name in (*result.task.processing, *(skill for task in item_tasks.values()

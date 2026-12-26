@@ -8,7 +8,6 @@ import numpy as np
 from .geometry.cameras import deproject_pixels
 from .geometry.projection import DEPTH_TOLERANCE_M
 from .geometry.surfaces import fit_objects_table, supported_surface_points, table_surface_mask
-from ..memory.references import current_memory_entities
 from .pipeline import Perception, _readonly
 from .errors import PerceptionError
 from .instances.image_masks import mask_box
@@ -50,11 +49,6 @@ class WorkspacePerception(Perception):
 
     def bootstrap(self, capture):
         raise PerceptionError('demo_initial_observation_required')
-
-    def _observe_entities(self, capture, instruction, checkpoint, hint, entities, reference, discovery_evidence):
-        current_entities = current_memory_entities(reference, entities)
-        return super()._observe_entities(capture, instruction, checkpoint, hint, current_entities,
-                                         reference, discovery_evidence)
 
     def _record_segmentation_attempt(self, evidence, view, proposals):
         super()._record_segmentation_attempt(evidence, view, proposals)
@@ -174,9 +168,6 @@ class WorkspacePerception(Perception):
         tables = observation['demo_tables']['tables']
         if not tables:
             observation['anonymous_gripper_support'] = anonymous_gripper_support(observation)
-        entities = {**current_memory_entities(reference, observation['scene_entities']),
-                    **observation['visual_identity'].get('registered_entities', {})}
-        observation['scene_entities'] = entities
         if capture['observation_id'] == reference.get('observation_id'):
             observation['visual_reference']['initial_instance_boxes'] = {
                 camera: {identifier: mask_box(mask) for identifier, mask in view['instance_masks'].items()

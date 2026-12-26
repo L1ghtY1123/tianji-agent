@@ -15,7 +15,6 @@ from .transfer_receipts import release_execution_context
 from ..robot.transfer_receipts import valid_release_receipt
 from ..robot.errors import joint_feedback_matches
 from ..task_graph.evidence_versions import digest
-from .processing import ProcessingSkills
 
 from ..workcell.named_positions import TABLE_POSITION as DESTINATION_ID
 
@@ -73,7 +72,7 @@ def configured_destination(observation, region, *, identifier=DESTINATION_ID, su
             "source": "configured_xy_measured_support"}}
 
 
-class RobotOperations(ProcessingSkills):
+class RobotOperations:
 
     def __init__(self, *args, region=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -81,12 +80,6 @@ class RobotOperations(ProcessingSkills):
             from ..workcell.configuration import configured_region
             region = configured_region()
         self.region = copy.deepcopy(region)
-
-    def task_budgets(self, context):
-        # Resource bounds must not encode the number of legs in a particular task.
-        # The bounded graph controls when captures are requested.
-        return {"normal": {"used": context.get("normal_capture_count", 0), "limit": 0}}
-
 
     def require_grasp_view(self, context, observation=None):
         capture = observation if observation is not None else context.get('unpacked_grasp_capture', context.get('observation'))
@@ -106,16 +99,6 @@ class RobotOperations(ProcessingSkills):
                 or product_capture.get('observation_id') != context.get('post_unpack_capture', {}).get('observation_id')
                 or capture['observation_id'] != product_capture.get('observation_id')):
             raise ValueError('grasp_view_changed')
-
-    async def plan_grasp(self, snapshot, target, arm, context):
-        self.require_grasp_view(context)
-        self.require_grasp_view(context, snapshot)
-        capture_id = context.get('observation_pose_capture_id')
-        if not capture_id or any(frame.get('observation_id') != capture_id
-                for frame in (snapshot, context.get('observation', {}), self.memory.collision.scene)):
-            raise ValueError('grasp_requires_current_observation_scene')
-        result = await super().plan_grasp(snapshot, target, arm, context)
-        return {**result, "sampling_evidence": copy.deepcopy(context["sampling_evidence"])}
 
     @staticmethod
     def grasp_sampling_limit(context):
@@ -202,90 +185,18 @@ class RobotOperations(ProcessingSkills):
         details = {**failure.details, 'sampling_evidence': evidence} if failure is not None else evidence
         raise AlgorithmError('no valid grasp in the current bounded candidate pool', code=code, details=details) from failure
 
-    async def capture_scene_observation(self, context, arguments):
-        capture = context.get('unpacked_grasp_capture')
-        if capture is None:
-            capture = context.pop('fine_capture', None)
-        if arguments.get('capture_mode') == 'fresh':
-            capture = None
-        return await self.capture_observation(context, capture=capture)
-
-    async def execute(self, skill, context, arguments=None):
-        if skill == 'prepare_unpack':
-            return await self._prepare_unpack(context, (arguments or {}).get('input_mode', 'released'))
-        if skill == 'move_to_observe':
-            return {**await self.move_to_observe(context), 'viewpoint': 'configured'}
-        if skill == "observe_scene":
-            capture = await self.capture_scene_observation(context, arguments or {})
-            result = await self.observe(context, checkpoint="initial", capture=capture,
-                                        purpose=(arguments or {}).get('analysis_scope'))
-            context["observation_pose_capture_id"] = result["observation_id"]
-            context["observation_pose_reference"] = {
-                key: copy.deepcopy(result[key]) for key in ("observation_id", "time", "arms")}
-            self._check_source_view(result)
-            return result
-        if skill in ('generate_grasps', 'filter_grasp_poses'):
-            self.require_grasp_view(context)
-            if not self.state['facts'].get('views_ready'):
-                raise ValueError('current_target_geometry_required')
-
-            observation = context['observation']
-            target = self.state['target_id']
-            analysis = (context.get('_observation_analysis') or {}).get('key')
-            if analysis and context.get('capture_epochs', {}).get(observation['observation_id']) != getattr(self, 'observation_epoch', None):
-                raise ValueError('grasp_view_changed')
-            generation_input = self.grasp_generation_input(context)
-            generated = context.get('generated_grasps')
-            same_pool = bool(analysis and generated and context.get('_grasp_generation_input') == generation_input)
-            if skill == 'filter_grasp_poses':
-                if analysis and context.get('_grasp_generation_input') is not None and not same_pool:
-                    raise AlgorithmError('grasp generation inputs changed', code='planning_stale_evaluation')
-                previous = context.get('grasp_sampling_input') or {}
-                if (same_pool and context.get('grasps') is not None and previous.get('binding') is not None
-                        and not self.memory.collision.refresh_required
-                        and previous['binding'] == self.motion_plan_binding(context, observation=observation)):
-                    self.emit('grasp_computation_reused', '复用同一候选池的姿态筛选结果',
-                              {'skill': skill, 'target_id': target, 'observation_id': observation['observation_id']})
-                    return context['grasps']
-            elif same_pool and (self.state['current_step'].get('trigger') or {}).get('kind') != 'planning':
-                self.emit('grasp_computation_reused', '复用当前物体的抓姿候选',
-                          {'skill': skill, 'target_id': target, 'observation_id': observation['observation_id']})
-                return self._grasp_generation_result(generated)
-
-            self.state['facts'].update(grasps_ready=False, grasp_plan_ready=False, place_plan_ready=False)
-            for key in ('grasps', 'grasp_sampling_input', 'sampling_evidence', 'plan', 'plan_binding', 'plan_observation_id'):
-                context.pop(key, None)
-            if skill == 'generate_grasps':
-                self.state['facts']['grasp_candidates_generated'] = False
-                context.pop('generated_grasps', None)
-                generated = await self.call_algorithm(self.algorithms.generate_grasps, observation, target,
-                    planning_settings=context['planning_settings'],
-                    sampling_round=generated['sampling_round'] + 1 if same_pool else 1, report_progress=True)
-                self.check_generation()
-                if (target != self.state['target_id'] or generated.get('target_id') != target
-                        or generated['observation_id'] != context['observation']['observation_id']
-                        or generated['generation'] != context['observation']['generation']):
-                    raise AlgorithmError('stale generated grasp pool', code='planning_stale_evaluation')
-                context['generated_grasps'] = generated
-                context['grasps_observation_id'] = observation['observation_id']
-                context['_grasp_generation_input'] = generation_input
-                return self._grasp_generation_result(generated)
-            context['grasps'] = await self.filter_bound_grasps(context, observation)
-            return context['grasps']
-        if skill == 'verify_release':
-            execution = release_execution_context(self.state, context, self.run_id)
-            result = context.get('place_verification') or {}
-            target, destination = self.state['target_id'], self.state['destination_id']
-            record = self.task_progress.records[target]
-            receipt = context.get('release_receipt') or {}
-            declared_mode = (arguments or {}).get('release_mode', 'bound')
-            mode = execution['place_plan']['placement_request']['release_mode']
-            if declared_mode not in ('bound', mode):
-                raise ValueError('release_verification_mode_mismatch')
-            if (not result.get('success') or result.get('execution_key') != context['release_execution_evidence']['sha256']
-                    or receipt.get('arm') != self.state['arm'] or receipt.get('generation') != self.state['generation']
-                    or receipt.get('binding_id') != context['release_binding']['binding_id']
-                    or not valid_release_receipt(receipt, target, destination, record.get('release_feedback_id'))):
-                raise ValueError('delivery_receipt_binding_changed')
-            return copy.deepcopy(result)
-        return await super().execute(skill, context, arguments)
+    async def verify_release(self, context, *, release_mode):
+        execution = release_execution_context(self.state, context, self.run_id)
+        result = context.get('place_verification') or {}
+        target, destination = self.state['target_id'], self.state['destination_id']
+        record = self.task_progress.records[target]
+        receipt = context.get('release_receipt') or {}
+        mode = execution['place_plan']['placement_request']['release_mode']
+        if release_mode not in ('bound', mode):
+            raise ValueError('release_verification_mode_mismatch')
+        if (not result.get('success') or result.get('execution_key') != context['release_execution_evidence']['sha256']
+                or receipt.get('arm') != self.state['arm'] or receipt.get('generation') != self.state['generation']
+                or receipt.get('binding_id') != context['release_binding']['binding_id']
+                or not valid_release_receipt(receipt, target, destination, record.get('release_feedback_id'))):
+            raise ValueError('delivery_receipt_binding_changed')
+        return copy.deepcopy(result)

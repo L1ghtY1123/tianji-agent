@@ -1,4 +1,7 @@
 """RAG100 pad geometry in gripper_front coordinates, shared by authoring and planning."""
+import xml.etree.ElementTree as ET
+from copy import deepcopy
+
 import numpy as np
 
 MEASUREMENT_RESERVE_M = .005
@@ -87,3 +90,69 @@ def cad_pad_contact(mesh, object_from_tcp, tip_limit_m):
     accepted = depth >= MIN_CAD_ENGAGEMENT_M
     return {**metrics, 'engagement_m': depth, 'accepted': accepted,
             'reason': 'cad_pad_engagement' if accepted else 'cad_pad_engagement_insufficient'}
+
+
+def gripping_pad_links(arm):
+    if arm not in {'A', 'B'}:
+        raise ValueError('grasp contact requires one selected arm')
+    prefix = 'gripL' if arm == 'A' else 'gripR'
+    return {prefix + '_Link3_L', prefix + '_Link3_R'}
+
+
+def grasp_contact_links(arm):
+    contacts = gripping_pad_links(arm)
+    prefix = 'gripL' if arm == 'A' else 'gripR'
+    return contacts | {prefix + '_Link4_L', prefix + '_Link4_R'}
+
+
+def canonical_gripper_feedback(feedback):
+    """Ignore numerical noise at the authored open stop, not real closure."""
+    if feedback is None:
+        return None
+    if not isinstance(feedback, dict) or set(feedback) != {"A", "B"}:
+        raise ValueError("gripper feedback must contain A and B driver radians")
+    return {arm: 0. if abs(float(value)) <= 1e-9 else float(value)
+            for arm, value in feedback.items()}
+
+
+def configure_gripper_feedback(robot_config, feedback, urdf_path):
+    """Lock authored drivers at measured radians; SDK resolves their mimics."""
+    result = deepcopy(robot_config)
+    # Conservative spheres overlap for these opposing meshes, whose actual
+    # collision STLs remain separated over the authored driver range.
+    kin = result["robot_cfg"]["kinematics"]
+    # Ten nanometres cover the <=1e-9 rad open-stop normalization for this
+    # authored gripper chain, including mimic joints, on both hands. Raw
+    # feedback remains unchanged; all other measured closure values stay exact.
+    for link, spheres in kin.get("collision_spheres", {}).items():
+        if link.startswith(("gripL_", "gripR_")):
+            for sphere in spheres:
+                sphere['radius'] += 1e-8
+    feedback = canonical_gripper_feedback(feedback)
+    ignored = kin.setdefault("self_collision_ignore", {})
+    for prefix in ("gripL_", "gripR_"):
+        for part in ("Link3", "Link4"):
+            for side, other in (("L", "R"), ("R", "L")):
+                first, second = prefix + part + "_" + side, prefix + part + "_" + other
+                if first in kin["collision_link_names"] and second in kin["collision_link_names"]:
+                    values = ignored.setdefault(first, [])
+                    if second not in values:
+                        values.append(second)
+    if feedback is None:
+        return result
+    if not isinstance(feedback, dict) or set(feedback) != {"A", "B"}:
+        raise ValueError("gripper feedback must contain A and B driver radians")
+    joints = {joint.get("name"): joint for joint in ET.parse(urdf_path).getroot().findall("joint")}
+    for arm, prefix in (("A", "gripL_"), ("B", "gripR_")):
+        driver = prefix + "finger_joint"
+        value = float(feedback[arm])
+        limit = joints[driver].find("limit")
+        lower, upper = float(limit.get('lower')), float(limit.get('upper'))
+        # MuJoCo's soft limit can overshoot by a few 1e-5 radians at an empty close.
+        # Preserve raw feedback upstream; only normalize the authored model lock.
+        if not np.isfinite(value) or not lower - 1e-4 <= value <= upper + 1e-4:
+            raise ValueError(f"gripper driver feedback exceeds authored limits: arm={arm}, joint={driver}, "
+                             f"actual_rad={value:.12g}, minimum_rad={lower:.12g}, maximum_rad={upper:.12g}, "
+                             "limit_noise_tolerance_rad=0.0001")
+        result["robot_cfg"]["kinematics"]["lock_joints"][driver] = float(np.clip(value, lower, upper))
+    return result

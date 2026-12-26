@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import httpx
 
-from ..memory.contracts import UNPACK_DURATION_S
+from ..workcell.unpack import UNPACK_DURATION_S
 from .errors import BaseStateError, BaseTimeout, base_response_errors
 
 

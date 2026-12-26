@@ -23,7 +23,7 @@
     "grasp_view_ready",
     "capture_ready"
   ],
-  "capability": "Observe one synchronized triplet per changed scene. Reuse the same-frame Responses survey from initial binding, graph compilation, review or census. Combine any missing survey and role questions in one request. Commit permanent IDs, support and measured geometry before updating the scene. Use head camera 3 for metric data except Task 1 pink pickup, which requires left wrist 2. Preserve visual IDs from any camera. No camera fallback. An empty-hand survey updates avoidance only. Reacquire after motion.",
+  "capability": "Observe one synchronized triplet per changed scene. Reuse the same-frame Responses survey from initial binding, graph compilation, review or census. Combine any missing survey and role questions in one request. Commit permanent IDs, support and measured geometry before updating the scene. Use head camera 3 for metric data except Task 1 pink pickup, which requires left wrist 2. Preserve visual IDs from any camera. No camera fallback. An empty-hand survey updates avoidance only. Reacquire after motion only for a requested observation. Batch pickup after delivery consumes more_inputs from check_remaining_inputs.",
   "outputs": [
     "observation_id"
   ],
@@ -50,8 +50,7 @@
     "return_survey_binding_unavailable",
     "recovery_scene_frame_not_current",
     "scene_responses_evidence_required",
-    "action_survey_frame_mismatch",
-    "return_requires_published_parent"
+    "action_survey_frame_mismatch"
   ],
   "invalidates_observation": false,
   "planning_effects": {

@@ -8,11 +8,12 @@ from hashlib import sha256
 from pathlib import Path
 
 from tianji_agent.memory.database import ObjectDatabase
+from tianji_agent.memory.relations import ObjectHistory
 from tianji_agent.orchestration.schema import InitialPlan
 from tianji_agent.runtime.compiled_task import bind_compiled_task
 from tianji_agent.runtime.task_ledger import PolicyTaskProgress
 from tianji_agent.task_graph.graph import TaskSpec
-from tianji_agent.workcell.named_positions import validate_placement_language
+from tianji_agent.workcell.pose_language import validate_placement_language
 
 
 class Archive(ObjectDatabase):
@@ -28,7 +29,7 @@ class Archive(ObjectDatabase):
             yield conn
 
 
-class History:
+class PlacementLog:
     def __init__(self, events):
         self.placements = events
 
@@ -102,14 +103,15 @@ def compare(run, data, plans):
             progress.configure_task(spec, ids)
             progress.records = {item['id']: item for item in deepcopy(ledger['objects'])}
             def bind(phase, source_empty, log=history):
-                return progress.next_transfer(History(log), phase, source_empty, run_id=run_id, entities=entities)
+                return progress.next_transfer(ObjectHistory(PlacementLog(log)), phase, source_empty,
+                                              run_id=run_id, entities=entities)
 
             active = bind(2, empty)
             selected = active.task_spec.target_refs[0]
             other = next(i for i in ids if i != selected)
             expected_order = ids if treatment == 'recorded' else ids[::-1]
             index = 0 if ordinal == 1 else -1
-            active.select({'id': selected})
+            active.select(selected)
             def check(identifier):
                 active.check_transfer('execute_grasp', identifier, active.task_spec.destination_ref)
 

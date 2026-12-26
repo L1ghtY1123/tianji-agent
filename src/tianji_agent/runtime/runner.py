@@ -212,13 +212,14 @@ class Runner:
                 return value.item()
             raise TypeError(f"Cannot serialize {type(value).__name__} in run log")
 
+        invocation = None if kind == 'task_failure' else self._invocation_id.get()
         event = {"id": len(self.events) + 1, "time": time.time(), "kind": kind,
                  "title": title, "data": public_summary(data),
                  "t_s": time.monotonic() - self.run_started_at,
                  "target_id": self.state.get("target_id"),
                  "arm": self.state.get("arm"),
-                 "invocation_id": self._invocation_id.get(),
-                 "parent_invocation_id": self._invocation_id.get() if kind not in
+                 "invocation_id": invocation,
+                 "parent_invocation_id": invocation if kind not in
                  {"skill_start", "skill_complete", "skill_error", "planning_attempt_failed"} else None}
         # Preserve model control inputs/outputs; summarize bulky algorithm payloads.
         if kind == "skill_program":
@@ -254,9 +255,6 @@ class Runner:
         elif skill in {"move_to_observe", "plan_pose", "execute_place"}:
             self.state["collision_model"] = {"gripper": "actual_feedback",
                                               "attached": bool(self.holding_state and self.holding_state.get("attached"))}
-
-    def open_experiment_memory(self, run_id):
-        """Policy runners bind their persistent instance store before publishing a new run."""
 
     async def start(self, instruction, *, experiment=None):
         if self.active:
@@ -395,7 +393,6 @@ class Runner:
             context.pop(key, None)
         self.state['failure'] = copy.deepcopy(self.task_progress.failure)
         self.state['failed_step'] = copy.deepcopy(self.state.get('current_step'))
-        self.emit('task_failure', '失败证据，技能程序已停止', self.state['failure'])
 
     def reset_transfer(self, context):
         from .placement import discard_pose_request
@@ -482,12 +479,6 @@ class Runner:
             raise
         finally:
             attempt["duration_s"] = time.monotonic() - started
-
-    async def plan_grasp_candidates(self, snapshot, target, arm, context):
-        evaluations = await self.evaluate_grasp_candidates(snapshot, target, arm, context)
-        return await self.call_algorithm(
-            self.algorithms.plan_grasp, snapshot, target, arm, evaluations, self.memory.collision.scene,
-            planning_settings=self.transfer_settings(context), report_progress=True)
 
     async def call_algorithm(self, function, *args, report_progress=False, timeout_s=None, **kwargs):
         """Bound the task wait without pretending a remote GPU request can be killed."""
@@ -601,13 +592,9 @@ class Runner:
             'observation_id': capture['observation_id'], 'object_labels': labels, 'annotated_rgb': images})
 
     def task_budgets(self, context):
-        progress = self.task_progress
-        count = (sum(value == 'required' for value in progress.membership.values())
-                 if progress is not None else 1)
-        transfers = max(1, count)
-        final_visual_capture = int(bool(context.get('identity_reference')))
-        return {'normal': {'used': context.get('normal_capture_count', 0),
-                           'limit': 2 * transfers + final_visual_capture}}
+        # Resource bounds must not encode the number of legs in a particular task.
+        # The bounded graph controls when captures are requested.
+        return {"normal": {"used": context.get("normal_capture_count", 0), "limit": 0}}
 
     async def capture_observation(self, context, *, capture=None, after_time=None):
         seen = context.setdefault('captured_observation_ids', set())
@@ -721,7 +708,8 @@ class Runner:
                 # A return survey updates physical facts without changing the accepted task ledger.
                 if purpose != 'return_motion':
                     self.task_progress.register_entities(self.memory.objects.entities())
-                    self.task_progress.observe(observation['objects'], observation['observation_id'],
+                    visible_ids = {obj['id'] for obj in observation['objects']}
+                    self.task_progress.observe(visible_ids, observation['observation_id'],
                         searched_ids=visual_identity.get('evidence', {}).get('searched_ids'))
                     membership = {key: value for key, value in visual_identity.get('membership', {}).items()
                                   if key in self.task_progress.records}
@@ -1265,7 +1253,7 @@ class Runner:
     async def verify_grasp(self, context):
         from ..robot_skills.grasp_verification import inherit_grasp_identity
         from ..robot.errors import BaseFeedbackError
-        from ..orchestration.visual_api import VisualDecisionError
+        from ..perception.errors import VisualDecisionError
 
         if context.get('grasp_execution', {}).get('completed') is not True:
             raise ValueError('grasp_verification_requires_completed_sequence')
@@ -1624,46 +1612,3 @@ class Runner:
                                   grasp_candidates_generated=False, grasps_ready=False, arms_evaluated=False,
                                   observation_map_ready=False, scene_available=False, geometry_capture_ready=False)
         return {**movement, 'observation_view': view}
-
-    async def execute(self, skill, context, arguments=None):
-        """Execute one shared primitive; task policy belongs to the registered graph."""
-        if skill not in {'identify_target', 'plan_grasp', 'execute_grasp', 'verify_grasp', 'execute_place'}:
-            raise ValueError("unknown_skill:" + skill)
-        target, arm = self.state["target_id"], self.state["arm"]
-        observation = context["observation"]
-        if skill == "identify_target":
-            target = arguments["target_id"]
-            if target in ("missing", "ambiguous"):
-                raise ValueError("target_" + target)
-            source = observed_object(observation, target)
-            if source["kind"] in {'bin', 'marker'}:
-                raise ValueError("grasp_target_cannot_be_destination_bin")
-            if self.task_progress is not None:
-                self.task_progress.select(source)
-                self.update_objects_labels(observation)
-            self.state["target_id"] = target
-            context['view_evidence'] = source_view_evidence(observation, source)
-            if context.get('observation_purpose') == 'scene':
-                context['view_evidence'].update(views_ready=False, geometry_analysis_pending=True)
-            self.state['facts']['views_ready'] = context['view_evidence']['views_ready']
-            if self.memory.collision.scene.get('target_id') != target:
-                self.state['facts']['scene_ready'] = False
-            context["initial_points_world"] = np.asarray(source["points_world_m"]).copy()
-            return {"target_id": target}
-        if skill == "plan_grasp":
-            await self.verify_scene(context)
-            context["plan"] = await self.plan_grasp(observation, target, arm, context)
-            return context["plan"]
-        if skill == "execute_grasp":
-            return await self.execute_grasp(context)
-        if skill == "verify_grasp":
-            result = await self.verify_grasp(context)
-            self.refresh_observation_labels(context)
-            if result["success"]:
-                self.state["facts"].update(grasp_completed=True, grasp_held=True,
-                                          attached=bool(context['holding'].get('attached')))
-                for key in ("plan",):
-                    context.pop(key, None)
-            return result
-        if skill == "execute_place":
-            return await self.execute_place(context)

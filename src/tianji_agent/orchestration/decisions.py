@@ -5,7 +5,8 @@ from ..task_graph.task_instruction import task_text
 from ..perception.instances.visual_input import capture_content, gripper_detail_content
 from ..robot.contracts import WRIST_CAMERAS
 from ..robot.gripper import gripper_feedback_state
-from .visual_api import VisualAPI, VisualDecisionError
+from ..perception.errors import VisualDecisionError
+from .visual_api import VisualAPI
 
 
 def object_held_question(arm):

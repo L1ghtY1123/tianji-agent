@@ -4,6 +4,10 @@ Tianji Agent 将自然语言任务编排为逐件执行的任务图。Agent 负�
 
 ## 任务图与场景记忆
 
+[Agent、固化图、技能和建图架构](docs/architecture/agent-control-and-evidence.md) · [76 次实验的离线核对](docs/reports/2026-12/agent-architecture-replay.md)
+
+`runtime/skill_bindings.py` 将技能契约直接绑定到实现。Decisions 和 Responses 各按用途接受授权调用。批次下一件由图显式清点，全量任务验收只读已取得的清空证据。每次新建碰撞场景从 `MemoryManager` 取已提交的完整实体清单，与本次头部 3 的匿名层组装。
+
 任务图（Task Graph）规定动作顺序和分支。场景记忆（Scene Memory）提供物体历史、当前关系和避障几何。位姿是物体在一次观测中的属性。任务单记录每一步需要成立的条件、完成证据与最终要求。详见[时空关系和任务验收](docs/architecture/task-graph-and-scene-memory.md)。
 
 例如“把桌上所有黑件放进右盒，再把第一个放进去的黑件放回桌面原位”。初始 Responses 写出阶段目标、后续取件的事件引用和主图，程序校验阶段顺序。第一阶段结清后，`bind_next_transfer` 按本次实验的交付证据确定“第一件”。初始测量提供原位，当前测量提供取件依据。详见[论文问题与离线对照](docs/reports/2026-12/transfer-order-study.md)。

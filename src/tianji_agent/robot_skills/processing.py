@@ -4,7 +4,8 @@ import copy
 
 import numpy as np
 
-from ..memory.contracts import ObjectOperation, valid_timed_unpack, valid_unpack_input
+from ..memory.contracts import ObjectOperation
+from ..workcell.unpack import valid_timed_unpack, valid_unpack_input
 from ..planning.observation_motion import near_observation_goal
 from ..robot.errors import DiagnosticError, exception_details, joint_feedback_matches
 from ..workcell.unpack import vla_processing_effect, vla_unpack_configuration

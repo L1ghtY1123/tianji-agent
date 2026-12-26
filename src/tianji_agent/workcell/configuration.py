@@ -33,9 +33,3 @@ def load_observation_joints(config=None):
     if record.get("model_validated") is not True:
         raise ValueError("demo_observation_poses_require_model_validation")
     return record["joints_rad"]
-
-
-def configured_observation_poses(config=None):
-    from ..planning.observation_motion import observation_poses
-
-    return observation_poses({"observation": load_observation_joints(config)})
