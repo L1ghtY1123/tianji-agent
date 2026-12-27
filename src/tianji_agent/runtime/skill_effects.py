@@ -72,7 +72,7 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
             return bool(target and current(measurement) and any(o['id'] == target for o in measurement.get('objects', ())))
         if name == 'source_matched':
             proof = record.get('observed_support') or {}
-            request = measurement.get('visual_identity', {}).get('evidence', {}).get('request_hash')
+            request = measurement.get('identity_binding', {}).get('request_hash')
             return bool(request and proof.get('request_hash') == request and current(proof) and bound(proof)
                         and (not proof.get('requested_source_id') or proof.get('status') == 'yes'))
         if name == 'destination_bound':
@@ -128,7 +128,8 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
             proof = measurement.get('return_motion') or {}
             if (not current(proof) or proof.get('source') != 'responses_scene_measurement'
                     or proof.get('camera_ids') != ['1', '2', '3']
-                    or proof.get('request_hash') != measurement['visual_identity']['evidence']['request_hash']):
+                    or not proof.get('request_hash')
+                    or proof['request_hash'] != measurement.get('identity_binding', {}).get('request_hash')):
                 return False
             recovery = context.get('recovery_view')
             if recovery:

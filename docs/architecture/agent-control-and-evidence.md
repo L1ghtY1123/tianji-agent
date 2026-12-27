@@ -133,12 +133,16 @@ flowchart TD
 
 ### 谁决定调用 Responses，谁决定建图
 
+具名感知必须取得当前三图的 Responses 框、同物分组和支撑关系。首帧编排、验放、验拆包或清点已覆盖同一帧所需事实时直接复用。采集新帧后不得拿旧回答确认新位置。SAM3 提供掩码，深度、OBB 和 CAD 配准给出实测几何。
+
+感知提交时校验模型证据，固定本帧测量绑定、永久 ID 和未覆盖的障碍。`update_scene` 核对该提交或本次回位采集，组装几何并验证覆盖。规划读取有效场景和相应的动作输入。建图与规划都不解析原始 Responses 回答，也无权向模型补问。
+
 固化图从配置载入。在线图由 Responses 编排。[模板展开](../../src/tianji_agent/task_graph/subgraph_library.py)和[成功路径检查](../../src/tianji_agent/task_graph/validation.py)对二者相同。`task1`、`transfer_from_observation_v1`、`unpack_v1` 内部完成回位。主图成功边立即验放或验拆包。绕过回位或验收的路径在编译阶段拒绝。
 
 ```mermaid
 flowchart LR
     G[固化或在线 Graph] --> P{下一步需要什么证据}
-    P -->|实例、来源、支撑| M[observe_scene<br/>复用同帧回答或按需定位]
+    P -->|实例、来源、支撑| M[observe_scene<br/>必须有同帧 Responses 分组]
     M -->|可用测量| DB[(实体库)]
     P -->|动作待验且需要回位| R[capture_return_rgbd<br/>三路同步采集，无模型请求]
     P -->|需要规划| S[update_scene]
@@ -151,16 +155,16 @@ flowchart LR
     V -->|本件效果| L[任务账本]
 ```
 
-| 下一步 | 建图输入及使用方式 | 视觉职责 |
-|---|---|---|
-| `plan_grasp` | 当前可抓实体、同版本完整清单、本帧头部深度，绑定目标 | 先取得当前取件测量。建图不调用模型 |
-| `plan_place` | 沿用同段抓取场景，核对持物与挂载。持物期间不重建 | 普通物体的放置候选在抓取前独立请求，Task1 用固定候选 |
-| `move_to_observe` 动作后回位 | 回执有效、已空手且未到位才建图。最近实体与本次头部深度，禁止选件 | 只采集同步三路 RGBD，不用 Responses |
-| `prepare_unpack` 需要移动 | 已验放帧按需测量，或使用当前原地输入测量，发布空手场景 | 复用当前回答。已在 VLA 起始位就跳过规划和建图 |
-| 入口回位和授权恢复让位 | 用当前有效实测输入发布空手场景，固定另一臂时仍检查碰撞 | 仅在独立测量缺少定位且获授权时补测 |
-| `verify_placement`、`verify_unpack`、`verify_task_completion` | 无需场景令牌，验收不建图 | 前两项在观测位用新三图。最终核验读账本、回执和反馈，仅额外视觉要求需要图像 |
+| 主线运动 | 必需的物体信息 | 场景使用方式 | 上游 Responses |
+|---|---|---|---|
+| 抓取 `plan_grasp` | 当前目标 ID、取件几何及来源证据，历史位置仅供避障 | 同版本完整清单与本帧头部深度，绑定本帧目标 | 必须有本帧身份分组，同帧复用 |
+| 放置 `plan_place` | 已验握的同件、实际挂载、目的地支撑与释放候选 | 沿用抓取场景并校验挂载，持物期间不重建 | 普通候选由 `perceive_placement_zone` 在抓取前异步申请，Task1 使用固定候选 |
+| 动作后双臂回观测位 `move_to_observe` | 本次上撤或停机回执、空手和已提交实体，无需新定位 | 未到位才同步采三路 RGBD，用完整清单和新头部深度建空手场景 | 无。回位帧不授权取件或验收 |
+| 双臂到 VLA 初始位 `prepare_unpack` | 已确认同一粉件直接在桌上，双臂状态有效 | 未到位才需要空手场景，采用输入确认帧的测量，已有有效场景可复用 | 复用验放或原地识别的同帧结果，不为就位补问 |
 
-后三种空手运动共用 `plan_dual_observation`，目标关节、运动臂与回执分别核对。回位采集不能作为取件测量或验收依据。完整清单包含仍有效的历史实体。只有当前头部 3 去本体深度进入匿名 TSDF/ESDF。
+两种双臂运动共用 `plan_dual_observation`。入口回位和授权恢复可使用当前已提交测量。恢复中的阻挡臂让位也用此接口，只移动获准的机械臂。需要新定位时由独立的 `observe_scene` 请求本帧 Responses。
+
+`verify_placement`、`verify_unpack` 在实测回位后另采三图验收，不要求场景令牌。`verify_task_completion` 读取账本、回执和反馈，仅额外视觉要求需要图像。所有匿名 TSDF/ESDF 只使用当前头部 3 去本体深度。
 
 ### 组装与发布
 
@@ -295,7 +299,7 @@ flowchart LR
 | Responses · `compile_task` | `compile_task` | `authorized_caller`、`unresolved_need`、`current_triplet` | `graph`、`boxes`、`identity`、`roles`、`support` |
 | Responses · `locate_and_assign_instances` | `observe_scene`、`check_remaining_inputs`、`ground_task`、`verify_placement` | `authorized_caller`、`unresolved_need`、`current_triplet` | `boxes`、`identity`、`roles`、`support` |
 | Responses · `scene_identity_and_roles` | `observe_scene`、`check_remaining_inputs`、`ground_task`、`verify_placement` | `authorized_caller`、`unresolved_need`、`current_triplet` | `identity`、`roles`、`support` |
-| Responses · `propose_object_poses` | `perceive_placement_zone`、`plan_place` | `authorized_caller`、`unresolved_need`、`current_triplet`、`bound_target`、`measured_placement` | `object_poses` |
+| Responses · `propose_object_poses` | `perceive_placement_zone` | `authorized_caller`、`unresolved_need`、`current_triplet`、`bound_target`、`measured_placement` | `object_poses` |
 | Responses · `verify_unpacking` | `verify_unpack` | `authorized_caller`、`unresolved_need`、`current_triplet`、`post_action_frame`、`post_return_frame` | `unpack_result`、`boxes`、`identity` |
 | Responses · `evaluate_graph_condition` | `router` | `authorized_caller`、`unresolved_need`、`current_triplet` | `branch` |
 | Responses · `verify_task_visual_conditions` | `verify_task_completion` | `authorized_caller`、`unresolved_need`、`current_triplet` | `visual_conditions` |
@@ -303,7 +307,7 @@ flowchart LR
 
 - 上表列基础契约。两个定位用途由 `verify_placement` 调用时，还要核对 `bound_target`、`post_action_frame`、`post_return_frame`，同时要求 `placement` 和 `delivery_identity`。按需合并 `unpack_input`、来源清点、下一件定位和独立视觉条件。后续需要框时一次返回框和归属，能复用则不重复请求。
 - `route_task` 在采集前只问一个纯文本问题。`verify_grasp_held` 仅在抬升后开度小于 300 时，用执行臂腕图询问一次。300 至 10000 含边界按持物处理，超过 10000 异常停止。未知、失败和有效空抓分别处理。
-- `ground_task` 的后续定位仅限获准恢复。`plan_place` 只在授权的持物重规划中重提候选。`verify_task_completion` 只为未解决的独立视觉条件提问。`router` 不采图。`select_target`、`update_scene` 和 `vla_unpack` 不自行请求视觉模型。
+- `ground_task` 的后续定位仅限获准恢复。`plan_place` 消费已有请求或固定候选，放置规划无解直接持物停止。`verify_task_completion` 只为未解决的独立视觉条件提问。`router` 不采图。`select_target`、`update_scene` 和 `vla_unpack` 不自行请求视觉模型。
 - 模型配置分工为 Decisions 使用 `gpt-6-luna`，所有 Responses 统一使用 `gpt-6.2-sol`。历史回放使用归档答案，不能用旧记录推断新请求的正确率。
 
 ## 8. 契约对照

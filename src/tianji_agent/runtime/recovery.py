@@ -5,7 +5,6 @@ from ..task_graph.graph import PICKUP_PREPARATION, RECOVERY_TRIGGERS
 from ..task_graph.outcomes import GraphSkillResult
 from ..robot_skills.transfer_receipts import task1_endpoint
 from ..robot.transfer_receipts import placement_review_matches, valid_release_receipt
-from ..planning.place import OBJECT_POLICY
 from .recovery_view import prepare_recovery_view
 from ..robot.errors import DiagnosticError
 from .diagnostics import skill_error_result
@@ -13,18 +12,11 @@ from .observation_failures import observation_gap
 from .execution_state import bind_failure_context, result_status
 
 
-TRAJECTORY_FAILURES = {
+GRASP_PLANNING = {
     'CUROBOV2FAST_TRAJOPT_FAILED', 'CUROBOV2FAST_PLANNING_FAILED', 'CUROBOV2FAST_NO_VALID_TRAJECTORY',
-}
-GRASP_PLANNING = TRAJECTORY_FAILURES | {
     'planning_no_valid_candidate', 'no_collision_free_source_ik', 'grasp_candidate_preconditions_rejected',
     'planning_start_changed', 'planning_stale_evaluation',
     'CUROBOV2FAST_GRASP_FAILED',
-}
-PLACE_PLANNING = TRAJECTORY_FAILURES | {
-    'placement_region_semantics_unknown', 'placement_no_object_pose',
-    'place_no_valid_candidate', 'placement_no_candidate', 'place_goal_workspace_rejected',
-    'place_tcp_axis_limit', 'planning_joint_limit_exceeded', 'CUROBOV2FAST_PLACE_FAILED',
 }
 
 
@@ -46,8 +38,6 @@ def failure_kind(name, result):
         return 'planning'
     if name == 'plan_grasp' and code in GRASP_PLANNING:
         return 'planning'
-    if name == 'plan_place' and code in PLACE_PLANNING:
-        return 'place_planning'
     if name == 'verify_placement' and code == 'placement_contradicted':
         return 'placement'
     if name in RECOVERY_TRIGGERS['observation'] and observation_gap(result.evidence):
@@ -136,16 +126,7 @@ class TransferRecovery:
             'process_clear': not c.state['facts'].get('unpack_pending') or name == 'verify_unpack',
             'budget_available': key not in self.spent,
         }
-        if kind == 'place_planning':
-            holding = ctx.get('holding') or {}
-            checks['ordinary_placement'] = (ctx.get('placement_zone') or {}).get('policy') == OBJECT_POLICY
-            scene = c.memory.collision.motion_binding
-            checks['holding_scene_current'] = bool(not c.memory.collision.refresh_required and scene.get('scene_token')
-                and scene.get('generation') == c.state['generation'] and scene.get('target_id') == target
-                and holding.get('scene_token') == scene['scene_token'])
-            checks['verified_attachment'] = bool(holding.get('verified') and holding.get('attached')
-                                                 and holding.get('instance_id') == target)
-        elif kind != 'empty_grasp':
+        if kind != 'empty_grasp':
             checks['empty_hands'] = not (ctx.get('holding') or c.holding_state)
         if kind in {'empty_grasp', 'placement'}:
             checks['same_item_retry_available'] = bool(self.can_reacquire(target, after_release=after_release))
@@ -191,14 +172,7 @@ class TransferRecovery:
         c.emit('recovery_enter', '进入失败恢复', frame)
         try:
             c.check_generation()
-            if kind == 'place_planning':
-                # Preserve the verified grasp, collision map and motion scope. Never retry the retry.
-                self.context['placement_retry'] = result.evidence
-                try:
-                    recovered = await self.raw(name, args)
-                finally:
-                    self.context.pop('placement_retry', None)
-            elif kind == 'observation' and name in {'verify_unpack', 'verify_placement'}:
+            if kind == 'observation' and name in {'verify_unpack', 'verify_placement'}:
                 await c.close_transfer_motion()
                 prepared = await prepare_recovery_view(self, target_id=target, reason=frame['reason'], require_pose=True)
                 c.emit('recovery_view_ready', '在观测位重新采集三图，仅重验本次动作', prepared)

@@ -2,13 +2,12 @@
 import asyncio
 from copy import deepcopy
 
+from ..algorithm_clients.errors import AlgorithmError
 from ..memory.contracts import CollisionUpdate
 from ..perception.geometry.object_obb import current_object_obb
 from ..perception.geometry.observation_geometry import observed_object
-from ..perception.instances.bindings import measurement_identity
 from ..planning.observation_motion import collision_mapping_scope, source_view_evidence
-from ..scene.request import require_resolved_identity
-from .memory import freeze_scene_observation
+from .memory import motion_observation
 
 
 def _check_mapping_frame(controller, context, observation, target_id):
@@ -24,9 +23,7 @@ def _check_mapping_frame(controller, context, observation, target_id):
                 or proof.get('observation_id') != observation['observation_id']
                 or observation['views'] is not context['latest_capture']['views']):
             raise ValueError('return_survey_binding_unavailable')
-    elif (observation.get('identity_binding') != measurement_identity(observation)
-          or current.get('identity_binding') != observation['identity_binding']
-          or observation['mapping_request_hash'] != observation['identity_binding']['request_hash']):
+    elif not controller.memory.has_measurement(observation):
         raise ValueError('scene_requires_committed_responses_observation')
     if target_id and target_id != controller.state.get('target_id'):
         raise ValueError('collision_selection_target_changed')
@@ -39,12 +36,15 @@ def scene_inputs(controller, context, *, bind_target):
     _check_mapping_frame(controller, context, measured, target)
     if bind_target and not source_view_evidence(measured, observed_object(measured, target))['views_ready']:
         raise ValueError('current_target_geometry_required')
-    observation = controller.memory.scene_input(measured,
-        missing_evidence=measured.get('visual_identity', {}).get('missing_geometry'))
+    missing = measured.get('missing_geometry', {})
+    observation = controller.memory.scene_input(motion_observation(measured), missing_evidence=missing)
     if not measured.get('capture_only'):
-        require_resolved_identity(observation)
-    return {'observation': observation, 'target_id': target,
-            'planning_settings': context['planning_settings']}
+        uncovered = observation['identity_binding']['uncovered_obstacles']
+        if uncovered:
+            raise AlgorithmError('semantic_scene_identity_unresolved', code='semantic_scene_identity_unresolved',
+                                 details={'unresolved': uncovered})
+    return {'observation': observation, 'target_id': target, 'planning_settings': context['planning_settings'],
+            'missing_geometry': missing, 'sam3_queries': measured.get('sam3_queries', [])}
 
 
 async def publish_scene(controller, inputs, *, bind_target):
@@ -97,7 +97,7 @@ async def publish_scene(controller, inputs, *, bind_target):
         coverage = spatial.accept_publication(candidate, observation, target_id=target_id,
             source_token=scene['scene_token'] if operation == 'select' else None)
         if not coverage['objects_complete']:
-            return _incomplete_scene(controller, observation, coverage)
+            return _incomplete_scene(controller, inputs, coverage)
     published_scene = spatial.scene
     controller.state['mapping_strategy'] = {**strategy, 'pose_evidence': pose, 'operation': operation}
     evidence = {
@@ -115,7 +115,7 @@ async def publish_scene(controller, inputs, *, bind_target):
         'object_layers': deepcopy(published_scene.get('object_layers', {})),
         'coverage': deepcopy(published_scene.get('coverage', {})),
         'mapping_strategy': deepcopy(published_scene.get('mapping_strategy', {})),
-        'missing_geometry': deepcopy(observation.get('visual_identity', {}).get('missing_geometry', {}))}
+        'missing_geometry': deepcopy(inputs['missing_geometry'])}
     if snapshot is not None and controller.experiment is not None:
         if any(snapshot.get(key) != published_scene.get(key)
                for key in ('scene_token', 'observation_id', 'generation')):
@@ -162,17 +162,18 @@ def finish_publication(controller, context, result, archive):
             'exclusion_state': result['exclusion_state'], 'stage_context': stage_context,
             'target_id': result.get('target_id')})
     controller.state['scene_evidence'] = evidence
-    context['scene_observation'] = freeze_scene_observation(context.pop('return_rgbd', None) or context['observation'])
+    source = context.pop('return_rgbd', None) or context['observation']
+    context['scene_observation'] = deepcopy(motion_observation(source))
 
 
-def _incomplete_scene(controller, observation, coverage):
+def _incomplete_scene(controller, inputs, coverage):
     missing = coverage.get('missing_entity_ids', [])
     stale = coverage.get('stale_entity_ids', [])
     unpublished = sorted(controller.memory.collision.invalidated_ids)
     workspace = coverage['workspace_environment_enabled']
     return {'success': False, 'status': 'unknown',
             'reason': 'collision_objects_incomplete', 'details': {
-                'component': 'perception_mapping', 'observation_id': observation['observation_id'],
+                'component': 'perception_mapping', 'observation_id': inputs['observation']['observation_id'],
                 'missing_entity_ids': missing, 'stale_entity_ids': stale, 'unpublished_entity_ids': unpublished,
                 'known_facts': [] if workspace else ['头部深度环境碰撞层缺失或未启用'],
                 'diagnostic_checks': [{'name': 'current_objects_geometry',
@@ -182,4 +183,4 @@ def _incomplete_scene(controller, observation, coverage):
                     'expected': {'missing': [], 'stale': [], 'unpublished': [], 'workspace_environment_enabled': True}}],
                 'sam3_queries': [{key: query[key] for key in
                     ('camera_id', 'prompt', 'candidate_count', 'candidate_scores', 'status') if key in query}
-                    for query in observation.get('sam3_queries', [])]}}
+                    for query in inputs['sam3_queries']]}}

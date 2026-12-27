@@ -14,8 +14,9 @@ from ..planning.place.relations import placement_conditions
 from ..planning.services import AlgorithmError
 from ..robot.errors import DiagnosticError
 from ..workcell.named_positions import TABLE_POSITION
+from .memory import planning_observation
 from .placement import (
-    bind_region, invalidate_placement, perceive_for_controller, prepare_placement, resolve_placement, retry_placement,
+    bind_region, invalidate_placement, perceive_for_controller, prepare_placement, resolve_placement,
 )
 
 
@@ -279,7 +280,7 @@ async def filter_grasp_poses(controller, context):
 
 async def plan_grasp(controller, context):
     await controller.verify_scene(context)
-    snapshot = context['observation']
+    snapshot = planning_observation(context['scene_observation'], controller.memory.objects, controller.planning_regions)
     controller.require_grasp_view(context, snapshot)
     capture_id = context.get('observation_pose_capture_id')
     if not capture_id or any(frame.get('observation_id') != capture_id
@@ -313,8 +314,6 @@ async def plan_place(controller, context):
     await controller.verify_scene(context)
     observation = controller.measured_state(context)
     await controller.execution_stage(context, 'prepare_attachment', controller.prepare_attachment, context, observation)
-    if 'placement_retry' in context:
-        await retry_placement(controller, context, context['placement_retry'])
     failure = await resolve_placement(controller, context)
     if failure:
         return failure

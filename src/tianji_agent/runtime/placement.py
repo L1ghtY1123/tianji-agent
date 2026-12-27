@@ -4,14 +4,11 @@ from collections import Counter
 from copy import copy, deepcopy
 from time import monotonic, time
 
-import numpy as np
 from scipy.spatial.transform import Rotation
 
 from ..planning.place import TASK1_POLICY, HEIGHT_OFFSETS_M, OBJECT_POLICY
 from ..planning.grasp.poses import open_finger_dimensions
-from ..planning.carrying import selected_grasp_pose
-from ..planning.place.release_pose import sphere_array
-from ..planning.place.object_goals import task1_release_candidates, object_pose, support_plane, transform_spheres
+from ..planning.place.object_goals import task1_release_candidates, object_pose, support_plane
 from ..planning.place.relations import _vertices
 from ..planning.place.containers import bind_bin_placement
 from .grounding import _check_capture
@@ -66,7 +63,6 @@ def bind_region(controller, observation):
     return controller.task_progress.placement_request(identifier)
 
 def discard_pose_request(context):
-    context.pop('pose_inputs', None)
     task = context.pop('pose_request', None)
     if task is not None:
         if not task.done():
@@ -180,44 +176,6 @@ def placement_inputs(controller, record, zone):
         for ref in live if ref in entities}})
 
 
-def previous_pose_rejections(context, evidence, spheres, plane):
-    """Keep the original proposals and separate batch errors from proven per-pose rejections."""
-    zone = context.get('placement_zone')
-    if not zone or zone['policy'] != OBJECT_POLICY or not zone.get('release_candidates'):
-        return None
-    details = evidence.get('details') or {}
-    search = details.get('placement_search', {})
-    resolution = context.get('placement_resolution')
-    screening = resolution or search
-    reasons = {row['candidate_index']: row['reason'] for row in screening.get('candidate_failures', [])
-               if 'reason' in row}
-    if resolution:
-        # Solver indices refer to survivors. A failed path can be caused by the start state.
-        for row in search.get('candidate_failures', []):
-            if row.get('code') == 'release_goal_unreachable':
-                goal = resolution['candidates'][row['candidate_index']]['goal']
-                reasons[goal['candidate_index']] = row['code']
-    # A failed batch alone cannot tell us which waypoints are infeasible.
-    proposals, poses = [], []
-    for candidate in zone['release_candidates']:
-        index = candidate['candidate_index']
-        original = candidate['height_offset_m'] == 0
-        if not original and index not in reasons:
-            continue
-        pose = np.asarray(candidate['T_world_object'])
-        reference = {'proposal_index': candidate['proposal_index'], 'xyz_m': pose[:3, 3].tolist(),
-                     'quaternion_xyzw': Rotation.from_matrix(pose[:3, :3]).as_quat().tolist()}
-        if original:
-            proposals.append(reference)
-        if index in reasons:
-            gaps = transform_spheres(pose, spheres) @ plane[:3] + plane[3] - spheres[:, 3]
-            poses.append({**reference, 'candidate_index': index, 'reason': reasons[index],
-                          'attachment_support_gap_m': float(gaps.min())})
-    return {'target_id': zone['semantic_evidence']['binding']['target_id'], 'destination_id': zone['destination_id'],
-            'observation_id': zone['observation_id'], 'proposals': proposals, 'poses': poses,
-            'batch_reason': details.get('reason'), 'solver_status': details.get('status')}
-
-
 async def start_pose_request(controller, context, capture, measurement, masks):
     started = asyncio.Event()
 
@@ -235,30 +193,6 @@ async def start_pose_request(controller, context, capture, measurement, masks):
 
     context['pose_request'] = asyncio.create_task(request_poses())
     await started.wait()
-
-
-async def retry_placement(controller, context, evidence):
-    """Reuse the bound pick frame. The verified attachment is now known in the same object frame."""
-    from .skill_effects import evaluate
-
-    zone = context['placement_zone']
-    capture, measurement, masks = context['pose_inputs']
-    if (not all(evaluate(controller, context, ['holding_target', 'destination_bound', 'release_region']).values())
-            or measurement['target_id'] != controller.state['target_id']
-            or any(zone[k] != measurement[k] for k in ('observation_id', 'generation', 'destination_id'))):
-        raise ValueError('placement_scene_changed')
-    holding = context['holding']
-    grasp = selected_grasp_pose(holding, attached=True)
-    tool = sphere_array(holding['attachment_evidence']['attachment_spheres_tool_m'])
-    object_from_tool = np.linalg.inv(zone['T_world_object_at_pick']) @ grasp
-    spheres = np.column_stack((transform_spheres(object_from_tool, tool), tool[:, 3]))
-    rejected = previous_pose_rejections(context, evidence, spheres, measurement['support_plane_world_n_dot_p_plus_d'])
-    retry = {**measurement, 'attachment_spheres_object_m': spheres.tolist(),
-             'T_object_tcp': object_from_tool.tolist(), 'planning_failure': evidence.get('reason'),
-             'previous_rejections': rejected}
-    invalidate_placement(controller, context)
-    context['placement_zone'] = {k: v for k, v in zone.items() if k != 'release_candidates'}
-    await start_pose_request(controller, context, capture, retry, masks)
 
 
 async def perceive_for_controller(controller, context):
@@ -317,7 +251,6 @@ async def perceive_for_controller(controller, context):
         masks = {key: view.get('identity_masks', view.get('instance_masks', {}))
                  for key, view in observation['views'].items()}
         zone['T_world_object_at_pick'] = object_pose(observation, observed_object(observation, target)).tolist()
-        context['pose_inputs'] = capture, measurement, masks
         await start_pose_request(controller, context, capture, measurement, masks)
     zone.update(semantic_scope='entire_region', semantic_evidence=grounding)
     context['placement_zone'] = zone

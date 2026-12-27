@@ -15,7 +15,7 @@ def observation_motion_scene_ready(context, *, collision):
                 or proof.get('observation_id') != frame or proof.get('generation') != measured['generation']
                 or proof.get('camera_ids') != ['1', '2', '3'] or proof.get('depth_camera_id') != '3'):
             return False
-    elif proof and proof.get('request_hash') != measured['visual_identity']['evidence']['request_hash']:
+    elif proof and (not proof.get('request_hash') or proof['request_hash'] != measured.get('mapping_request_hash')):
         return False
     action = context.get('processing_action')
     view = context.get('delivery_view') or {}

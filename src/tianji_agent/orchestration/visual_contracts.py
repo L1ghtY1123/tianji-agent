@@ -31,8 +31,8 @@ VISUAL_CALL_POLICY = {
     'scene_identity_and_roles': {'expected_effects': ['identity', 'roles', 'support'], 'callers': GROUNDING_CALLERS,
         'optional_effects': ['source_census', 'next_target'],
         'call_when': 'Current boxes exist but role or history bindings are missing. Reuse a matching assignment. ground_task only during recovery.'},
-    'propose_object_poses': {'expected_effects': ['object_poses'], 'callers': ('perceive_placement_zone', 'plan_place'),
-        'call_when': 'Request four object poses once target, destination, CAD/OBB, support and the triplet are bound. No collision scene required. Skip task1. Only plan_place recovery uses the verified attachment to request a replacement set.'},
+    'propose_object_poses': {'expected_effects': ['object_poses'], 'callers': ('perceive_placement_zone',),
+        'call_when': 'Request four object poses once target, destination, CAD/OBB, support and the triplet are bound. No collision scene required. Skip task1. Only request before grasping. A failed placement plan ends execution without requesting more candidates.'},
     'verify_unpacking': {'expected_effects': ['unpack_result', 'boxes', 'identity'], 'callers': ('verify_unpack',),
         'optional_effects': ['roles', 'support', 'source_census', 'next_target', 'visual_conditions'],
         'call_when': 'Only after bound VLA stop and measured return to observation. Compare pre-policy RGB and a new post-return triplet. Bind the new black CAD part on the work table. Include required next inputs and final conditions when processing ends the round.'},
@@ -121,9 +121,7 @@ def check_request(endpoint, payload, capture, purpose, call):
                          and payload['questions'][0].get('name') == needs[0]),
         'measured_placement': bool(call.get('object_geometry') in ('CAD', 'OBB')
                                    and call.get('generation') == capture.get('generation')
-                                   and call.get('geometry_frame') == capture.get('observation_id')
-                                   and (call.get('skill') != 'plan_place'
-                                        or call.get('verified_grasp') and call.get('sphere_count', 0) > 0)),
+                                   and call.get('geometry_frame') == capture.get('observation_id')),
         'bound_target': bool(call.get('target_id') and call.get('destination_id')),
         'post_action_frame': bool(call.get('action_id') and view.get('action_id') == call['action_id']
                                   and view.get('source') == ('policy_stop' if purpose == 'verify_unpacking' else 'retreat')

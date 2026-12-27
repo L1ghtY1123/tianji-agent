@@ -4,7 +4,7 @@
   "expected_effects": ["current_measurement"],
   "visual_needs": ["boxes", "identity", "roles", "support"],
   "call_when": "需要测量取件、支撑、下一件或空手运动相关实体时使用。本技能只提交测量，不发布碰撞场景。scene 用于普通测量，next_input 用于已确认的下一件，return_motion 仅用于拆包就位复用验放定位或授权的恢复测量。动作待验时回位使用独立的 capture_return_rgbd。Task 1 不要求移走已交付粉件。",
-  "description": "实例测量先取得当前三路 RGB 的 Responses 实例分组、框、历史 ID 和支撑关系。复用同一帧的编排、绑定、验放、拆包或清点结果。缺少有效观测时采集同步三图，并在一次 Responses 中合并所需事实。按实例和视角绑定 SAM3 掩码，只定位和测量任务提及的实例，包含已交付的同一 ID。未提及物体仅由当前头部深度提供匿名障碍。未见或无法建立实体时记录该 ID 的测量缺口，继续提交其余实例。原几何由记忆层保留用于避障。历史桌面不得写入本帧实测。普通物体、桌面、黑件及两盒的几何只用头部 3。Task 1 从左盒抓粉件只用左腕 2，不换相机。深度覆盖至少 50%，有效点至少 30，FoundationPose 至少 33。保留原生 CAD 位姿，OBB 与 GraspGen 共用同一份实测点云。提交可用测量，分别记录未见、已关联但缺测、头部仅见局部。补抓的支撑桌面在本次提交前测量。选件只读测量，需要避障时再由 update_scene 准备场景。就位或恢复测量须绑定同帧验放或故障证据，不能授权选件或代替验收。",
+  "description": "具名实例测量必须有当前三路 RGB 的 Responses 实例分组、框、历史 ID 和支撑关系。提交时统一校验，缺少本帧有效回答不得登记实测实体。复用同一帧的编排、绑定、验放、拆包或清点结果。缺少有效观测时采集同步三图，并在一次 Responses 中合并所需事实。按实例和视角绑定 SAM3 掩码，只定位和测量任务提及的实例，包含已交付的同一 ID。未提及物体仅由当前头部深度提供匿名障碍。未见或无法建立实体时记录该 ID 的测量缺口，继续提交其余实例。原几何由记忆层保留用于避障。历史桌面不得写入本帧实测。普通物体、桌面、黑件及两盒的几何只用头部 3。Task 1 从左盒抓粉件只用左腕 2，不换相机。深度覆盖至少 50%，有效点至少 30，FoundationPose 至少 33。保留原生 CAD 位姿，OBB 与 GraspGen 共用同一份实测点云。提交可用测量，分别记录未见、已关联但缺测、头部仅见局部。补抓的支撑桌面在本次提交前测量。选件只读测量，需要避障时再由 update_scene 准备场景。就位或恢复测量须绑定同帧验放或故障证据，不能授权选件或代替验收。",
   "inputs": [
     "compiled_selection_rules",
     "grounded_entity_refs",
@@ -23,7 +23,7 @@
     "grasp_view_ready",
     "capture_ready"
   ],
-  "capability": "Observe one synchronized triplet per changed scene. Reuse the same-frame Responses survey from initial binding, graph compilation, review or census. Combine any missing survey and role questions in one request. Commit permanent IDs, support and measured geometry before updating the scene. Use head camera 3 for metric data except Task 1 pink pickup, which requires left wrist 2. Preserve visual IDs from any camera. No camera fallback. A measured motion survey is for approach or recovery only. Internal post-action returns use capture_return_rgbd. Reacquire after motion only for a requested observation. Batch pickup after delivery consumes more_inputs from check_remaining_inputs.",
+  "capability": "A named measurement always requires a Responses assignment for this exact triplet. Reuse the same-frame Responses survey from initial binding, graph compilation, review or census. Combine any missing survey and role questions in one request. Commit permanent IDs, support and measured geometry before updating the scene. Use head camera 3 for metric data except Task 1 pink pickup, which requires left wrist 2. Preserve visual IDs from any camera. No camera fallback. A measured motion survey is for approach or recovery only. Internal post-action returns use capture_return_rgbd. Reacquire after motion only for a requested observation. Batch pickup after delivery consumes more_inputs from check_remaining_inputs.",
   "outputs": [
     "observation_id"
   ],

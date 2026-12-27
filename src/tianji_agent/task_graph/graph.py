@@ -329,7 +329,6 @@ RECOVERY_TRIGGERS = {
     },
     'planning': {'filter_grasp_poses', 'plan_grasp'},
     'empty_grasp': {'verify_grasp'},
-    'place_planning': {'plan_place'},
     'placement': {'verify_placement'},
 }
 
@@ -339,17 +338,15 @@ def required_recoveries(skill, arguments, *, task1, motion_survey_update):
         return set()
     kinds = {kind for kind, skills in RECOVERY_TRIGGERS.items() if skill in skills}
     if task1:
-        kinds -= {'place_planning', 'placement'}
+        kinds.discard('placement')
     if kinds & {'empty_grasp', 'placement'}:
         kinds.update(('observation', 'planning'))
-    if 'placement' in kinds:
-        kinds.add('place_planning')
     return kinds
 
 
 class RecoveryRoute(StrictModel):
     """Authorize a fixed, bounded recovery at named root calls, including their callees."""
-    kind: Literal['observation', 'planning', 'empty_grasp', 'place_planning', 'placement']
+    kind: Literal['observation', 'planning', 'empty_grasp', 'placement']
     sources: tuple[Identifier, ...] = Field(min_length=1, max_length=512, description=(
         'Root skill or subgraph CALL node IDs. Applies within this call only, including nested '
         'subgraph and recovery calls. A declaration grants no permission to bypass skill checks.'))
@@ -370,11 +367,11 @@ class Graph(StrictModel):
         'Separately owned scopes, each containing its own body nodes and edges exactly once. '
         'Node IDs are globally unique across all scopes, but node arrays are scope-local.'))
 
-    recovery_routes: tuple[RecoveryRoute, ...] = Field(default_factory=tuple, max_length=5, description=(
+    recovery_routes: tuple[RecoveryRoute, ...] = Field(default_factory=tuple, max_length=len(RECOVERY_TRIGGERS), description=(
         'Declare every applicable fixed recovery at each ROOT call including its nested steps. '
-        'Group all source IDs once per kind. Ordinary transfer: observation, planning, empty_grasp, '
-        'place_planning. task1 transfer: observation, planning, empty_grasp. Ordinary verify_placement: '
-        'observation, placement, planning, place_planning. task1 review and verify_unpack: observation. '
+        'Group all source IDs once per kind. Ordinary and task1 transfer: observation, planning, empty_grasp. '
+        'Ordinary verify_placement: observation, placement, planning. task1 review and verify_unpack: observation. '
+        'No recovery is permitted for plan_place. '
         'Include grounding, surveys, selection, instance scene updates and task verification in observation.'))
 
     @model_validator(mode='after')

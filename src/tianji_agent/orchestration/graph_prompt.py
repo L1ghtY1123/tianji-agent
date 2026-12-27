@@ -384,15 +384,12 @@ inner nodes, routers or ends. A missing authorization invalidates the entire pro
   recompute once with empty hands.
 - empty_grasp: include ALL calls containing verify_grasp, including task1. A verified empty
   grasp permits one reacquisition of the same ID. Require a new verified grasp and attachment.
-- place_planning: include calls containing ordinary plan_place or ordinary verify_placement.
-  Keep the verified grasp. Revise the previous object poses once using actual attachment spheres
-  and known rejection reasons, then replan. No motion or release.
 - placement: include every ordinary verify_placement call. A confirmed negative after release
   allows redelivery of the same ID to the same destination, a new release and review.
-  Share the one regrasp allowance with empty_grasp. No task1 redelivery or task1 placement replan.
-Thus a root ordinary transfer needs observation, planning, empty_grasp and place_planning.
-A task1 transfer needs observation, planning and empty_grasp. An external ordinary verify_placement
-needs observation, planning, place_planning and placement for its nested steps. A task1 review
+  Share the one regrasp allowance with empty_grasp. No task1 redelivery.
+A failed or unknown plan_place must terminate with the item held. Never request more poses or retry it.
+Ordinary and task1 transfer each need observation, planning and empty_grasp. An external ordinary
+verify_placement needs observation, planning and placement for its nested steps. A task1 review
 or unpack review needs observation. An enclosing root call must cover the union.
 These never authorize hardware errors, partial execution or bypasses. No retry edges or extra motion
 outside the declared calls. The original skill's confirmed effects are required to resume.

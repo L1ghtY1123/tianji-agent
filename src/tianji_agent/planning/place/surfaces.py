@@ -118,7 +118,7 @@ def measured_grasp_support(observation, target_id, *, source_reference=None, sce
     proof = entities.get(target_id, {}).get('observed_support') or {}
     support_id = proof.get('support_entity_id')
     kind = proof.get('source_kind')
-    request = observation.get('visual_identity', {}).get('evidence', {}).get('request_hash')
+    request = observation.get('identity_binding', {}).get('request_hash')
     if (not request or proof.get('request_hash') != request or proof.get('target_id') != target_id
             or any(proof.get(k) != observation.get(k) for k in ('observation_id', 'generation'))):
         raise ValueError('observed_support_unknown')

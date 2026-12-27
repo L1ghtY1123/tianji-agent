@@ -10,6 +10,7 @@ from ..perception.geometry.observation_geometry import current_table_measurement
 def record_object_observation(memory, measurements, capture, observation, *, run_id, step):
     observation['identity_binding'] = measurement_identity(observation)
     observation['mapping_request_hash'] = observation['identity_binding']['request_hash']
+    observation['missing_geometry'] = observation['visual_identity'].get('missing_geometry', {})
     measured = geometry_update(observation)
     visible_ids = memory.commit_observation(capture, observation, run_id=run_id, step=step)
     measurements.update(measured.measurements)
@@ -30,13 +31,13 @@ def geometry_update(observation):
     return GeometryObservation(observation_id=observation['observation_id'], measurements=measured)
 
 
-def freeze_scene_observation(observation):
-    """Keep the sensor input bound to a collision publication in execution state."""
-    result = deepcopy({key: value for key, value in observation.items()
-                       if key not in {'object_memory_snapshot', 'scene_entities', 'visual_reference', 'geometry_objects', 'geometry_sources'}})
-    for key in ('registered_entities', 'membership', 'progress'):
-        result.get('visual_identity', {}).pop(key, None)
-    return result
+def motion_observation(observation):
+    """Only physical inputs and their binding cross into scene assembly and motion."""
+    fields = ('observation_id', 'generation', 'time', 'source', 'checkpoint', 'mapping_world',
+              'mapping_request_hash', 'identity_binding', 'capture_only', 'return_motion',
+              'stationary_capture', 'arms', 'views', 'camera_ids', 'observation_provenance',
+              'objects', 'table', 'demo_tables', 'demo_mapping')
+    return {key: observation[key] for key in fields if key in observation}
 
 
 def planning_observation(observation, object_memory, planning_regions):

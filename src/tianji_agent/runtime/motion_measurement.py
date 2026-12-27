@@ -7,10 +7,9 @@ from .release import require_release_frame
 async def observe_motion_scene(controller, context, capture):
     """Measure this triplet through the regular registrar. Do not promote a motion survey to pickup."""
     measured = await controller.observe(context, capture=capture, purpose='return_motion')
-    evidence = measured['visual_identity']['evidence']
     proof = {'source': 'responses_scene_measurement', 'observation_id': capture['observation_id'],
              'generation': capture['generation'],
-             'request_hash': evidence['request_hash'], 'camera_ids': sorted(capture['views'])}
+             'request_hash': measured['identity_binding']['request_hash'], 'camera_ids': sorted(capture['views'])}
     measured['return_motion'] = proof
     context['observation_purpose'] = 'return_motion'
     controller.emit('return_geometry_scope', '当前三图更新物体与空手运动避障', proof)

@@ -51,7 +51,6 @@
         {"kind": "observation", "sources": ["ground", "entry_observe", "identify", "dest", "zone", "deliver", "review", "complete"]},
         {"kind": "planning", "sources": ["deliver", "review"]},
         {"kind": "empty_grasp", "sources": ["deliver"]},
-        {"kind": "place_planning", "sources": ["deliver", "review"]},
         {"kind": "placement", "sources": ["review"]}
       ],
       "on_failure": {"target": "failed", "max_traversals": 1},
@@ -308,7 +307,6 @@
         },
         {"kind": "planning", "sources": ["stage", "deliver", "review_delivery"]},
         {"kind": "empty_grasp", "sources": ["stage", "deliver"]},
-        {"kind": "place_planning", "sources": ["deliver", "review_delivery"]},
         {"kind": "placement", "sources": ["review_delivery"]}
       ],
       "on_failure": {"target": "failed", "max_traversals": 1},

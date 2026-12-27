@@ -18,10 +18,10 @@
 
 Responses 在 `ready` 时返回 4 个物体在 Link_Base 下的绝对位姿，每个包含 `xyz_m` 和 `quaternion_xyzw`。证据不足或无解时返回空列表。普通任务收到结果后立即将每个物体候选沿世界 +Z 分别偏移 0、5、10、15、20、25、30、35 mm，保持原 XY 和旋转。4 个候选展开为 32 个，各自按 `T_world_object_release @ inv(T_world_object_pick) @ T_world_tcp_grasp` 反推指端并独立检查。仅入盒允许在盒口附近松爪，让物体落入盒内（drop）。以盒口为旋转后物体底面的高度参考，优先选择安全的低位，无需将夹爪深入盒底。验放仍须确认同一件物体位于指定盒内。实际张开的夹爪、容器深度、姿态、可达性和整段带载路径仍须通过数值校验。
 
-入盒历史中，大幅改变偏航可能让夹爪姿态超限。优先在接近当前偏航的朝向下分散落点，空间允许时兼顾中心和靠近基座的一侧，任务的明确姿态要求优先。放置规划恢复时，仅将同一物体、同一目的地且有明确拒因的候选作为历史参考。未选中的候选和起点或整段路径失败不标作落点不可达。
+入盒历史中，大幅改变偏航可能让夹爪姿态超限。优先在接近当前偏航的朝向下分散落点，空间允许时兼顾中心和靠近基座的一侧，任务的明确姿态要求优先。未选中的候选和起点或整段路径失败不标作落点不可达。
 
 只有 `task1` 子图绑定的 `placement_mode=pink_left_bin_to_a` 跳过放置位姿请求。指端 XY 取 A 点配置值，Z 取该点实测桌高加 105 至 140 mm，间隔 5 mm，8 个候选同批求解，低位优先。演示保持抓取时的指端旋转。
 
 The executable parameter schema, facts, result bindings and outcomes come from the registered contract. See [current skill and model responsibilities](../../docs/operations/skill-boundaries.md).
 
-首次放置请求与持物重规划均保留同一抓前采集的三路 RGB 及标定。某路没有物体标注时仍发送完整画面。
+放置请求只在抓取前发起，保留同一帧的三路 RGB 及标定。某路没有物体标注时仍发送完整画面。

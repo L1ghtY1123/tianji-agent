@@ -28,6 +28,7 @@ def check_layers(root=ROOT):
         module = name.removesuffix('.__init__')
         package = '.'.join(('tianji_agent', *relative.parts[:-1]))
         layer = module.split('.')[0]
+        motion = layer in {'scene', 'planning'} or module in {'runtime.scene_publication', 'robot_skills.return_pose'}
         ledger = module == 'runtime.task_ledger' or module.startswith('runtime.task_ledger.')
         tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
         for node in ast.walk(tree):
@@ -57,8 +58,12 @@ def check_layers(root=ROOT):
                     allowed = other not in {'memory', 'runtime'}
                 else:
                     allowed = True
+                if motion and (other == 'orchestration' or target.startswith('perception.instances')):
+                    allowed = False
                 if not allowed:
                     errors.append(f'{relative}:{node.lineno} forbidden import {target}')
+            if motion and isinstance(node, ast.Constant) and node.value == 'visual_identity':
+                errors.append(f'{relative}:{node.lineno} motion must consume committed measurements')
             if layer == 'memory' and isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if node.value in {'NO_BIND', 'visual_identity', 'responses_scene_assignment', 'assignments'}:
                     errors.append(f'{relative}:{node.lineno} model protocol in physical memory: {node.value}')

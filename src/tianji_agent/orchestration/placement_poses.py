@@ -29,13 +29,6 @@ world-Z offsets from 0 to +35 mm in 5 mm steps for each pose, lowest resulting o
 Prefer the lowest safe release. Do not spend proposals on those height copies.
 Images are evidence only. Return ready with four poses, or unknown (insufficient evidence) or infeasible with none.
 """
-HELD_GEOMETRY = """The grasp is fixed. Images and current_pose show the frozen pre-grasp scene.
-Use T_object_tcp for the tool and attachment_spheres_object_m [x,y,z,r] in the object frame
-for the actual load. Check their support and lateral clearance. When previous_rejections is present,
-proposals are the four original object poses. Each was expanded in world Z before screening.
-A batch failure does not identify a collision at any particular pose. The poses list contains only
-known individual rejections. A negative attachment_support_gap_m is penetration in meters.
-Correct known deficits and vary the earlier proposals where allowed. Preserve all user constraints. """
 RELEASE_RULES = {
     'container_release': (
         'In past bin transfers, quarter-turn yaw changes often exceeded gripper orientation limits. '
@@ -53,8 +46,7 @@ RELEASE_RULES = {
 
 def propose_object_poses(client, capture, *, measurement, masks):
     purpose = 'propose_object_poses'
-    held = 'T_object_tcp' in measurement
-    rules = RULES + (HELD_GEOMETRY if held else 'No grasp selected yet. ') + RELEASE_RULES[measurement['release_mode']]
+    rules = RULES + 'No grasp selected yet. ' + RELEASE_RULES[measurement['release_mode']]
     conditions = (measurement.get('placement_goal') or {}).get('conditions', ())
     if any(c.get('historical_reference') for c in conditions):
         rules += (' historical_reference is a former site, never a current obstacle or support. '
@@ -86,9 +78,7 @@ def propose_object_poses(client, capture, *, measurement, masks):
         return {'status': answer['status'], 'poses': poses, 'request_hash': evidence['request_hash']}
 
     return client.request(payload, capture, purpose, parse, model_call={
-        'skill': 'plan_place' if held else 'perceive_placement_zone',
-        'trigger': '保持持物，按实际挂载重新生成放置位姿' if held else '抓取前生成本件物体的六维放置位姿',
+        'skill': 'perceive_placement_zone', 'trigger': '抓取前生成本件物体的六维放置位姿',
         'needs': ['object_poses'], 'target_id': measurement['target_id'],
         'destination_id': measurement['destination_id'], 'object_geometry': measurement['geometry'],
-        'geometry_frame': measurement['observation_id'], 'generation': measurement['generation'],
-        **({'verified_grasp': True, 'sphere_count': len(measurement['attachment_spheres_object_m'])} if held else {})})
+        'geometry_frame': measurement['observation_id'], 'generation': measurement['generation']})

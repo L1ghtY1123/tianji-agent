@@ -128,7 +128,7 @@ class MemoryManager:
             self.collision.invalidate()
             if self._on_invalidated:
                 self._on_invalidated()
-        self._measurement = key
+        self._measurement = deepcopy(key)
         return update.visible_ids
 
     def record_operation(self, operation: ObjectOperation):
@@ -171,11 +171,13 @@ class MemoryManager:
     def _measurement_key(self, observation):
         identity = observation.get('identity_binding') or {}
         if (not identity.get('request_hash') or not identity.get('association_digest')
+                or identity['request_hash'] != observation.get('mapping_request_hash')
                 or identity['observation_id'] != observation['observation_id']
                 or identity['generation'] != observation['generation']):
             return None
-        return (self.geometry.revision, observation['generation'], observation['observation_id'],
-                identity['request_hash'], identity['association_digest'])
+        # Regions can be bound later. Physical instance IDs and the committed association cannot change.
+        instances = sorted(o['id'] for o in observation['objects'] if o['kind'] != 'marker')
+        return self.geometry.revision, identity, instances
 
     def has_measurement(self, observation):
         return (self._measurement is not None and self._measurement == self._measurement_key(observation)

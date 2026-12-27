@@ -33,8 +33,13 @@ def bound_identity_coverage_source(observation):
 def measurement_identity(observation):
     if not bound_identity_coverage_source(observation):
         raise ValueError('scene_responses_evidence_required')
-    evidence = observation['visual_identity']['evidence']
+    visual = observation['visual_identity']
+    evidence = visual['evidence']
+    # An unbound object without head depth cannot be covered by the anonymous layer.
+    uncovered = [{**candidate, 'status': 'unbound', 'reason': 'unbound_obstacle_without_head_depth'}
+                 for candidate in visual.get('unassociated_candidates', ())
+                 if candidate['kind'] != 'table' and not candidate['measured_head_depth']]
     return {'observation_id': observation['observation_id'], 'generation': observation['generation'],
             'request_hash': evidence['request_hash'], 'association_digest': evidence['association_digest'],
             'source': evidence['registration_basis'], 'group_ids': dict(evidence['committed_group_ids']),
-            'searched_ids': evidence.get('searched_ids')}
+            'searched_ids': evidence.get('searched_ids'), 'uncovered_obstacles': uncovered}

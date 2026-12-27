@@ -10,17 +10,6 @@ from .objects import mapping_strategy
 from .semantic_transport import encode_project_semantic_request
 
 
-def require_resolved_identity(snapshot):
-    visual = snapshot['visual_identity']
-    # An associated ID with a missing pose is checked against the committed geometry.
-    unresolved = [{**candidate, 'status': 'unbound', 'reason': 'unbound_obstacle_without_head_depth'}
-                  for candidate in visual.get('unassociated_candidates', ())
-                  if candidate['kind'] != 'table' and not candidate['measured_head_depth']]
-    if unresolved:
-        raise AlgorithmError('semantic_scene_identity_unresolved', code='semantic_scene_identity_unresolved',
-            details={'unresolved': unresolved})
-
-
 def build_scene_request(snapshot, target, *, settings, exclusion_state):
     target_id = target['id'] if target is not None else None
     if any(obj.get('completed_geometry_points_world_m') is not None
