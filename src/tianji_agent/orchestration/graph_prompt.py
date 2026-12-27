@@ -208,14 +208,15 @@ Use update_scene for the single collision scene. Never supply a map type, camera
   planning only. Each publication must serve a matching planning step on the success path.
 - For ordinary pickup prepare the destination, poses, arm and filtered grasps first. Call
   update_scene(bind_target=true) just before plan_grasp. Keep task1's fixed internal order.
-  Binding a current measured target can reuse an existing layer without re-fusion.
+  Bind the measured target in the full inventory scene. Never promote an empty-hand scene to pickup.
 - Only instance measurements require a Responses survey of the current synchronized triplet. Reuse the same
   frame's initial binding, placement or unpack review, including its boxes and physical IDs.
   Do not schedule another visual call for a survey already answered on this frame.
-- After capture_return_rgbd, update_scene(bind_target=false) combines the complete committed
-  inventory with only fresh robot-filtered head depth. No model call or reuse of previous volumes,
-  masks or target exemptions. This capture cannot authorize a pickup or a verdict.
-- Use each active ID's last successful geometry for avoidance, even when moved or hidden.
+- For empty-hand travel to observation or the VLA start, update_scene(bind_target=false)
+  includes only registered tables and bins. In both modes, rebuild anonymous occupancy from
+  current robot-filtered head depth. Preserve depth of every object omitted from the inventory.
+  capture_return_rgbd never calls a model or authorizes pickup or review.
+- Within the requested inventory use each ID's last successful geometry even when moved or hidden.
   Only confirmed removal or consumption retires it. A required ID with no model blocks publication.
   Reacquire missing pickup or support measurements before manipulating an object.
   Skip updates already serving the same action. An empty census alone needs no update.

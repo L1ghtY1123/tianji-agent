@@ -236,13 +236,6 @@ class Algorithms:
         frame[:3, 3] = points.mean(axis=0)
         return frame
 
-    def select_observed_target(self, scene, snapshot, target_id):
-        target = self._target(snapshot, target_id)
-        return self.request('/perception/update', {
-            'operation': 'select', 'exclusion_state': 'selected', 'target_id': target_id,
-            'scene_token': scene['scene_token'], 'generation': snapshot['generation'],
-            'selected_surface_world_m': np.asarray(target['points_world_m']).tolist()})
-
     def build_scene(self, snapshot, target_id, *, planning_settings=None, exclusion_state="selected"):
         from ..scene.request import build_scene_request
 
@@ -590,9 +583,9 @@ class Algorithms:
         return self.request("/carrying/detach", {})
 
     def plan_dual_observation_motion(self, observation, scene, goals, *, planning_settings=None, moving_arm=None):
-        self._binding(observation, scene["target_id"], scene)
+        self._binding(observation, None, scene)
         if scene.get("exclusion_state") != "observation":
-            raise AlgorithmError("observation motion requires target-inclusive scene")
+            raise AlgorithmError("observation motion requires an empty-hand scene")
         settings = PlanningSettings.model_validate(planning_settings or {}).model_dump()
         payload = {"scene_token": scene["scene_token"], "planning_settings": settings,
                    'terminal_return': False, 'carrying_binding': None,

@@ -47,6 +47,7 @@ export async function loadCollisionStage(event, load) {
 }
 
 const sceneInputs = {global: '物体几何与头部深度', local: '头部深度'};
+const sceneLayers = {all_entities_and_head: '全部实体与头部深度', tables_bins_and_head: '桌面和料盒与头部深度'};
 
 function layerType(layer) {
   if (Array.isArray(layer.surface_centers_world_m)) return 'TSDF / ESDF';
@@ -78,9 +79,8 @@ export function createReplay(panel, events, load) {
       const context = event.data.stage_context;
       const target = context.selected_instance_id;
       const returnCapture = context.input_source === 'synchronized_rgbd';
-      const scope = returnCapture
-        ? '记忆实体与当前头部深度'
-        : sceneInputs[context.scope] ?? '测量来源未归档';
+      const scope = sceneLayers[context.world_semantics]
+        ?? (returnCapture ? '记忆实体与当前头部深度' : sceneInputs[context.scope] ?? '测量来源未归档');
       const purpose = returnCapture ? '空手回位'
         : {return_observe_v1: '空手回位', unpack_v1: '拆包就位'}[context.policy_node?.template_id];
       const name = target ? '抓取 ' + displayEntityName(target, context.object_labels, displayEntityName(target, labels))

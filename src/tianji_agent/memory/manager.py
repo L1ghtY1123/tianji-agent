@@ -193,7 +193,7 @@ class MemoryManager:
                     and all(not v.get('identity_masks') and not v.get('instance_masks')
                             for v in observation['views'].values()))
 
-    def scene_input(self, observation, *, missing_evidence=None):
+    def scene_input(self, observation, *, entity_kinds, missing_evidence=None):
         """Use one committed revision for all obstacles. Only this exposure supplies pixels."""
         self.synchronize()
         if not self.has_mapping_input(observation):
@@ -208,6 +208,9 @@ class MemoryManager:
         current_tables = {} if observation.get('capture_only') else observation['demo_tables']['tables']
         if current_tables.keys() - {key for key in active if records[key]['kind'] == 'table'}:
             raise ValueError('collision_observation_table_mismatch')
+        # Scope the read before checking for missing models. Keep the original measurement intact.
+        if entity_kinds is not None:
+            records = {key: row for key, row in records.items() if row['kind'] in entity_kinds}
         models = collision_models(records, self.geometry, frame=frame, generation=observation['generation'],
                                   missing_evidence=missing_evidence)
         for key, source in models['geometry_sources'].items():

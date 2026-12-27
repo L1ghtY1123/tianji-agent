@@ -19,7 +19,7 @@ export const SKILL_LABELS = {
 };
 
 const traceLabels = {
-  compile: '编排任务', ground: '绑定实例和角色', observe: '观测场景', select_observed_target: '选择已观测目标',
+  compile: '编排任务', ground: '绑定实例和角色', observe: '观测场景',
   assign_instances: '关联实例', evaluate_reachability: '评估可达性', evaluate_arms: '评估双臂',
   validate_execution: '核对执行状态', prepare_placement: '准备放置', prepare_carrying: '建立 Attachment',
   clear_carrying: '清理 Attachment', detach_carrying: '解除 Attachment', plan_dual_observation_motion: '规划双臂回位',

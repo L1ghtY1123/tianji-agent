@@ -4,7 +4,7 @@
   "templates": {
     "observe_map_v1": {
       "call_when": "已登记且首次需要空手移动到观测位时使用。仅选件或确认原地拆包输入时直接调用 observe_scene。",
-      "description": "Measure the current triplet and publish an unbound collision scene for empty-hand planning. Acquire fresh evidence after motion. Selection uses a measurement alone. The transfer template prepares its own target binding.",
+      "description": "Measure the current triplet and publish only tables and bins plus anonymous head depth for empty-hand planning. Acquire fresh evidence after motion. Selection uses a measurement alone. The transfer template prepares its own target binding.",
       "arguments": {
         "type": "object",
         "properties": {},
@@ -97,7 +97,7 @@
     },
     "return_observe_v1": {
       "call_when": "仅供 task1、普通搬运和拆包在核实上撤释放或停机后内部调用。禁止主图重复安排。",
-      "description": "Require empty hands and a pending release or stopped process. Check the measured observation pose first. Only when away, capture synchronized RGBD 1/2/3 without visual inference, publish all committed models plus a new anonymous volume from head 3, and return using cuRobo. Leave the action receipt pending for external review.",
+      "description": "Require empty hands and a pending release or stopped process. Check the measured observation pose first. Only when away, capture synchronized RGBD 1/2/3 without visual inference, publish only committed tables and bins plus new anonymous occupancy from head 3 including visible workpieces, and return using cuRobo. Leave the action receipt pending for external review.",
       "arguments": {
         "type": "object",
         "properties": {},
@@ -263,7 +263,7 @@
     },
     "transfer_from_observation_v1": {
       "call_when": "调用方先绑定目标和目的地，执行 perceive_placement_zone 发起普通放置位姿请求。禁止使用桌面 A 点。上撤核实释放后在子图内回观测位。调用方紧接 verify_placement。",
-      "description": "Use the bound target, destination and placement request. Lock the arm, filter grasps and publish the pickup scene before planning. Plan placement on the same scene. Check release after retreat. Call return_observe_v1 before success. The caller reviews placement.",
+      "description": "Use the bound target, destination and placement request. Lock the arm, filter grasps and publish the pickup scene before planning. Use all committed entities plus current head depth for pickup. Share that scene through placement with the verified attachment. Check release after retreat. Call return_observe_v1 before success. The caller reviews placement.",
       "arguments": {
         "type": "object",
         "properties": {"release_mode": {"type": "string", "enum": ["surface_setdown", "container_release"]}},
@@ -564,7 +564,7 @@
     },
     "unpack_v1": {
       "call_when": "仅在当前任务声明拆包时使用。observed 需同帧粉件、桌面直接支撑和实例几何。released 需当前同帧验放和粉件直接在桌上的证据。双臂实测达到 VLA 起始位并下使能后才执行。",
-      "description": "A local joint check chooses the approach. When movement is required, reuse the observed map or publish it from committed measurements. A released input uses the placement review triplet and assignment for observe_scene and update_scene. Confirm both arms are at the start, idle and disabled, then run VLA once without an intervening observation or scene update. Confirm its stop. Hand back control and call return_observe_v1 before success. Leave unpack_pending for verify_unpack in the caller. Only that review can bind $product.",
+      "description": "A local joint check chooses the approach. When movement is required, reuse the observed map or publish it from committed measurements. A released input uses the placement review triplet and assignment for observe_scene and update_scene. Approach uses only tables and bins plus anonymous head depth. The input ID is checked separately. Confirm both arms are at the start, idle and disabled, then run VLA once without an intervening observation or scene update. Confirm its stop. Hand back control and call return_observe_v1 before success. Leave unpack_pending for verify_unpack in the caller. Only that review can bind $product.",
       "arguments": {
         "type": "object",
         "properties": {

@@ -18,6 +18,7 @@ from tianji_agent.orchestration.visual_contracts import check_request
 from tianji_agent.perception.errors import VisualDecisionError
 from tianji_agent.robot.transfer_receipts import valid_delivery_receipt
 from tianji_agent.runtime.memory import measured_scene_entities
+from tianji_agent.runtime.scene_publication import EMPTY_HAND_KINDS
 from tianji_agent.runtime.task_ledger import PolicyTaskProgress
 from tianji_agent.task_graph.registry import Registry
 
@@ -44,18 +45,30 @@ def database_history(path):
         return [(rev, str(key), json.loads(raw)) for rev, key, raw in rows]
 
 
-def scene_inputs(decision, states, geometry, frames, identities):
+def scene_inputs(decision, states, geometry, frames, identities, surveys):
     """Read original timestamps from each measurement's exposure, never from a later scene."""
     frame = decision['observation_id']
-    identity = identities.get(frame)
-    if not identity or not decision.get('request_hash'):
-        return 'no_bound_request'
     generation = decision['generation']
-    if (not bound_identity_coverage_source({'observation_id': frame, 'generation': generation,
-                                            'visual_identity': identity})
-            or decision['request_hash'] != identity['evidence']['request_hash']):
-        return 'unconfirmed_association'
-    for _, ref in geometry.latest.values():
+    if decision.get('input_source') == 'synchronized_rgbd':
+        proof = surveys.get(frame, {})
+        if (decision.get('bind_target') is not False or proof.get('generation') != generation
+                or proof.get('camera_ids') != ['1', '2', '3'] or proof.get('depth_camera_id') != '3'
+                or not proof.get('capture_hash') or proof['capture_hash'] != decision.get('request_hash')
+                or set(frames.get(frame, {}).get('views', {})) != {'1', '2', '3'}):
+            return 'unconfirmed_return_capture'
+    else:
+        identity = identities.get(frame)
+        if not identity or not decision.get('request_hash'):
+            return 'no_bound_request'
+        if (not bound_identity_coverage_source({'observation_id': frame, 'generation': generation,
+                                                'visual_identity': identity})
+                or decision['request_hash'] != identity['evidence']['request_hash']):
+            return 'unconfirmed_association'
+    if decision.get('bind_target') is False:
+        states = {key: row for key, row in states.items() if row['kind'] in EMPTY_HAND_KINDS}
+    for key, (_, ref) in geometry.latest.items():
+        if key not in states:
+            continue
         origin = frames.get(ref['observation_id'])
         if not origin or ref['camera_id'] not in origin['views']:
             return 'missing_measurement_frame'
@@ -124,7 +137,7 @@ def review(run, state_dir, contracts):
         raise ValueError('experiment_identity_mismatch')
     history = database_history(state_dir / identifier / 'object-memory.sqlite3')
     states, revisions, geometry = {}, 0, GeometryState()
-    frames, identities, releases = {}, {}, {}
+    frames, identities, releases, surveys = {}, {}, {}, {}
     final_rows = {key: row for _, key, row in history}
     deliveries = {receipt['release_feedback_id']: receipt for _, _, row in history
                  for receipt in (row.get('container_entry'), row.get('surface_release'))
@@ -258,6 +271,8 @@ def review(run, state_dir, contracts):
         elif kind == 'visual_identity':
             identity = payload(run, event)
             identities[identity['evidence']['observation_id']] = identity
+        elif kind == 'return_geometry_scope' and info.get('source') == 'synchronized_rgbd':
+            surveys[info['observation_id']] = payload(run, event)
         elif kind == 'collision_scene_decision':
             decision = payload(run, event)
             if decision['operation'] != 'global':
@@ -273,7 +288,7 @@ def review(run, state_dir, contracts):
                 states[key] = row
             geometry.apply(changes)
             revisions = version
-            status = scene_inputs(decision, states, geometry, frames, identities)
+            status = scene_inputs(decision, states, geometry, frames, identities, surveys)
             counts['map_' + status] += 1
             if status not in ('current', 'with_retained', 'no_bound_request'):
                 reasons['map/' + status] += 1

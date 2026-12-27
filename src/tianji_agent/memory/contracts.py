@@ -230,7 +230,6 @@ class CollisionLifecycle(MemoryData):
 class CollisionSnapshot(MemoryData):
     """Verified empty-hand coverage for the consumer's measurement."""
     ready: bool
-    mapped_entity_ids: frozenset[ObjectId]
     refresh_required: bool
 
 

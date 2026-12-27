@@ -39,9 +39,9 @@ flowchart TD
 ## 一次发布的边界
 
 1. 按采集 ID、控制代次、请求哈希和已登记分组核对本帧 Responses。三路可见框和掩码用于身份，实际深度来源由当前任务角色指定。先把测量与运动回执提交到 `data/state/instances/<run_id>/object-memory.sqlite3`。
-2. [MemoryManager.scene_input](../../src/tianji_agent/memory/manager.py) 在同一提交版本按永久 ID 读取最近一次成功建立的实体。`geometry_objects` 每个永久 ID 一份 CAD 或 OBB，`demo_tables` 每张具名桌面一份实测平面和 cuboid。每份带原测量帧、代次、相机和采集时间。`instance_masks` 仅标识本次测量的像素。历史实体不借用新帧的掩码，单纯有框也不改变测量时间。
+2. [MemoryManager.scene_input](../../src/tianji_agent/memory/manager.py) 在同一提交版本按永久 ID 读取最近一次成功建立的实体。抓放共用全量实体场景，空手回位、让位和 VLA 就位仅查询桌面和料盒。`geometry_objects` 每个永久 ID 一份 CAD 或 OBB，`demo_tables` 每张具名桌面一份实测平面和 cuboid。每份带原测量帧、代次、相机和采集时间。`instance_masks` 仅标识本次装配且同帧测量的实体像素，其他头部可见深度保留在匿名层。历史实体不借用新帧的掩码，单纯有框也不改变测量时间。
 3. [规划客户端](../../src/tianji_agent/planning/services.py) 通过 `/perception/build` 一次提交完整清单与本次 RGBD。算法服务只读本次请求和校验过的静态资产。可复用清零后的 GPU 存储，不保留跨帧匿名占用。OBB 和桌面按自身三轴各面外扩 20 mm 去重，碰撞尺寸保持实测值。实心 CAD 清理实体和面外 20 mm，敞口盒仅清理壁、底及其表面距离带。清理后重算 ESDF。当前头部看不到的匿名空间保持未知。
-4. [SpatialMemory](../../src/tianji_agent/memory/spatial.py) 核对同一实验、设备、采集、控制代次、请求、数据库版本和实际图层。对 CAD 比较实例、位姿与源文件和网格哈希，对 OBB 比较位姿和尺寸，对桌面比较实测平面与范围，对匿名层比较相机、帧和时间。发布后向空手运动提供核对过的覆盖 ID 与来源。回位用动作回执核对本件和支撑，不解析服务图层。声明的对象全部启用仍不代表盲区可通行。
+4. [SpatialMemory](../../src/tianji_agent/memory/spatial.py) 核对同一实验、设备、采集、控制代次、请求、数据库版本和实际图层。对 CAD 比较实例、位姿与源文件和网格哈希，对 OBB 比较位姿和尺寸，对桌面比较实测平面与范围，对匿名层比较相机、帧和时间。发布后向空手运动提供覆盖核验结果。回位用动作回执核对本件和支撑，工件 ID 无需出现在碰撞清单中。声明的对象全部启用仍不代表盲区可通行。
 5. [GeometryState](../../src/tianji_agent/memory/measurements.py) 按提交顺序从 SQLite 的 `object_changes` 维护 `latest`，值为创建该实体几何的版本和测量内容。移动只撤销操作所需的当前位置，未见、失去跟踪和释放不清除最后一次测量。仅写支撑关系时，几何保持有效。核对本次完整清单、曝光和请求后，同绑定可复用，未绑定图可选定本帧已测目标并换令牌。两者均保留原构建版本，另记验证通过的当前版本。请求期间版本变化时拒收。任何新建图都从上述两个输入独立组装。运动、持物挂载和派发另行核对令牌及实测状态。旧令牌不提供物体或体素。
 
 | 发生的事 | 如何处理 |

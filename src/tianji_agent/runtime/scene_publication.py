@@ -4,10 +4,12 @@ from copy import deepcopy
 
 from ..algorithm_clients.errors import AlgorithmError
 from ..memory.contracts import CollisionUpdate
-from ..perception.geometry.object_obb import current_object_obb
 from ..perception.geometry.observation_geometry import observed_object
 from ..planning.observation_motion import collision_mapping_scope, source_view_evidence
 from .memory import motion_observation
+
+
+EMPTY_HAND_KINDS = frozenset({'table', 'bin'})
 
 
 def _check_mapping_frame(controller, context, observation, target_id):
@@ -37,9 +39,12 @@ def scene_inputs(controller, context, *, bind_target):
     if bind_target and not source_view_evidence(measured, observed_object(measured, target))['views_ready']:
         raise ValueError('current_target_geometry_required')
     missing = measured.get('missing_geometry', {})
-    observation = controller.memory.scene_input(motion_observation(measured), missing_evidence=missing)
+    kinds = None if bind_target else EMPTY_HAND_KINDS
+    observation = controller.memory.scene_input(motion_observation(measured), entity_kinds=kinds,
+                                                missing_evidence=missing)
     if not measured.get('capture_only'):
-        uncovered = observation['identity_binding']['uncovered_obstacles']
+        uncovered = [row for row in observation['identity_binding']['uncovered_obstacles']
+                     if kinds is None or row['kind'] in kinds]
         if uncovered:
             raise AlgorithmError('semantic_scene_identity_unresolved', code='semantic_scene_identity_unresolved',
                                  details={'unresolved': uncovered})
@@ -71,21 +76,14 @@ async def publish_scene(controller, inputs, *, bind_target):
     snapshot = None
     if operation != 'reuse':
         spatial.invalidate()
-        if operation == 'select':
-            target = observed_object(observation, target_id)
-            if target.get('cad') is None:
-                current_object_obb(observation, target)
-            candidate = await controller.call_algorithm(controller.algorithms.select_observed_target,
-                                                        scene, observation, target_id)
-        else:
-            lifecycle = {**observation['mapping_lifecycle'], **CollisionUpdate.model_validate(strategy).model_dump(),
-                         'invalidated_entity_ids': sorted(spatial.invalidated_ids),
-                         'mapping_world': observation['mapping_world']}
-            settings = {**inputs['planning_settings'], 'observation': pose['reference_joints_rad']}
-            candidate = await controller.call_algorithm(controller.algorithms.build_scene,
-                {**observation, 'mapping_lifecycle': lifecycle}, target_id,
-                planning_settings=settings, exclusion_state=exclusion_state)
-            snapshot = candidate.pop('collision_snapshot', None)
+        lifecycle = {**observation['mapping_lifecycle'], **CollisionUpdate.model_validate(strategy).model_dump(),
+                     'invalidated_entity_ids': sorted(spatial.invalidated_ids & observation['geometry_sources'].keys()),
+                     'mapping_world': observation['mapping_world']}
+        settings = {**inputs['planning_settings'], 'observation': pose['reference_joints_rad']}
+        candidate = await controller.call_algorithm(controller.algorithms.build_scene,
+            {**observation, 'mapping_lifecycle': lifecycle}, target_id,
+            planning_settings=settings, exclusion_state=exclusion_state)
+        snapshot = candidate.pop('collision_snapshot', None)
         feedback = await asyncio.to_thread(controller.simulation.joint_feedback, controller.state['generation'])
         collision_mapping_scope(observation, feedback)
         controller.check_generation()
@@ -94,8 +92,7 @@ async def publish_scene(controller, inputs, *, bind_target):
             raise ValueError('collision_database_revision_changed')
         if not observation.get('capture_only') and not controller.memory.has_measurement(observation):
             raise ValueError('scene_requires_committed_responses_observation')
-        coverage = spatial.accept_publication(candidate, observation, target_id=target_id,
-            source_token=scene['scene_token'] if operation == 'select' else None)
+        coverage = spatial.accept_publication(candidate, observation, target_id=target_id)
         if not coverage['objects_complete']:
             return _incomplete_scene(controller, inputs, coverage)
     published_scene = spatial.scene
@@ -105,7 +102,8 @@ async def publish_scene(controller, inputs, *, bind_target):
         'selected_instance_id': published_scene.get('target_id') if exclusion_state in ('selected', 'held') else None,
         'excluded_instance_id': next(iter(published_scene.get('excluded_object_ids', ())), None),
         'camera_ids': sorted(observation['views']),
-        'observed_instance_ids': [item['id'] for item in observation['objects']],
+        'observed_instance_ids': [item['id'] for item in observation['geometry_objects']
+                                  if item['observation_id'] == observation['observation_id']],
         'database_revision': published_scene['database_revision'],
         'validated_database_revision': observation['database_revision'], 'operation': operation,
         'source_scene_token': scene.get('scene_token') if operation != 'global' else None,
@@ -133,7 +131,7 @@ async def publish_scene(controller, inputs, *, bind_target):
             'input_source': source, 'request_hash': observation['mapping_request_hash'],
             'database_revision': observation['database_revision'],
             'geometry_sources': observation['geometry_sources'],
-            'world_semantics': 'committed_geometry_and_current_head',
+            'world_semantics': 'all_entities_and_head' if bind_target else 'tables_bins_and_head',
             'object_labels': {key: value.get('description') or value.get('kind') or key
                               for key, value in observation['scene_entities'].items()}}
         snapshot['stage_context'] = stage_context
@@ -148,10 +146,6 @@ def publication_evidence(controller, context, inputs, result):
 def finish_publication(controller, context, result, archive):
     """Archive only after skill effects and control generation have been verified."""
     evidence, snapshot = archive
-    if evidence['operation'] == 'select':
-        controller.emit('collision_target_selected', '复用同帧碰撞图并绑定抓取目标', {
-            'target_id': result['target_id'], 'observation_id': result['observation_id'],
-            'source_scene_token': evidence['source_scene_token'], 'scene_token': result['scene_token']})
     if snapshot is not None and controller.experiment is not None:
         stage_context = snapshot['stage_context']
         artifact = controller.experiment.collision_scene(f'collision/stage-{len(controller.events) + 1:05d}', snapshot)
@@ -169,7 +163,7 @@ def finish_publication(controller, context, result, archive):
 def _incomplete_scene(controller, inputs, coverage):
     missing = coverage.get('missing_entity_ids', [])
     stale = coverage.get('stale_entity_ids', [])
-    unpublished = sorted(controller.memory.collision.invalidated_ids)
+    unpublished = sorted(controller.memory.collision.invalidated_ids & inputs['observation']['geometry_sources'].keys())
     workspace = coverage['workspace_environment_enabled']
     return {'success': False, 'status': 'unknown',
             'reason': 'collision_objects_incomplete', 'details': {

@@ -90,7 +90,7 @@ class SpatialMemory:
         if not frame or scene.get('global_observation_id') != frame:
             return False
         if target_id is None:
-            return scene.get('exclusion_state') == 'observation'
+            return scene.get('exclusion_state') == 'observation' and scene.get('target_id') is None
         record = scene.get('object_layers', {}).get('entities', {}).get(target_id, {})
         return (not observation.get('return_motion') and scene.get('exclusion_state') == 'selected'
                 and scene.get('target_id') == target_id
@@ -129,6 +129,9 @@ class SpatialMemory:
             return 'global', 'new_instance_measurement'
         if not self._measurement_current(observation):
             return 'global', 'publication_invalid_or_incomplete'
+        # An empty-hand publication omits workpieces, even on the same exposure.
+        if scene.get('exclusion_state') != exclusion_state or scene.get('target_id') != target_id:
+            return 'global', 'scene_binding_changed'
         coverage = self._verified_coverage(scene, observation, source_revision=scene['database_revision'])
         if not coverage['objects_complete']:
             return 'global', 'publication_invalid_or_incomplete'
@@ -136,11 +139,7 @@ class SpatialMemory:
             target = scene['object_layers']['entities'].get(target_id, {})
             if target.get('status') != 'observed' or target.get('last_observation_id') != frame:
                 return 'global', 'target_requires_measurement'
-            if scene.get('exclusion_state') == 'observation':
-                return 'select', 'target_measured_in_observation_map'
-        if scene.get('exclusion_state') == exclusion_state and scene.get('target_id') == target_id:
-            return 'reuse', 'same_measurement_layers_and_binding'
-        return 'global', 'scene_binding_changed'
+        return 'reuse', 'same_measurement_layers_and_binding'
 
     def _verified_coverage(self, scene, observation, *, source_revision):
         """Match every enabled layer to the exact database snapshot sent for this exposure."""
@@ -215,16 +214,14 @@ class SpatialMemory:
                 'objects_complete': coverage.get('objects_complete') is True and workspace and not missing and not stale}
 
     def collision_snapshot(self, observation):
-        ready = self.instance_scene_ready(observation)
-        return CollisionSnapshot(ready=ready, refresh_required=self.refresh_required,
-            mapped_entity_ids=self._scene['coverage']['verified_entity_ids'] if ready else ())
+        return CollisionSnapshot(ready=self.instance_scene_ready(observation), refresh_required=self.refresh_required)
 
     def invalidate(self, identifiers=()):
         self._invalidated_ids.update(identifiers)
         self._refresh_required = True
 
-    def accept_publication(self, scene, observation, *, target_id, source_token=None):
-        """Accept a global build or a rebind of the exact scene checked before the RPC."""
+    def accept_publication(self, scene, observation, *, target_id):
+        """Verify every layer against the assembly requested for this motion."""
         revision = observation['database_revision']
         if revision != self._database_revision:
             raise ValueError('collision_database_revision_changed')
@@ -237,23 +234,14 @@ class SpatialMemory:
                 or scene.get('mapping_strategy', {}).get('requested_scope') != 'global'
                 or scene.get('global_observation_id') != observation['observation_id']):
             raise ValueError('collision_publication_source_mismatch')
-        source_revision = revision
-        if source_token is not None:
-            if (not target_id or scene.get('layer_evidence', {}).get('operation') != 'select'
-                    or self._scene.get('scene_token') != source_token or scene['scene_token'] == source_token
-                    or self._scene.get('exclusion_state') != 'observation'
-                    or self._scene.get('validated_database_revision') != revision):
-                raise ValueError('collision_selection_source_changed')
-            source_revision = self._scene['database_revision']
-        coverage = self._verified_coverage(scene, observation, source_revision=source_revision)
+        coverage = self._verified_coverage(scene, observation, source_revision=revision)
         if not coverage['objects_complete']:
             return coverage
         if target_id:
             target = next(obj for obj in observation['geometry_objects'] if obj['id'] == target_id)
             if target.get('obb'):
                 require_published_obb(scene, target['obb'])
-        # A selection reply updates the binding and keeps the original sensor diagnostics.
-        self._scene = deepcopy(scene if source_token is None else {**self._scene, **scene})
+        self._scene = deepcopy(scene)
         self._scene.update(coverage=coverage, validated_database_revision=revision)
         self._invalidated_ids.clear()
         self._refresh_required = False

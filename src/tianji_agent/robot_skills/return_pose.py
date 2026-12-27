@@ -1,6 +1,5 @@
 """Validate the published survey and its action receipts before empty-hand motion."""
 from ..robot.transfer_receipts import valid_release_receipt
-from ..memory.deliveries import delivery_support
 
 
 def observation_motion_scene_ready(context, *, collision):
@@ -24,8 +23,7 @@ def observation_motion_scene_ready(context, *, collision):
         target = action['target_id'] if action else view['processed_input_id']
         return bool(proof.get('process_id') == process['process_id'] and proof.get('target_id') == target
                     and proof.get('generation') == measured['generation'] == process['generation']
-                    and proof.get('observation_id') == frame
-                    and (target in collision.mapped_entity_ids if action else target not in collision.mapped_entity_ids))
+                    and proof.get('observation_id') == frame)
     transfer = context.get('pending_transfer')
     if transfer is None:
         return True
@@ -37,8 +35,7 @@ def observation_motion_scene_ready(context, *, collision):
                 and latest.get('release_sample_id') == receipt['observation_id']
                 and latest.get('observation_id') == frame and measured['generation'] == receipt['generation']
                 and proof.get('receipt_id') == receipt['receipt_id'] and proof.get('target_id') == target
-                and proof.get('observation_id') == frame
-                and target in collision.mapped_entity_ids and delivery_support(receipt) in collision.mapped_entity_ids)
+                and proof.get('observation_id') == frame)
 
 
 def prepare_empty_hand_motion_scene(context, *, collision):

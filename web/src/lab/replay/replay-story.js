@@ -58,10 +58,11 @@ export function baseTrajectoryTimings(events) {
   return timings;
 }
 
-const operations = {global: '完整组装', select: '仅绑定目标', reuse: '沿用已核对场景'};
+const operations = {global: '组装场景', select: '仅绑定目标', reuse: '沿用已核对场景'};
 const reasons = {
   initial_measurement: '首次测量', new_instance_measurement: '新曝光',
-  publication_invalid_or_incomplete: '原场景已失效或覆盖不完整', scene_binding_changed: '绑定改变',
+  publication_invalid_or_incomplete: '原场景已失效或覆盖不完整', scene_binding_changed: '用途或目标改变',
+  fresh_rgbd_without_measurement: '回位同步采集',
   target_requires_measurement: '目标缺少本帧图层', target_measured_in_observation_map: '目标已在本帧测得',
   same_measurement_layers_and_binding: '测量、覆盖和绑定一致',
   position_invalidated: '原位置失效', tracking_lost: '跟踪丢失', unmeasured: '尚未测量',
