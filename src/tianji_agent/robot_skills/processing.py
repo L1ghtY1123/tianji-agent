@@ -166,7 +166,7 @@ class ProcessingSkills:
         context['vla_pose_execution'] = {'execution': moves, 'target_id': self.state['target_id'],
             'input_evidence': binding, 'generation': self.state['generation'],
             'goal_joints_deg': goals, 'before_unpack': before}
-        self.memory.collision.invalidate([])
+        self.memory.collision.invalidate()
         self.state['facts'].update(observation_pose_ready=False, grasp_view_ready=False, observation_map_ready=False,
             observed=False, views_ready=False, scene_ready=False, scene_available=False)
         return {'success': True, 'plan': plans, 'execution': moves,

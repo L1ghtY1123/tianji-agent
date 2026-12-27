@@ -57,6 +57,37 @@ export function baseTrajectoryTimings(events) {
   return timings;
 }
 
+const operations = {global: '完整组装', select: '仅绑定目标', reuse: '沿用已核对场景'};
+const reasons = {
+  initial_measurement: '首次测量', new_instance_measurement: '新曝光',
+  publication_invalid_or_incomplete: '原场景已失效或覆盖不完整', scene_binding_changed: '绑定改变',
+  target_requires_measurement: '目标缺少本帧图层', target_measured_in_observation_map: '目标已在本帧测得',
+  same_measurement_layers_and_binding: '测量、覆盖和绑定一致',
+  position_invalidated: '原位置失效', tracking_lost: '跟踪丢失', unmeasured: '尚未测量',
+  head_fragment: '头部仅见局部', visible_without_measurement: '已关联，缺少有效测量', unseen: '本帧未见',
+};
+
+export function sceneCallSummary(events) {
+  const end = events.find(event => ['skill_complete', 'skill_error'].includes(event.kind) && event.title === 'update_scene');
+  if (!end) return '';
+  const decision = events.find(event => event.kind === 'collision_scene_decision' && event.invocation_id === end.invocation_id)?.data;
+  const result = end.data?.result;
+  if (end.kind === 'skill_error' || end.data?.status !== 'success') {
+    const details = result?.details;
+    const missing = Object.entries(details?.reasons ?? {}).map(([id, reason]) => {
+      const observation = details.measurement_evidence?.[id]?.reason;
+      return ['ID ' + id, reasons[reason] ?? reason, reasons[observation]].filter(Boolean).join(' · ');
+    });
+    return ['场景未通过', ...missing, !missing.length && result?.reason].filter(Boolean).join(' · ');
+  }
+  if (!decision) return '';
+  const version = decision.database_revision;
+  const source = decision.source_database_revision ?? result?.database_revision;
+  const versions = source != null && version != null && source !== version ? `构建 v${source}，核对 v${version}` : '';
+  return [operations[decision.operation], reasons[decision.reason] ?? decision.reason,
+    decision.target_id && 'ID ' + decision.target_id, versions].filter(Boolean).join(' · ');
+}
+
 export function modelCallInfo(event) {
   const data = event.data ?? event;
   const type = data.endpoint?.endsWith('/responses') ? 'Responses'

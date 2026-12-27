@@ -3,8 +3,8 @@
   "source_run_id": "1681a9c6b1634502bd54ce05d54acc7c",
   "templates": {
     "observe_map_v1": {
-      "call_when": "已登记，当前需要选件、原地拆包或首次调到观测位且缺少对应测量和观测图时使用。已有抓取观测直接用它。交付后下一件用 next_input_map_v1。",
-      "description": "After grounding, reuse the valid current capture to measure objects and update the collision scene. Acquire fresh data after motion. Provide an unbound instance scene for selection. Binding a pickup requires identify_target and update_scene(bind_target=true). Does not choose or move an item.",
+      "call_when": "已登记且首次需要空手移动到观测位时使用。仅选件或确认原地拆包输入时直接调用 observe_scene。",
+      "description": "Measure the current triplet and publish an unbound collision scene for empty-hand planning. Acquire fresh evidence after motion. Selection uses a measurement alone. The transfer template prepares its own target binding.",
       "arguments": {
         "type": "object",
         "properties": {},
@@ -680,8 +680,8 @@
       "dependencies": []
     },
     "next_input_map_v1": {
-      "call_when": "确认上一件完成且还需取件时使用。下一件 task1 先确保回到观测位。task1 保留上件，不要求移走。清点为空时跳过。",
-      "description": "Reuse valid pickup evidence or reacquire after motion. Task 1 keeps prior deliveries at A. Publish the unbound scene for this same next-input measurement and census. Recovery preserves next_input. Never repeat placement verification.",
+      "call_when": "仅在验收和清点确认有下一件、且下一步明确需要未绑定碰撞图时使用。仅选件用 observe_scene(next_input)。",
+      "description": "Measure the next input and explicitly publish an unbound collision scene. Reuse eligible evidence, reacquire after motion and retain the accepted delivery. An empty census needs neither step.",
       "arguments": {
         "type": "object",
         "properties": {},

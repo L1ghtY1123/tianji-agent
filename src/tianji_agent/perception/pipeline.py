@@ -312,6 +312,26 @@ def _source_geometry_interiors(groups, views):
     return rebuilt, removed_count
 
 
+def unmeasured_instances(entities, objects, grounded, views):
+    """Explain which registered identities lack a current object pose without inferring absence."""
+    measured_ids = {obj['id'] for obj in objects}
+    surveyed = grounded['visual_result']['evidence'].get('searched_ids')
+    associated = set(grounded['visual_result']['evidence']['committed_group_ids'].values())
+    missing = {}
+    for key, entity in entities.items():
+        if (entity.get('kind') in {'table', 'marker'}
+                or entity.get('status', 'active') != 'active' or key in measured_ids
+                or surveyed is not None and key not in surveyed):
+            continue
+        cameras = sorted(camera for camera, view in views.items() if key in view['identity_masks'])
+        reason = 'visible_without_measurement' if key in associated else 'unseen'
+        if key in grounded['head_fragments']:
+            reason = 'head_fragment'
+        missing[key] = {'reason': reason, 'mask_cameras': cameras,
+                        'required_camera_id': grounded['measurement_cameras'].get(key)}
+    return missing
+
+
 class Perception:
     """Segment registered RGBD and measure current, identity-bound object surfaces."""
     def __init__(self, detector=None, *, robot_surface_classifier=None, cad_resolver=None):
@@ -620,11 +640,9 @@ class Perception:
                 if entry["camera_id"] == grounded["measurement_cameras"][instance["id"]]:
                     views[entry["camera_id"]]["instance_masks"][instance["id"]] = _readonly(entry["mask"])
                 views[entry["camera_id"]]["identity_masks"][instance["id"]] = _readonly(entry.get("raw_identity_mask", entry["silhouette_mask"]))
-        measured_ids = {obj['id'] for obj in objects}
-        missing = [identifier for identifier, entity in entities.items()
-                   if 'collision' in entity.get('roles', ()) and entity.get('kind') != 'table'
-                   and entity.get('status', 'active') == 'active' and identifier not in measured_ids]
-        visual_result['missing_geometry_ids'] = missing
+        missing = unmeasured_instances(entities, objects, grounded, views)
+        visual_result['missing_geometry_ids'] = list(missing)
+        visual_result['missing_geometry'] = missing
 
         geometry_timing['total_thread_cpu_s'] = time.thread_time() - geometry_cpu_started
         timings["geometry_filter_and_estimation"] = time.monotonic() - stage_started
@@ -638,9 +656,6 @@ class Perception:
                 "visual_identity": {key: value for key, value in visual_result.items() if key != 'groups'},
                 "scene_entities": deepcopy(entities), "visual_reference": reference,
                 "visual_discovery": discovery_evidence,
-                "mapping_unresolved": [{'previous_id': identifier,
-                    'status': 'unseen', 'candidates': [],
-                    'reason': 'fixed_collision_entity_not_observed'} for identifier in missing],
                 "robot_surface_ownership": robot_ownership, "detector_model": deepcopy(SAM3_MODEL_IDENTITY)}
 
     def _table_for_entities(self, capture, hint, entities, reference, detections):

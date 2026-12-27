@@ -110,7 +110,7 @@ class RobotOperations:
         observation = context['observation']
         return (self.state['target_id'], observation['generation'], observation['observation_id'],
                 (context.get('_observation_analysis') or {}).get('key'),
-                self.memory.collision.object_geometry_revision, digest(context['planning_settings']))
+                self.memory.geometry.revision, digest(context['planning_settings']))
 
     @staticmethod
     def _grasp_generation_result(generated):

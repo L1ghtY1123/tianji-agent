@@ -300,7 +300,6 @@ class TransferRecovery:
             if census.status != 'success':
                 return census
             await self.needed('observe_scene', {'capture_mode': 'reuse_current', 'analysis_scope': 'next_input'})
-            await self.needed('update_scene')
             return await self.call(name, args)
         if name == 'ground_task':
             ctx['recovery_observation'] = {'reason': failure.evidence['reason'], 'census': True, 'after_time': self.view_after_time}
@@ -313,16 +312,7 @@ class TransferRecovery:
         bound = original.get('target_id') or (target if needs_identity else None)
         result = await self.survey(bound, failure.evidence['reason'], census=name == 'select_target')
         if name == 'observe_scene':
-            # After selection the transfer entry normally reuses its already mapped frame.
-            # A fresh recovery exposure replaces it; identify_target uses that same measured scene.
-            if (c.task_progress.completed_input_ids() and ctx.get('delivery_view')
-                    and not c.memory.collision.instance_scene_ready(ctx['observation'])):
-                await self.needed('update_scene')
             return result
-        task = c.active_object_task or c.task_spec
-        if name == 'select_target' or (name == 'identify_target' and (
-                c.task_progress.completed_input_ids() or (task and 'vla_unpack' in task.processing and not task.work_area_ref))):
-            await self.needed('update_scene')
         # A new survey invalidates the previous source and destination evidence.
         if (name in {'identify_destination', 'perceive_placement_zone', 'choose_arm', 'generate_grasps',
                      'filter_grasp_poses', 'plan_grasp'}
@@ -361,10 +351,6 @@ class TransferRecovery:
             ctx['recovery_pickup_id'] = relocated
             if identity:
                 ctx['recovery_identity'] = identity
-        # The previous item's view was already consumed. Its permanent delivery receipt stays in the ledger.
-        for key in ('pending_transfer', 'delivery_view', 'post_place_capture', 'post_place_verification_input'):
-            ctx.pop(key, None)
-        c.state['facts']['transfer_pending'] = False
         if not surveyed:
             await self.survey(target, self.stack[-1]['reason'], capture_mode=capture_mode)
         for name, args in (
@@ -424,7 +410,7 @@ class TransferRecovery:
         holding = ctx.get('holding') or c.holding_state or {}
         if holding.get('verified') or holding.get('attached'):
             raise DiagnosticError('observation_motion_requires_empty_hands', {'target_id': target})
-        c.memory.collision.invalidate([target])
+        c.memory.invalidate_position(target)
         c.holding_state = None
         ctx.pop('holding', None)
         for key in ('plan', 'place_plan', 'grasp_execution', 'release_execution_evidence', 'place_plan_binding'):
@@ -438,6 +424,10 @@ class TransferRecovery:
         self.regrasped.add(target)
         c.task_progress.records[target].pop('execution_arm', None)
         # Reset the old attempt before the survey so its same-ID proof survives through source checks.
+        if name == 'verify_placement':
+            # A verified failed release is superseded only by its authorized same-item retry.
+            from .transfer_skills import finish_handoff
+            finish_handoff(c, ctx)
         ctx['recovery_pickup_id'] = target
         await self.grasp_inputs(target, until='plan_grasp')
         if c.state['destination_id'] != destination:

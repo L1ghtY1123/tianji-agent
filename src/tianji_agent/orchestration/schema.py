@@ -170,7 +170,7 @@ def validate_batch_policy(graph, task):
             issues.append('batch_delivery_requires_remaining_check')
         if not any(node['skill'] == 'observe_scene' and node['arguments'].get('analysis_scope') == 'next_input'
                    for node in skills):
-            issues.append('batch_delivery_requires_next_input_map_v1')
+            issues.append('batch_delivery_requires_next_input_measurement')
     for node in skills:
         if (node['skill'] == 'identify_target'
                 and node['arguments'].get('target_id') in task.target_refs):

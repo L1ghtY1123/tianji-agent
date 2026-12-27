@@ -19,6 +19,38 @@ from .placement import (
 )
 
 
+def finish_handoff(controller, context):
+    """Discard the temporary view. Permanent receipts remain in the ledger and physical history."""
+    for key in ('pending_transfer', 'delivery_view', 'post_place_capture', 'post_place_verification_input',
+                'release_receipt', 'place_verification', 'place_retreat_feedback'):
+        context.pop(key, None)
+    controller.state['facts']['transfer_pending'] = False
+
+
+def accept_transfer_scene(controller, context, inputs):
+    """Apply the verified binding to the transfer, independent of how its geometry was obtained."""
+    from .memory import freeze_scene_observation
+
+    observation = inputs['observation']
+    context['scene_observation'] = freeze_scene_observation(observation)
+    bound = inputs['target_id'] is not None
+    invalidate_placement(controller, context)
+    context.pop('plan', None)
+    facts = controller.state['facts']
+    facts.update(scene_available=True, scene_ready=bound, views_ready=bound, grasp_plan_ready=False,
+                 observation_map_ready=not bound and not observation.get('return_motion'))
+    if context.get('grasps_observation_id') != observation['observation_id']:
+        for key in ('generated_grasps', 'grasps', 'grasp_sampling_input'):
+            context.pop(key, None)
+        facts.update(grasp_candidates_generated=False, grasps_ready=False)
+    arm = controller.task_progress.bound_arm() if controller.task_progress else None
+    facts.update(arms_evaluated=False, arm_selected=arm is not None)
+    controller.state.update(arm=arm, planning_attempts=[])
+    if bound:
+        context['view_evidence'] = inputs['view_evidence']
+        finish_handoff(controller, context)
+
+
 async def identify_target(controller, context, *, target_id):
     invalidate_placement(controller, context, zone=True)
     controller.task_progress.check_transfer('identify_target', target_id, None)
@@ -43,9 +75,8 @@ async def identify_target(controller, context, *, target_id):
         controller.state['facts'].update(pose_facts)
     capture = context.get('latest_capture') or {}
     measured = context.get('observation') or {}
-    analysis = context.get('_observation_analysis') or {}
     if (not capture.get('observation_id') or measured.get('observation_id') != capture['observation_id']
-            or measured.get('return_motion') or analysis.get('object_geometry_revision') != controller.memory.collision.object_geometry_revision):
+            or measured.get('return_motion') or not controller.memory.has_measurement(measured)):
         raise DiagnosticError('current_target_geometry_required', {'target_id': target_id,
             'observation_id': measured.get('observation_id')})
     reason = controller._scene_capture_rejection(context, capture)
@@ -71,8 +102,7 @@ async def identify_target(controller, context, *, target_id):
     if context.get('observation_purpose') == 'scene':
         context['view_evidence'].update(views_ready=False, geometry_analysis_pending=True)
     controller.state['facts']['views_ready'] = context['view_evidence']['views_ready']
-    if controller.memory.collision.scene.get('target_id') != target:
-        controller.state['facts']['scene_ready'] = False
+    controller.state['facts']['scene_ready'] = False
     context["initial_points_world"] = np.asarray(source["points_world_m"]).copy()
     return {"target_id": target}
 

@@ -29,7 +29,7 @@ def observation_inputs(context):
     }
 
 
-def analysis_key(context, frame, checkpoint, scene_only, object_memory, spatial_memory):
+def analysis_key(context, frame, checkpoint, scene_only, object_memory, geometry_revision):
     from ..task_graph.evidence_versions import digest
     from .memory import object_motion_history
 
@@ -38,7 +38,7 @@ def analysis_key(context, frame, checkpoint, scene_only, object_memory, spatial_
 
     return digest({'capture_id': frame, 'checkpoint': checkpoint, 'scene_only': scene_only,
         'inputs': observation_inputs(context), 'motion_history': object_motion_history(object_memory),
-        'object_geometry_revision': spatial_memory.object_geometry_revision,
+        'object_geometry_revision': geometry_revision,
         'recovery': {key: recovery.get(key) for key in ('target_id', 'census', 'reason', 'after_time')},
         'product': {key: product.get(key) for key in ('id', 'input_entity_id', 'process_id')},
         'product_reference': (product.get('before_unpack') or {}).get('observation_id')})

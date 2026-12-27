@@ -44,9 +44,8 @@ def object_motion_history(object_memory):
             for identifier, record in object_memory.entities().items() if record['status'] == 'active'}
 
 
-def perception_motion_context(object_memory, spatial_memory):
+def perception_motion_context(object_memory, invalidated):
     """Dated physical changes select pose initialization; task progress never enters perception."""
-    invalidated = set(spatial_memory.lifecycle()['changed_by_operation_ids'])
     return {identifier: {**history, 'geometry_invalidated': identifier in invalidated}
             for identifier, history in object_motion_history(object_memory).items()}
 

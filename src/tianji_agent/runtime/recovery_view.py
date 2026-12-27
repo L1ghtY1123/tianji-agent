@@ -113,7 +113,7 @@ async def clear_obstructing_arm(c, ctx):
             or not joint_feedback_matches(feedback['arms'][active]['joints_rad'], goals[active])):
         raise DiagnosticError('arm_clearance_unconfirmed', obstruction)
     ctx.pop('observation_view', None)
-    c.memory.collision.invalidate([])
+    c.memory.collision.invalidate()
     scope['clearance'] = {'status': 'success', 'moved': True, 'viewpoint': 'arm_clearance',
                           'arms': [peer], 'target_id': scope['target_id'], 'after_time': view['feedback_time'],
                           'gripper_open_verified': True, 'stationary_arm_verified': True,
@@ -127,9 +127,7 @@ def _has_unpublished_measurement(c, ctx):
     if not (c.memory.collision.refresh_required and facts.get('observed') and facts.get('grasp_view_ready')):
         return False
     scene, capture = ctx['observation'], ctx['latest_capture']
-    lifecycle = c.memory.collision.lifecycle()
-    pending = set(lifecycle['invalidated_entity_ids']).difference(
-        lifecycle['retired_entity_ids'], lifecycle['lost_entity_ids'])
+    pending = c.memory.collision.invalidated_ids.difference(c.memory.geometry.retired, c.memory.geometry.lost)
     return (scene['observation_id'] == capture['observation_id']
             and any(obj['id'] in pending for obj in scene['objects'])
             and c._scene_capture_rejection(ctx, capture) is None)

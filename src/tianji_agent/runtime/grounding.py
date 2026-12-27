@@ -678,8 +678,11 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         'evidence': result.evidence})
     entities = controller.memory.objects.entities()
     context['grounded_refs'] = refs
-    context['grounded_observation'] = _geometry_binding(capture, result,
-        registration, entities, perception.segmentation_evidence)
+    grounded = _geometry_binding(capture, result, registration, entities, perception.segmentation_evidence)
+    if recovery_id and recovery_id == context.get('recovery_pickup_id') and context['recovery_identity']['confirmed']:
+        from .support import pickup_table
+        grounded['measure_table_id'] = pickup_table(grounded['visual_result']['evidence'], recovery_id, entities)
+    context['grounded_observation'] = grounded
     context['identity_reference'] = {**controller.memory.reference(registration['entities']),
         'observation_id': capture['observation_id'], 'generation': capture['generation'], 'time': capture['time'],
         'object_memory_snapshot': controller.memory.objects.snapshot(), 'owner_id': controller.run_id}

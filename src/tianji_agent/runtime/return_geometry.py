@@ -59,10 +59,9 @@ async def observe_release_return(controller, context, capture):
     current = context.get('observation') or {}
     proof = current.get('return_motion') or {}
     if (proof.get('receipt_id') == receipt['receipt_id'] and proof['observation_id'] == frame
-            and proof['object_geometry_revision'] == controller.memory.collision.object_geometry_revision
             and controller.memory.has_measurement(current)):
         return {**proof, 'reused': True}
     proof = await observe_motion_scene(controller, context, capture)
     proof.update(target_id=target, receipt_id=receipt['receipt_id'],
-                 object_geometry_revision=controller.memory.collision.object_geometry_revision)
+                 object_geometry_revision=controller.memory.geometry.revision)
     return proof

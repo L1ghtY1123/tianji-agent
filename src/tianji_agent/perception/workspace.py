@@ -16,6 +16,36 @@ from .instances.image_masks import mask_box
 TABLE_MEASUREMENT_UNCERTAINTY_M = .006
 
 
+def _measure_support_table(capture, identifier, entities, tables, masks):
+    """Fit a currently referenced support before computing the workspace surface."""
+    from .geometry.support_geometry import current_table_surface
+
+    prior = tables.get(identifier)
+    if not prior or current_table_surface({**capture, 'demo_tables': {'tables': tables}}, identifier):
+        return
+    frame, generation = capture['observation_id'], capture['generation']
+    entity = entities[identifier]
+    if prior.get('measurement_generation') != generation or entity.get('reference_observation_id') != frame:
+        return
+    camera = '3'
+    view = capture['views'][camera]
+    mask, robot = masks.get(identifier), view.get('robot_mask')
+    if (view.get('frame_id') != frame or view.get('robot_generation') != generation
+            or mask is None or robot is None or not np.any(mask)):
+        return
+    excluded = ~np.asarray(mask, dtype=bool) | np.asarray(robot, dtype=bool)
+    for other, pixels in masks.items():
+        if other != identifier:
+            excluded |= pixels
+    try:
+        fresh = fit_objects_table(view, mask_box(mask), excluded)
+    except (KeyError, ValueError, PerceptionError):
+        return
+    fresh.update(measurement_observation_id=frame, measurement_generation=generation,
+                 surface_height_camera_id=camera, capture_time_s=view['capture_time'])
+    tables[identifier] = fresh
+
+
 def anonymous_gripper_support(observation):
     """A head-depth support measurement for jaw motion, independent of collision-map ownership."""
     identity = {key: observation[key] for key in ('observation_id', 'generation')}
@@ -142,6 +172,9 @@ class WorkspacePerception(Perception):
                 measurement_generation=capture['generation'], surface_height_camera_id='3',
                 foreground_exclusion_source='current_sam3_masks')
             tables[identifier] = fitted
+        grounded = hint['grounded_observation']
+        if support := grounded.get('measure_table_id'):
+            _measure_support_table(capture, support, entities, tables, grounded['visual_masks']['3'])
         primary_id = next(iter(tables))
         primary = tables[primary_id]
         model = primary['model']

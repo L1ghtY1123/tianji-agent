@@ -2,7 +2,7 @@
   "id": "generate_grasps",
   "preconditions": ["target_measured", "collision_scene"],
   "expected_effects": ["grasp_pool"],
-  "call_when": "本件已有抓取视图和选件图，按当前几何生成候选。普通 GraspGen 首池耗尽后，筛选与规划共用一次同帧补采机会。仅换臂可复用原池。",
+  "call_when": "本件已有抓取视图和已绑定本件的碰撞场景，按当前几何生成候选。普通 GraspGen 首池耗尽后，筛选与规划共用一次同帧补采机会。仅换臂可复用原池。",
   "description": "从当前目标的抓前观测生成抓姿。GraspGen 与 OBB 共用单路掩码点云，普通目标只用头部相机 3。Task 1 从左盒抓粉件只用左腕相机 2。指定视角缺测时不能换相机。未知物体按 GraspGen 分数排序，转换为天机指端，保留原方向和绕局部 Z 轴旋转 180° 的方向，分别沿局部 +Z 前移一次。已登记 CAD 使用配准后的离线抓姿。黑件库对原姿态和半转姿态都要求全宽闭合抓深、指垫覆盖和指尖边界证明。只有离线构建可沿原接近轴调整深度，运行时不再下探。",
   "requires": {
     "target_selected": true,

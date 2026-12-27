@@ -113,7 +113,7 @@ export function createReplayCloud(container, { points = [], candidates = [], col
     fit,
     setLayerVisible(name, visible) {
       for (const child of collision.children) {
-        if (child.name === name || child.name.startsWith(name + ':')) child.visible = visible;
+        if (child.name === name || child.name === name + ':outline') child.visible = visible;
       }
       render();
     },
@@ -144,7 +144,7 @@ export function createGeometryReplay(panel, {stages, label, readStage, empty}) {
   const entities = panel.querySelector('ul');
   const details = panel.querySelector('details');
   let viewer, version = 0;
-  function addLayer({name, label, color, enabled = true}) {
+  function addLayer({name, label, color, enabled = true, visible = true}) {
     const row = document.createElement('li');
     const control = document.createElement('label');
     const swatch = document.createElement('i');
@@ -153,7 +153,8 @@ export function createGeometryReplay(panel, {stages, label, readStage, empty}) {
     if (enabled) swatch.style.background = color; else swatch.style.borderStyle = 'dashed';
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
-    toggle.checked = true;
+    toggle.checked = visible;
+    if (!visible) viewer.setLayerVisible(name, false);
     toggle.addEventListener('change', () => viewer.setLayerVisible(name, toggle.checked));
     control.append(toggle, swatch, label);
     row.append(control);

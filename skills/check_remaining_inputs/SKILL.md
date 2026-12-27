@@ -12,4 +12,4 @@
 
 **成功返回**　`completed_ids`，搬运另带 `release_id`，加工另带 `process_id`。
 
-清点保留 `capture_ready`。下一件取件测量由 `next_input_map_v1` 的 `observe_scene(next_input)` 负责。A 位仅供 `task1` 使用，已交付件可留在原处。清点不要求分割或点云，不领取下一件。
+清点保留 `capture_ready`。有余件时由 `observe_scene(analysis_scope=next_input)` 取得取件测量。清点与选件均不要求碰撞场景。A 位仅供 `task1` 使用，已交付件可留在原处。清点不要求分割或点云，不领取下一件。

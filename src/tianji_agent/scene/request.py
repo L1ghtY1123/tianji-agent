@@ -10,6 +10,17 @@ from .objects import mapping_strategy
 from .semantic_transport import encode_project_semantic_request
 
 
+def require_resolved_identity(snapshot):
+    visual = snapshot['visual_identity']
+    # An associated ID with a missing pose is checked against the committed geometry.
+    unresolved = [{**candidate, 'status': 'unbound', 'reason': 'unbound_obstacle_without_head_depth'}
+                  for candidate in visual.get('unassociated_candidates', ())
+                  if candidate['kind'] != 'table' and not candidate['measured_head_depth']]
+    if unresolved:
+        raise AlgorithmError('semantic_scene_identity_unresolved', code='semantic_scene_identity_unresolved',
+            details={'unresolved': unresolved})
+
+
 def build_scene_request(snapshot, target, *, settings, exclusion_state):
     target_id = target['id'] if target is not None else None
     if any(obj.get('completed_geometry_points_world_m') is not None
@@ -31,13 +42,6 @@ def build_scene_request(snapshot, target, *, settings, exclusion_state):
             current_object_obb(snapshot, obj)
     lifecycle.update(database_revision=snapshot['database_revision'],
                      request_hash=snapshot['visual_identity']['evidence']['request_hash'])
-    # Only an empty observation of a known ID is resolved here. Ambiguous candidates remain blocking.
-    known = declared_ids.union(snapshot['scene_entities'], lifecycle['retired_entity_ids'], lifecycle['lost_entity_ids'])
-    unresolved = [row for row in snapshot.get('mapping_unresolved', ())
-                  if row.get('status') != 'unseen' or row.get('candidates') or row.get('previous_id') not in known]
-    if unresolved:
-        raise AlgorithmError('semantic_scene_identity_unresolved', code='semantic_scene_identity_unresolved',
-            details={'unresolved': unresolved})
     views = {}
     coverage_views = {}
     stationary_capture = snapshot.get("stationary_capture")

@@ -241,7 +241,7 @@ A 点仅限 `task1` 使用。子图核验开爪和上撤，外层核对同件视
 
 工件和蓝盒沿用同一条位姿处理路径。先用相机外参把 FoundationPose 原生输出转换到世界坐标，黑件按模型坐标系换算离线抓姿和挂载球。盒底、盒沿和内腔边界由 CAD 模型和该位姿计算。盒内若有 CAD 未建模的衬垫，垫面可能高于模型内底。抓姿、放置和碰撞仍按各自的约束检查。[位姿绑定](../src/tianji_agent/cad/registration.py) · [内腔几何](../src/tianji_agent/cad/placement_region.py)
 
-`update_scene` 按当前测量更新同一碰撞场景。选件或空手运动使用默认参数，抓取前用 `bind_target=true` 绑定本次测量的目标。回位要核对当前三图的 Responses 和已提交的测量，绑定本件动作或授权恢复。拆包在停机后就地验收，需要搬运黑件时复用验收帧测量抓取几何。新 RGBD、数据库新记录、已发布碰撞图分别有自己的版本，计划使用其中已核对的组合。[更新碰撞场景](../skills/update_scene/SKILL.md) · [地图与来源绑定](../src/tianji_agent/scene/objects.py) · [地图失效与发布](../src/tianji_agent/memory/spatial.py) · [匿名层融合](../../tianji-algorithms/algorithms/curobov2fast/robot_service/src/curobov2fast_robot_service/workspace_mapping.py)
+`update_scene` 按当前测量更新同一碰撞场景。清点、选件和来源核对只需当前证据。确需空手运动时使用默认参数，搬运在目标和目的地核对后用 `bind_target=true` 绑定本次实测目标，连续抓放共用该场景。回位要核对当前三图的 Responses 和已提交的测量，绑定本件动作或授权恢复。拆包在停机后就地验收，需要搬运黑件时复用验收帧测量抓取几何。新 RGBD、数据库新记录、已发布碰撞图分别有自己的版本，计划使用其中已核对的组合。[更新碰撞场景](../skills/update_scene/SKILL.md) · [地图与来源绑定](../src/tianji_agent/scene/objects.py) · [地图失效与发布](../src/tianji_agent/memory/spatial.py) · [匿名层融合](../../tianji-algorithms/algorithms/curobov2fast/robot_service/src/curobov2fast_robot_service/workspace_mapping.py)
 
 ## 如何区分释放预检和轨迹规划失败
 
@@ -291,9 +291,9 @@ Base 对每条臂分别计算七个关节反馈角与目标角的最大绝对偏
 | 可复用子图模板 | 本层的完成条件 |
 | --- | --- |
 | `ground_task_v1` | `ground_task` 在当前观测上绑定任务角色和实例，输出可用的任务绑定。 |
-| `observe_map_v1` | 优先复用当前有效采集，失效后重测，`update_scene` 发布用于选件或初始运动的碰撞场景。 |
+| `observe_map_v1` | 需要未绑定场景时复用有效采集或重新测量，再用 `update_scene` 准备空手避障。 |
 | `task1` | 从双爪全开的观测位开始，左盒粉件到桌面 A 点。上撤后核验开爪回执并返回。调用方的 `verify_placement` 确认 A 点交付，若接拆包再同帧核实本件直接在桌面上。 |
-| `next_input_map_v1` | 用交付验收后的余件观测更新下一件所需的场景和碰撞图。同一帧已经清点过时复用。 |
+| `next_input_map_v1` | 仅在明确需要测量和未绑定场景时调用。日常逐件流程用 `observe_scene(next_input)` 后选件，复用有效清点帧。 |
 | `return_observe_v1` | 程序检查观测位。已满足就跳过运动，否则用当前动作对应的 Responses 与几何测量独立发布场景后执行 `move_to_observe`。 |
 | `transfer_from_observation_v1` | 在已有观测上完成一次搬运。抓取抬升后验握，放置上撤后执行 `verify_release`。调用方紧接 `verify_placement`。 |
 | `single_arm_transfer_v1` | 先执行 `observe_scene(reuse_current)`，再调用 `transfer_from_observation_v1`，继承其释放和上撤回执。外层只需验放一次。没有独立的 `prepare` 节点。 |

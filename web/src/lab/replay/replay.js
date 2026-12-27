@@ -14,7 +14,7 @@ import { createReplayPolicy } from './replay-policy.js';
 import { renderTimings, runSeconds, modelTimes } from './replay-timing.js';
 import { eventName } from '../../task/action-names.js';
 import { archivedEntityLabels, displayEntityName, factSummary, SKILL_LABELS, sourceLabel } from './replay-labels.js';
-import { baseTrajectoryTimings, modelCallInfo, objectsSnapshots, renderReplayStages } from './replay-story.js';
+import { baseTrajectoryTimings, modelCallInfo, objectsSnapshots, renderReplayStages, sceneCallSummary } from './replay-story.js';
 
 export function clampReplayTime(value, duration = Infinity) {
   const time = Number(value);
@@ -755,6 +755,10 @@ export function mountReplayPage(root, parameters) {
     if (model) {
       byId('node-meta').textContent = `事件 #${event.id} · ${Number.isFinite(model.elapsed) ? `${model.elapsed.toFixed(2)} 秒 · ` : ''}${model.failed ? '请求失败' : '实际归档的模型请求与回答'}`;
       void evidence.show(state.runId, [event]).catch(showError);
+    }
+    if (node.invocationId) {
+      const summary = sceneCallSummary(node.events);
+      if (summary) byId('node-artifacts').append(element('p', '', summary));
     }
     const timings = baseTrajectoryTimings(events);
     if (timings.length) {

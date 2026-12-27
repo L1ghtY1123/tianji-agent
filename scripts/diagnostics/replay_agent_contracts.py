@@ -11,9 +11,8 @@ from contextlib import closing
 from pathlib import Path
 
 from tianji_agent.memory.contracts import GeometryMeasurement, valid_product_creation
-from tianji_agent.memory.measurements import CollisionMeasurementRequired, collision_models
+from tianji_agent.memory.measurements import CollisionMeasurementRequired, GeometryState, collision_models
 from tianji_agent.memory.references import bound_identity_coverage_source
-from tianji_agent.memory.spatial import SpatialMemory
 from tianji_agent.orchestration.visual_contracts import check_request
 from tianji_agent.perception.errors import VisualDecisionError
 from tianji_agent.robot.transfer_receipts import valid_delivery_receipt
@@ -44,7 +43,7 @@ def database_history(path):
         return [(rev, str(key), json.loads(raw)) for rev, key, raw in rows]
 
 
-def scene_inputs(decision, states, spatial, frames, identities):
+def scene_inputs(decision, states, geometry, frames, identities):
     """Read original timestamps from each measurement's exposure, never from a later scene."""
     frame = decision['observation_id']
     identity = identities.get(frame)
@@ -70,7 +69,7 @@ def scene_inputs(decision, states, spatial, frames, identities):
             return 'measurement_source_mismatch'
         row['geometry_reference'] = {**ref, 'capture_time_s': stamp}
     try:
-        models = collision_models(active, spatial.lifecycle(), frame=frame, generation=generation)
+        models = collision_models(active, geometry, frame=frame, generation=generation)
     except CollisionMeasurementRequired as exc:
         return exc.code + '/' + ','.join(sorted(set(exc.details['reasons'].values())))
     except ValueError as exc:
@@ -127,7 +126,7 @@ def review(run, state_dir, contracts):
     if result['run_id'] != identifier or not identifier.isalnum():
         raise ValueError('experiment_identity_mismatch')
     history = database_history(state_dir / identifier / 'object-memory.sqlite3')
-    states, revisions, spatial = {}, 0, SpatialMemory()
+    states, revisions, geometry = {}, 0, GeometryState()
     frames, identities, releases = {}, {}, {}
     final_rows = {key: row for _, key, row in history}
     deliveries = {receipt['release_feedback_id']: receipt for _, _, row in history
@@ -275,9 +274,9 @@ def review(run, state_dir, contracts):
             for revision, key, row in history[revisions:version]:
                 changes.append({'revision': revision, 'entity_id': key, 'state': row, 'previous': states.get(key)})
                 states[key] = row
-            spatial.synchronize_database(changes)
+            geometry.apply(changes)
             revisions = version
-            status = scene_inputs(decision, states, spatial, frames, identities)
+            status = scene_inputs(decision, states, geometry, frames, identities)
             counts['map_' + status] += 1
             if status not in ('current', 'with_retained', 'no_bound_request'):
                 reasons['map/' + status] += 1

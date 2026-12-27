@@ -201,8 +201,9 @@ all required effects are verified. Reuse the current review answer. No second sc
 
 COLLISION SCENE
 Use update_scene for the single collision scene. Never supply a map type, camera or scene token.
-- After observe_scene(scene or next_input), update_scene(bind_target=false) provides measured
-  geometry for selection or initial motion. The first scene needs measured instances.
+- Selection and source checks require current measurements, without a collision map.
+  Use observe_scene alone for these steps. Publish an unbound scene for actual empty-hand
+  planning only. A missing or invalid obstacle measurement prevents publication.
 - For a named pickup use update_scene(bind_target=true) after identify_target and destination
   binding. It requires a current measured target and can bind an existing layer without re-fusion.
 - Every update requires a Responses survey of the current synchronized triplet. Reuse the same
@@ -239,9 +240,10 @@ Choose the transfer entry from the evidence available on its incoming path.
 Every source selector also needs its exact instruction_quote, e.g. “桌面上” in “把桌面上的黑色物体放到右侧盒子”.
 Use selection_order=visual for free choice unless the user explicitly orders target_refs or spatial execution. For explicit spatial order, rank all visible matching source instances by current horizontal center in the calibrated head frame, even when a count is requested. Use easier exposed access only for visual order; initial proposal order is never a fixed execution queue. New database objects
 may become inputs. After removing one obstruction, evaluate the next current scene again.
-After observe_map_v1 or next_input_map_v1 and select_target, call transfer_from_observation_v1.
-It starts at identify_target using the caller's measured scene. After grounding a named input without a survey,
-or after verify_unpack has visually bound a new product, single_arm_transfer_v1 uses the current verified frame and boxes for its pickup measurement.
+For selection use observe_scene then select_target. Pass a measured selection to task1 when
+required, otherwise to transfer_from_observation_v1. Each transfer binds its own collision scene.
+Use single_arm_transfer_v1 for a named input without a pickup measurement or for a newly verified
+product. It measures the pickup using the current frame and its confirmed boxes.
 The same execution arm must cover BOTH source
 and the bound destination region. choose_arm locks the arm. Stop if no single arm covers both.
 Endpoint screening does not prove a loaded path exists. Never add a graph retry or change a confirmed target.
@@ -336,14 +338,14 @@ WHEN TO RETURN
   Do not repeat a completed review after the final return.
   For a phase change into task1, call it before bind_next_transfer clears the prior receipt.
 Preserve the initial pickup view until grasp.
-For another fixed input use next_input_map_v1 then transfer_from_observation_v1.
+For another fixed input use observe_scene(analysis_scope=next_input) then the required transfer.
 For a collection use select_target. Close all stages of one input, including any requested product
 delivery, before check_remaining_inputs. A count of one needs no loop. Wire success and empty for
 each selection and census. Only success establishes more_inputs. For the next task1, route success
-through return_observe_v1 before next_input_map_v1. Then select_target and iterate. Count and
+through return_observe_v1 before observe_scene(analysis_scope=next_input). Then select_target and iterate. Count and
 fixed IDs use receipts. All needs a localized match to continue or a covered EMPTY_CONFIRMED
 survey with zero matches to finish. Check the source independently of placement. For task1, leave
-delivered packages in the scene and exclude them from the source count. On empty skip the next pickup map.
+delivered packages in the scene and exclude them from the source count. On empty skip the next pickup measurement.
 If a later phase remains, call bind_next_transfer when the phase settles. Only after the entire task
 has settled call verify_task_completion -> return_observe_v1 -> success. The root checks the
 ledger and actual final feedback. With no physical action and already at observation, go straight

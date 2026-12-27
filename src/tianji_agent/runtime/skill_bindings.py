@@ -87,7 +87,7 @@ class ObservationMotionArguments(BaseModel):
 class UpdateSceneArguments(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     bind_target: bool = Field(default=False, description=(
-        'Bind the currently measured pickup target for grasp planning. Leave false for selection or empty-hand motion.'))
+        'Bind the currently measured pickup target for grasp planning. Leave false for an unbound scene for empty-hand motion.'))
 
 
 def register_skills(controller):
@@ -101,7 +101,7 @@ def register_skills(controller):
     bind('identify_target', TargetArguments, partial(transfer.identify_target, controller))
     bind('identify_destination', DestinationArguments, partial(transfer.identify_destination, controller))
     bind('choose_arm', ArmArguments, partial(transfer.choose_arm, controller))
-    bind('update_scene', UpdateSceneArguments, controller._update_scene)
+    bind('update_scene', UpdateSceneArguments, controller.publish_scene)
     bind('generate_grasps', NoArguments, partial(transfer.generate_grasps, controller))
     bind('filter_grasp_poses', NoArguments, partial(transfer.filter_grasp_poses, controller))
     bind('plan_grasp', NoArguments, partial(transfer.plan_grasp, controller))

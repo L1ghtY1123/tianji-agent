@@ -1,6 +1,6 @@
 # 从任务指令到动作验收
 
-[主图配置](../../config/task-graphs/graphs.json) · [子图模板](../../config/task-graphs/subgraphs.json) · [技能绑定](../../src/tianji_agent/runtime/skill_bindings.py) · [视觉调用](../../src/tianji_agent/orchestration/visual_contracts.py) · [离线回放](../reports/2026-12/agent-architecture-replay.md)
+[主图配置](../../config/task-graphs/graphs.json) · [子图模板](../../config/task-graphs/subgraphs.json) · [技能绑定](../../src/tianji_agent/runtime/skill_bindings.py) · [视觉调用](../../src/tianji_agent/orchestration/visual_contracts.py) · [离线回放](../reports/2026-12/agent-architecture-replay.md) · [同帧重建和缺测阻断](../reports/2026-12/scene-contract-replay.md)
 
 ## 1. Agent 控制流
 
@@ -53,9 +53,9 @@ flowchart TD
     A["ground_task"] -->|single_transfer · 36| B["single_arm_transfer_v1"]
     B --> C["verify_placement"]
     C --> V["verify_task_completion"]
-    A -->|task1_transfer · 42 或 unpack_all_to_right · 82| P{"实测已在观测位？"}
+    A -->|task1_transfer · 42 或 unpack_all_to_right · 77| P{"实测已在观测位？"}
     P -->|否| Q["observe_map_v1 → move_to_observe"]
-    P -->|是| S["observe_map_v1"]
+    P -->|是| S["observe_scene · 仅提交取件测量"]
     Q --> S
     S --> T{"select_target"}
     T -->|单件为空| F["失败"]
@@ -67,7 +67,7 @@ flowchart TD
     X --> Y["single_arm_transfer_v1 · 产物入右盒"]
     Y --> Z["verify_placement · 验收黑件"]
     Z --> L{"check_remaining_inputs"}
-    L -->|还有输入| N["return_observe_v1 → next_input_map_v1"]
+    L -->|还有输入| N["return_observe_v1 → observe_scene · next_input"]
     N --> T
     L -->|来源已空| V
     V --> R["return_observe_v1"]
@@ -85,7 +85,7 @@ flowchart TD
 flowchart TD
     A["ground_task_v1"] --> G["ground_task"]
     B["observe_map_v1 / next_input_map_v1"] --> C["observe_scene · 当前 / 下一件"]
-    C --> D["update_scene · 未选定抓取对象"]
+    C --> D["update_scene · 显式需要未绑定场景"]
     E["single_arm_transfer_v1"] --> I["observe_scene"]
     I --> J["transfer_from_observation_v1"]
     K["task1 · 已有观测且位于观测位"] --> L["identify_target → identify_destination"]
@@ -135,7 +135,9 @@ flowchart TD
     R --> V["SAM3 · 保留各可见视角掩码<br/>指定相机深度测量"]
     V --> K["精确 CAD + FoundationPose<br/>实测 OBB / 桌面 cuboid"]
     K --> DB["MemoryManager.commit_observation<br/>事务提交并同步版本"]
-    DB --> A{"scene_input<br/>检查全部活动实体"}
+    DB -->|取件观测| I["选件 → 核对来源与目的地"]
+    I -->|即将使用碰撞几何| A{"scene_input<br/>检查全部活动实体"}
+    DB -->|已确认需要空手移动| A
     A -->|位置已失效、失联或缺测| X["拒绝新发布，按授权重测或停止"]
     A -->|完整清单| P["update_scene · 核对请求、版本、绑定"]
     P -->|同帧有效| T["复用或仅绑定本帧目标"]
@@ -150,7 +152,8 @@ flowchart TD
     E --> L
     L --> C["核对实际层、覆盖、来源、数据库版本"]
     T --> C
-    C --> B["scene_token → 规划绑定 → Base 派发"]
+    C -->|覆盖或绑定不符| X
+    C -->|通过| B["scene_token → 独立核对计划绑定、关节与挂载 → Base 派发"]
 ```
 
 每次新建只依赖**一个已提交的数据库版本和一次有效观测**。没有父图输入。复用的是仍有效的实体测量和同帧已发布结果。工作区可复用已分配内存，历史匿名体素不会作为下一次建图的输入。因此，未入实体库且本帧头部看不见的遮挡物无法由这条匿名通道保留。
@@ -165,7 +168,9 @@ flowchart TD
 
 **测量与去重。** 普通实例和桌面使用头部 3。只有 task1 从左盒取粉件用左腕 2 测 OBB 并供 GraspGen。指定视角深度至少 30 个有效点、覆盖率至少 50%，FoundationPose 至少 33 点。指定相机的测量不合格时不切换。OBB 和桌面按各自局部轴向外 20 mm 清理匿名体素，物体自身的尺寸保持实测值。实心 CAD 处理实体及距真实三角面 20 mm 内的带。敞口盒按壁和底清理，远离它们的独立物体仍占用空间。
 
-**复用与失效。** [空间投影](../../src/tianji_agent/memory/spatial.py)检查世界、采集、控制代次、请求绑定、几何与数据库版本。`global` 重建，`select` 只给同一有效测量中可见的目标绑定，`reuse` 要求绑定也相同。已装载的运动计划还须通过目标、臂、目的地、参数和实测起点检查。历史数据库状态本身不能授权运动。
+**复用与失效。** [实体记忆](../../src/tianji_agent/memory/measurements.py)从已提交记录计算几何变化。支撑关系单独更新不改变测量版本。新曝光、位置变化、模型或有效清单变化要求重新核对。[空间记忆](../../src/tianji_agent/memory/spatial.py)检查世界、采集、控制代次、请求绑定、完整几何和版本。新建核对当前提交版本，复用或仅绑定保留原构建版本，同时记录本次已核对的版本。请求期间版本改变则拒收。`global` 重建，`select` 只给同一有效测量中可见的目标绑定，`reuse` 要求绑定也相同。已装载的运动计划还须通过目标、臂、目的地、参数和实测起点检查。历史数据库状态本身不能授权运动。
+
+**搬运交接。** 通过 `collision_scene` 和 `scene_updated` 双重核验后，搬运层才结束上件临时交接。抓取和放置独立规划，连续搬运共用同一份已绑定的场景。验握并挂载后带载规划临时移除本件原位副本。放置及上撤沿用已规划路径，完成后解除挂载。后续空手运动另核对动作后的证据。回放只将有成功回执的有效组装快照列为阶段，绑定、复用与阻断归到对应调用。
 
 **服务端入口。** 独立算法仓库 `algorithms/curobov2fast/robot_service/src/curobov2fast_robot_service/` 下，`semantic_transport.py` 核验传输与静止采集，`hybrid_mapping.py` 组装模型，`workspace_mapping.py` 处理匿名层，`collision_mapping.py` 计算碰撞层边界与预览。Agent 不导入这些实现。
 
@@ -180,9 +185,11 @@ flowchart LR
     T --> C["captures / instance_masks"]
     E --> R["object_changes · 单调版本"]
     R -->|提交后| P["ObjectMemory · 实体投影"]
-    R -->|提交后| Q["SpatialMemory · 版本与失效"]
-    P --> L["scene_input"]
+    R -->|提交后| Q["GeometryState · 测量版本与位置失效"]
+    P --> L["scene_input · 单一提交版本"]
     Q --> L
+    Q -->|变更 ID 与版本| S["SpatialMemory · 已发布场景与覆盖"]
+    L -->|清单和来源| S
     C --> A["历史视觉参考"]
     H --> A
 ```

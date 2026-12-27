@@ -1,10 +1,10 @@
 """One experiment's physical facts and their versioned collision projection."""
 from copy import deepcopy
 
-from .contracts import ObjectOperation, ObjectRetirement, ProductRegistration
+from .contracts import CollisionLifecycle, ObjectOperation, ObjectRetirement, ProductRegistration
 from .database import ObjectDatabase
 from .deliveries import completed_deliveries, delivery_support
-from .measurements import collision_models, measurement_reference, observation_update, table_reference
+from .measurements import GeometryState, collision_models, measurement_reference, observation_update, table_reference
 from .references import bound_identity_coverage_source
 from .objects import ObjectMemory, restored_object_record
 from .registration import ObjectRegistrar
@@ -20,6 +20,7 @@ class MemoryManager:
         self._database = database
         self._on_invalidated = on_invalidated
         self.objects = ObjectMemory()
+        self.geometry = GeometryState()
         self._measurement = None
         self.collision = SpatialMemory()
         self._registrar = ObjectRegistrar(database)
@@ -44,17 +45,26 @@ class MemoryManager:
         self.synchronize()
 
     def synchronize(self):
-        self._committed(self._database.changes_since(self.collision.database_revision))
+        self._committed(self._database.changes_since(self.geometry.database_revision))
 
     def _committed(self, changes):
         """Both projections consume the very same committed rows, including retirements."""
         world = self._registrar.world_key
         latest = {row['entity_id']: row['state'] for row in changes
-                  if row['revision'] > self.collision.database_revision and row['state'].get('world_key') == world}
+                  if row['revision'] > self.geometry.database_revision and row['state'].get('world_key') == world}
         if latest:
             self.objects.restore(tuple(restored_object_record({**state, 'id': key}) for key, state in latest.items()))
-        self.collision.synchronize_database(changes, world_key=world)
-        if self.collision.refresh_required and self._on_invalidated:
+        changed = self.geometry.apply(changes, world_key=world)
+        self.collision.synchronize(self.geometry.database_revision, changed)
+        if changed and self._on_invalidated:
+            self._on_invalidated()
+
+    def invalidate_position(self, identifier):
+        """A failed pickup can displace the item without providing a new measurement."""
+        self.geometry.moved.add(identifier)
+        self.geometry.revision += 1
+        self.collision.invalidate([identifier])
+        if self._on_invalidated:
             self._on_invalidated()
 
     def active_entities(self):
@@ -186,10 +196,11 @@ class MemoryManager:
         key = self._measurement_key(observation)
         # A new head exposure changes anonymous occupancy even when every named object is occluded.
         if key != self._measurement and not self.collision.refresh_required:
-            self.collision.invalidate([], physical=False)
+            self.collision.invalidate()
             if self._on_invalidated:
                 self._on_invalidated()
         self._measurement = key
+        return update.visible_ids
 
     def record_operation(self, operation: ObjectOperation):
         proposed = deepcopy(self.objects)
@@ -228,10 +239,9 @@ class MemoryManager:
             self._database.store_capture(capture)
             return self._database.register_product(registration.event_key, registration.attributes)
 
-    @staticmethod
-    def _measurement_key(observation):
+    def _measurement_key(self, observation):
         evidence = observation['visual_identity']['evidence']
-        return (observation['generation'], observation['observation_id'],
+        return (self.geometry.revision, observation['generation'], observation['observation_id'],
                 evidence['request_hash'], evidence['association_digest'])
 
     def has_measurement(self, observation):
@@ -244,7 +254,7 @@ class MemoryManager:
         self.synchronize()
         if not self.has_measurement(observation):
             raise ValueError('scene_requires_committed_responses_observation')
-        revision = self.collision.database_revision
+        revision = self.geometry.database_revision
         active = self.active_entities()
         frame = observation['observation_id']
         samples = {obj['id']: obj for obj in observation['objects'] if obj['kind'] != 'marker'}
@@ -253,7 +263,8 @@ class MemoryManager:
         current_tables = observation['demo_tables']['tables']
         if current_tables.keys() - {key for key, row in active.items() if row['kind'] == 'table'}:
             raise ValueError('collision_observation_table_mismatch')
-        models = collision_models(active, self.collision.lifecycle(), frame=frame, generation=observation['generation'])
+        models = collision_models(active, self.geometry, frame=frame, generation=observation['generation'],
+                                  missing_evidence=observation['visual_identity'].get('missing_geometry'))
         for key, source in models['geometry_sources'].items():
             source['mask_cameras'] = sorted(k for k, v in observation['views'].items() if key in v['identity_masks'])
             stored = active[key]['geometry_reference']
@@ -265,5 +276,9 @@ class MemoryManager:
                 sample = samples.get(key)
                 if source['current'] != bool(sample) or (sample and stored != measurement_reference(sample, observation)):
                     raise ValueError('collision_geometry_not_committed_to_database:' + key)
-        self.collision.require_entities({obj['id'] for obj in models['geometry_objects']})
-        return {**observation, **models, 'scene_entities': active, 'database_revision': revision}
+        lifecycle = CollisionLifecycle(
+            required_entity_ids=sorted(obj['id'] for obj in models['geometry_objects']),
+            changed_by_operation_ids=sorted(self.geometry.moved),
+            retired_entity_ids=sorted(self.geometry.retired), lost_entity_ids=sorted(self.geometry.lost))
+        return {**observation, **models, 'scene_entities': active, 'database_revision': revision,
+                'mapping_lifecycle': lifecycle.model_dump(mode='json', exclude_none=True)}

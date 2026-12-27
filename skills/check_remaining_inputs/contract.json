@@ -30,7 +30,7 @@
   "repeatable": true,
   "captures_observation": true,
   "invalidates_observation": false,
-  "capability": "Use root receipts for ids/count. For all, a localized match can establish presence even with incomplete coverage. Empty requires complete coverage, zero matches and no missing known inputs. Only success permits next_input_map_v1. Route empty to completion. Missing source evidence uses the authorized observation recovery.",
+  "capability": "Use root receipts for ids/count. For all, a localized match can establish presence even with incomplete coverage. Empty requires complete coverage, zero matches and no missing known inputs. Only success permits observe_scene with analysis_scope=next_input. Counting and selection need no collision scene. Route empty to completion. Missing source evidence uses the authorized observation recovery.",
   "requires_after": {
     "place_execution_completed": {
       "release_verified": true,

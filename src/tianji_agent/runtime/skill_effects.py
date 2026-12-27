@@ -26,7 +26,8 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
         if name == 'roles_bound':
             return controller.task_spec is not None and state['facts'].get('task_grounded')
         if name == 'scene_observed':
-            return current(scene) and not scene.get('return_motion') and controller.memory.has_measurement(scene)
+            return (current(scene) and not scene.get('return_motion') and controller.memory.has_measurement(scene)
+                    and context.get('capture_epochs', {}).get(scene['observation_id']) == controller.observation_epoch)
         if name == 'recovery_bound':
             scope = context.get('recovery_view') or {}
             trigger = state['current_step'].get('trigger') or {}
@@ -70,7 +71,9 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
             return bool(target and current(scene) and any(o['id'] == target for o in scene.get('objects', ())))
         if name == 'source_matched':
             proof = record.get('observed_support') or {}
-            return current(proof) and bound(proof) and (not proof.get('requested_source_id') or proof.get('status') == 'yes')
+            request = scene.get('visual_identity', {}).get('evidence', {}).get('request_hash')
+            return bool(request and proof.get('request_hash') == request and current(proof) and bound(proof)
+                        and (not proof.get('requested_source_id') or proof.get('status') == 'yes'))
         if name == 'destination_bound':
             destination = state.get('destination_id')
             return bool(destination and record.get('destination_id') == destination and context.get('destination'))
@@ -124,13 +127,16 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
             return controller.memory.collision.motion_scene_ready(generation)
         if name == 'scene_updated':
             published = controller.memory.collision.scene
-            if (not current(published) or result.get('scene_token') != published.get('scene_token')
+            if (not current(published) or not value('instance_measurement')
+                    or result.get('scene_token') != published.get('scene_token')
+                    or published.get('validated_database_revision') != controller.memory.revision
                     or published.get('mapping_world') != scene.get('mapping_world')):
                 return False
             bind = state['current_step']['arguments'].get('bind_target')
             travel = scene.get('return_motion')
             if not travel:
-                return controller.memory.collision.instance_scene_ready(scene, target_id=target if bind else None)
+                return bool((not bind or value('target_measured') and value('source_matched'))
+                            and controller.memory.collision.instance_scene_ready(scene, target_id=target if bind else None))
             from ..robot_skills.return_pose import observation_motion_scene_ready
 
             return bool(not bind and value('collision_scene')

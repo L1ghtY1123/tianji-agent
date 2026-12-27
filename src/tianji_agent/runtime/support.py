@@ -188,38 +188,17 @@ def task_source_proofs(context, identifier, task, entities, *, observed=None, in
     return status, list(checked.values())
 
 
-def recovery_table_observation(observation, identifier):
-    """Measure current support for recovery without comparing it to the parent map."""
-    from ..perception.geometry.surfaces import fit_objects_table
-    from ..perception.errors import PerceptionError
-    from ..perception.geometry.support_geometry import current_table_surface
-    from ..perception.instances.image_masks import mask_box
-
-    tables = observation.get('demo_tables', {}).get('tables', {})
-    prior = tables.get(identifier)
-    if not prior or current_table_surface(observation, identifier):
-        return observation
-    frame, generation = observation['observation_id'], observation['generation']
-    entity = observation.get('scene_entities', {}).get(identifier, {})
-    if prior.get('measurement_generation') != generation or entity.get('reference_observation_id') != frame:
-        return observation
-    camera = '3'
-    view = observation.get('views', {}).get(camera, {})
-    masks = view.get('identity_masks', {})
-    mask, robot = masks.get(identifier), view.get('robot_mask')
-    if (view.get('frame_id') != frame or view.get('robot_generation') != generation
-            or mask is None or robot is None or not np.any(mask)):
-        return observation
-    excluded = ~np.asarray(mask, dtype=bool) | np.asarray(robot, dtype=bool)
-    for other, pixels in masks.items():
-        if other != identifier:
-            excluded |= pixels
-    try:
-        fresh = fit_objects_table(view, mask_box(mask), excluded)
-    except (KeyError, ValueError, PerceptionError):
-        return observation
-    fresh.update(measurement_observation_id=frame, measurement_generation=generation, surface_height_camera_id=camera)
-    return {**observation, 'demo_tables': {**observation['demo_tables'], 'tables': {**tables, identifier: fresh}}}
+def pickup_table(evidence, identifier, entities):
+    """Select a measurement input only. Pickup authorization is checked against the completed survey."""
+    rows, ids = _bound_groups(evidence)
+    for group, target in ids.items():
+        if target != identifier:
+            continue
+        link = rows[group].get('support') or {}
+        support = ids.get(link.get('group'))
+        if link.get('relation') == 'on' and entities.get(support, {}).get('kind') == 'table':
+            return support
+    return None
 
 
 def check_task_source(controller, context, identifier, task, entities):
@@ -291,14 +270,6 @@ def check_task_source(controller, context, identifier, task, entities):
                 'target_id': identifier, 'status': 'unknown', 'observation_id': observation['observation_id'],
                 'required_camera_id': '2', 'camera_selection': selection,
                 'message': 'task1 取件只能使用左腕相机 2 测得的粉件几何。'})
-    if recovery and primary.get('source_kind') == 'table':
-        fresh = recovery_table_observation(observation, primary['source_id'])
-        if fresh is not observation:
-            controller.record_object_observation(context, fresh)
-            for key in ('observation', 'scene_observation', 'objects_observation'):
-                snapshot = context.get(key) or {}
-                if all(snapshot.get(k) == observation[k] for k in ('observation_id', 'generation')):
-                    snapshot['demo_tables'] = deepcopy(fresh['demo_tables'])
     if record is None or not primary['source_id']:
         return primary
     if recovery:

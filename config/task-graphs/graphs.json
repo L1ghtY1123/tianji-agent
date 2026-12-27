@@ -124,7 +124,7 @@
         {"type": "router", "id": "initial_pose", "rule": "observation_pose", "condition": "observation_pose_ready", "choices": []},
         {"type": "subgraph", "id": "prepare_map", "subgraph_id": "SurveyScope"},
         {"type": "skill", "id": "prepare_pose", "skill": "move_to_observe", "arguments": {}},
-        {"type": "subgraph", "id": "Survey", "subgraph_id": "SurveyScope"},
+        {"type": "skill", "id": "Survey", "skill": "observe_scene", "arguments": {"capture_mode": "reuse_current"}},
         {"type": "skill", "id": "Select", "skill": "select_target", "arguments": {}},
         {"type": "subgraph", "id": "Transfer", "subgraph_id": "task1"},
         {"type": "skill", "id": "Review", "skill": "verify_placement", "arguments": {}},
@@ -233,7 +233,7 @@
         {"type": "router", "id": "initial_pose", "rule": "observation_pose", "condition": "observation_pose_ready", "choices": []},
         {"type": "subgraph", "id": "prepare_map", "subgraph_id": "initial_map"},
         {"type": "skill", "id": "prepare_pose", "skill": "move_to_observe", "arguments": {}},
-        {"type": "subgraph", "id": "survey", "subgraph_id": "initial_map"},
+        {"type": "skill", "id": "survey", "skill": "observe_scene", "arguments": {"capture_mode": "reuse_current"}},
         {"type": "skill", "id": "select", "skill": "select_target", "arguments": {}},
         {"type": "subgraph", "id": "stage", "subgraph_id": "task1"},
         {"type": "skill", "id": "review_stage", "skill": "verify_placement", "arguments": {}},
@@ -243,7 +243,7 @@
         {"type": "skill", "id": "review_delivery", "skill": "verify_placement", "arguments": {}},
         {"type": "skill", "id": "remaining", "skill": "check_remaining_inputs", "arguments": {}},
         {"type": "subgraph", "id": "return_next", "subgraph_id": "return_pose"},
-        {"type": "subgraph", "id": "next_map", "subgraph_id": "next_survey"},
+        {"type": "skill", "id": "next_map", "skill": "observe_scene", "arguments": {"capture_mode": "reuse_current", "analysis_scope": "next_input"}},
         {"type": "skill", "id": "verify", "skill": "verify_task_completion", "arguments": {}},
         {"type": "subgraph", "id": "return_final", "subgraph_id": "return_pose"},
         {
@@ -264,7 +264,6 @@
           "template": "single_arm_transfer_v1",
           "arguments": {"target_id": "$product", "destination_id": "s3", "destination_kind": "container", "release_mode": "container_release"}
         },
-        {"id": "next_survey", "template": "next_input_map_v1", "arguments": {}},
         {"id": "return_pose", "template": "return_observe_v1", "arguments": {}}
       ],
       "entry": "ground",

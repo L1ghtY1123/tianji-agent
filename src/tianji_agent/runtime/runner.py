@@ -414,6 +414,8 @@ class Runner:
         grounded = self.state['facts'].get('task_grounded', False)
         capture_ready = self.state['facts'].get('capture_ready', False)
         initial_capture = self.state['facts'].get('initial_capture', False)
+        if context.get('pending_transfer'):
+            retained.update({k: context[k] for k in ('release_receipt', 'place_verification', 'place_retreat_feedback') if k in context})
         context.clear()
         context.update(retained)
         self.state.update(target_id=None, destination_id=None, arm=None, verification=None,
@@ -426,12 +428,10 @@ class Runner:
             destination_ready=self.state['task'] == 'grasp', collection_task=collection,
             task_grounded=grounded, capture_ready=capture_ready, initial_capture=initial_capture)
         self.state['facts']['observed'] = bool(context.get('observation'))
-        map_current = self.memory.collision.instance_scene_ready(context.get('observation'))
-        self.state['facts']['observation_map_ready'] = map_current
         self.state['arm'] = self.task_progress.bound_arm()
         self.state['facts']['arm_selected'] = self.state['arm'] is not None
         self.state['facts'].update(transfer_pending=bool(context.get('pending_transfer')),
-                                  scene_available=map_current)
+                                   scene_available=False, observation_map_ready=False)
 
     async def _run(self, run_id, initial):
         raise NotImplementedError("Use the Responses program runner")
@@ -644,8 +644,8 @@ class Runner:
         from .memory import perception_motion_context
 
         hint = {"kind": "any", "color": "any",
-                'cad_motion_context': perception_motion_context(self.memory.objects, self.memory.collision)}
-        hint['invalid_geometry_ids'] = self.memory.collision.lifecycle()['changed_by_operation_ids']
+                'cad_motion_context': perception_motion_context(self.memory.objects, self.memory.geometry.moved)}
+        hint['invalid_geometry_ids'] = sorted(self.memory.geometry.moved)
         hint['grounded_observation'] = context.get('grounded_observation')
         has_instance_memory = bool(self.memory.objects.observation_id)
         if has_instance_memory:
@@ -678,23 +678,12 @@ class Runner:
             declared = set(self.memory.objects.entities()) | set(observation.get('scene_entities', {}))
             if len(set(identifiers)) != len(identifiers) or not set(identifiers) <= declared:
                 raise PerceptionError('visual_identity_invalid_ids')
-            surveyed = observation.get('visual_identity', {}).get('evidence', {}).get('searched_ids')
-            observation['mapping_unresolved'] = [
-                {'previous_id': identifier, 'status': 'unseen', 'candidates': [],
-                 'reason': 'known_collision_entity_not_observed'}
-                for identifier, entity in self.memory.objects.entities().items()
-                if entity.get('status', 'active') == 'active' and 'collision' in entity.get('roles', ()) and entity.get('kind') != 'table'
-                and identifier not in identifiers and (surveyed is None or identifier in surveyed)]
-            observation['mapping_unresolved'].extend(
-                {**candidate, 'status': 'unbound', 'reason': 'unbound_obstacle_without_head_depth'}
-                for candidate in observation['visual_identity'].get('unassociated_candidates', ())
-                if candidate['kind'] != 'table' and not candidate['measured_head_depth'])
         from ..planning.place.layout import identify_placement_regions
 
         identify_placement_regions(observation)
         full_survey = camera_ids is None or purpose in {'scene', 'geometry', 'return_motion'}
         if full_survey and self.task_progress is not None:
-            self.record_object_observation(context, observation)
+            visible_ids = self.record_object_observation(context, observation)
         context["observation"] = observation
         self.state['facts']['source_support_current'] = False
         self.state['facts'].update(scene_ready=False, scene_available=False, observation_map_ready=False,
@@ -708,7 +697,6 @@ class Runner:
                 # A return survey updates physical facts without changing the accepted task ledger.
                 if purpose != 'return_motion':
                     self.task_progress.register_entities(self.memory.objects.entities())
-                    visible_ids = {obj['id'] for obj in observation['objects']}
                     self.task_progress.observe(visible_ids, observation['observation_id'],
                         searched_ids=visual_identity.get('evidence', {}).get('searched_ids'))
                     membership = {key: value for key, value in visual_identity.get('membership', {}).items()
@@ -802,112 +790,79 @@ class Runner:
                 and scene["observation_id"] != context["observation"]["observation_id"]):
             raise ValueError("scene_observation_stale")
 
-    def _delivery_reference_frame(self, context):
-        # The opening event or pre-policy image must precede the current review frame.
-        returned = context.get('delivery_view') or {}
-        if returned.get('processed_input_id'):
-            records = self.task_progress.records
-            root = records.get(returned['processed_input_id'], {})
-            child = records.get(root.get('output_entity_id'), {})
-            proof = child.get('creation_evidence') or {}
-            if (proof.get('input_entity_id') == returned['processed_input_id']
-                    and proof.get('process_id') == returned.get('process_id')
-                    and proof.get('observation_id') == returned.get('review_observation_id')
-                    and proof.get('request_hash') == returned.get('request_hash')):
-                return proof['before_observation_id']
-            return None
-        frame = (context.get('post_place_capture') or {}).get('release_sample_id')
-        return frame if frame and frame == returned.get('release_id') else None
-
-    def _check_mapping_frame(self, context, observation):
-        """Check the capture chain for the requested map."""
-
-        frame = observation.get('observation_id')
-        if (not frame or frame != (context.get('latest_capture') or {}).get('observation_id')
-                or context.get('capture_epochs', {}).get(frame) != self.observation_epoch):
-            raise ValueError('collision_mapping_capture_stale')
-        returned = context.get('delivery_view') or {}
-        next_input = bool(returned.get('next_capture_id') == frame)
-        reference = self._delivery_reference_frame(context)
-        if next_input and (returned.get('epoch') != self.observation_epoch
-                           or returned.get('generation') != observation.get('generation')
-                           or not reference or reference == frame):
-            raise ValueError('collision_mapping_return_evidence_stale')
-
-    async def publish_scene(self, context, *, bind_target=False):
-        if context.get('holding') or self.holding_state is not None:
-            raise ValueError('grasp_scene_requires_empty_hands')
-        observation = self.memory.scene_input(context["observation"])
+    async def publish_scene(self, inputs, *, bind_target):
+        """Resolve one committed input. No task selection, handoff or motion effects here."""
         from ..memory.contracts import CollisionUpdate
         from ..planning.observation_motion import collision_mapping_scope
 
+        observation = inputs['observation']
+        target_id = inputs['target_id'] if bind_target else None
+        feedback = await asyncio.to_thread(self.simulation.joint_feedback, self.state['generation'])
+        strategy, pose = collision_mapping_scope(observation, feedback)
         self.check_generation()
-        if observation.get('generation') != self.state['generation']:
-            raise ValueError('collision_mapping_capture_generation_changed')
-        scene = self.memory.collision.scene
-        database_revision = observation['database_revision']
+        spatial = self.memory.collision
+        scene = spatial.scene
         exclusion_state = 'selected' if bind_target else 'observation'
-        target_id = self.state.get('target_id') if bind_target else None
-        operation, reason = self.memory.collision.mapping_operation(
-            observation, exclusion_state=exclusion_state, target_id=target_id)
-        self._check_mapping_frame(context, observation)
+        operation, reason = spatial.mapping_operation(observation, exclusion_state=exclusion_state, target_id=target_id)
         self.emit('collision_scene_decision', '碰撞场景复用与更新依据', {
             'operation': operation, 'reason': reason, 'observation_id': observation['observation_id'],
             'request_hash': observation['visual_identity']['evidence']['request_hash'],
-            'skill': 'update_scene', 'bind_target': bind_target,
+            'skill': 'update_scene', 'bind_target': target_id is not None,
             'camera_ids': sorted(observation['views']),
-            'generation': observation['generation'], 'database_revision': self.memory.collision.database_revision,
+            'generation': observation['generation'], 'database_revision': observation['database_revision'],
+            'source_database_revision': scene.get('database_revision') if operation != 'global' else None,
             'scene_token': scene.get('scene_token') if operation != 'global' else None,
             'exclusion_state': exclusion_state, 'target_id': target_id})
-        if operation == 'reuse':
-            self.state['facts'].update(scene_available=True, scene_ready=bind_target,
-                                       observation_map_ready=self.memory.collision.instance_scene_ready(observation))
-            return scene
-        if operation == 'select':
-            selected = await self.call_algorithm(self.algorithms.select_observed_target, scene, observation, target_id)
+        snapshot = None
+        if operation != 'reuse':
+            spatial.invalidate()
+            if operation == 'select':
+                candidate = await self.call_algorithm(self.algorithms.select_observed_target, scene, observation, target_id)
+            else:
+                lifecycle = {**observation['mapping_lifecycle'], **CollisionUpdate.model_validate(strategy).model_dump(),
+                             'invalidated_entity_ids': sorted(spatial.invalidated_ids),
+                             'mapping_world': observation['mapping_world']}
+                settings = {**inputs['planning_settings'], 'observation': pose['reference_joints_rad']}
+                candidate = await self.call_algorithm(self.algorithms.build_scene,
+                    {**observation, 'mapping_lifecycle': lifecycle}, target_id,
+                    planning_settings=settings, exclusion_state=exclusion_state)
+                snapshot = candidate.pop('collision_snapshot', None)
+            feedback = await asyncio.to_thread(self.simulation.joint_feedback, self.state['generation'])
+            collision_mapping_scope(observation, feedback)
             self.check_generation()
-            if self.state.get('target_id') != target_id or context['observation']['observation_id'] != observation['observation_id']:
-                raise ValueError('collision_selection_target_changed')
             self.memory.synchronize()
-            self.memory.collision.select_observed_target(selected, observation, source_token=scene['scene_token'],
-                                                       database_revision=database_revision)
-            self.emit('collision_target_selected', '复用同帧碰撞图并绑定抓取目标', {
-                'target_id': target_id, 'observation_id': observation['observation_id'],
-                'source_scene_token': scene['scene_token'], 'scene_token': selected['scene_token']})
-            return self._finish_scene(context, observation, selected, exclusion_state, replacing_scene=True)
-        feedback = await asyncio.to_thread(self.simulation.joint_feedback, self.state['generation'])
-        strategy, pose = collision_mapping_scope(observation, feedback)
-        self.memory.collision.request_update(CollisionUpdate.model_validate(strategy))
-        self.state['mapping_strategy'] = {**strategy, 'pose_evidence': pose}
-        replacing_scene = bool(self.memory.collision.scene)
-        mapping_observation = {**observation, 'mapping_lifecycle': self.memory.collision.lifecycle()}
-        if observation.get('mapping_world'):
-            mapping_observation['mapping_lifecycle']['mapping_world'] = observation['mapping_world']
-        self.memory.collision.invalidate([])
-        mapping_settings = {**context['planning_settings'], 'observation': pose['reference_joints_rad']}
-        published_scene = await self.call_algorithm(
-            self.algorithms.build_scene, mapping_observation, target_id,
-            planning_settings=mapping_settings, exclusion_state=exclusion_state)
-        feedback = await asyncio.to_thread(self.simulation.joint_feedback, self.state['generation'])
-        self._check_mapping_frame(context, observation)
-        collision_mapping_scope(observation, feedback)
-        self.check_generation()
-        snapshot = published_scene.pop('collision_snapshot', None)
-        from .memory import freeze_scene_observation
-
-        frozen_observation = freeze_scene_observation(observation)
-        self.memory.synchronize()
-        self.memory.collision.accept_publication(published_scene, observation, exclusion_state=exclusion_state,
-                                               database_revision=database_revision)
-        context['scene_observation'] = frozen_observation
+            if not self.memory.has_measurement(observation):
+                raise ValueError('scene_requires_committed_responses_observation')
+            coverage = spatial.accept_publication(candidate, observation, target_id=target_id,
+                source_token=scene['scene_token'] if operation == 'select' else None)
+            if not coverage['objects_complete']:
+                return self._incomplete_scene(observation, coverage)
+        published_scene = spatial.scene
+        self.state['mapping_strategy'] = {**strategy, 'pose_evidence': pose, 'operation': operation}
+        evidence = {
+            'scene_token': published_scene['scene_token'], 'exclusion_state': exclusion_state,
+            'selected_instance_id': published_scene.get('target_id') if exclusion_state in ('selected', 'held') else None,
+            'excluded_instance_id': next(iter(published_scene.get('excluded_object_ids', ())), None),
+            'camera_ids': sorted(observation['views']),
+            'observed_instance_ids': [item['id'] for item in observation['objects']],
+            'database_revision': published_scene['database_revision'],
+            'validated_database_revision': observation['database_revision'], 'operation': operation,
+            'source_scene_token': scene.get('scene_token') if operation != 'global' else None,
+            'request_hash': published_scene['request_hash'],
+            'geometry_sources': copy.deepcopy(observation['geometry_sources']),
+            'table_cache': copy.deepcopy(published_scene.get('mapping_diagnostics', {}).get('table_cache', {})),
+            'object_layers': copy.deepcopy(published_scene.get('object_layers', {})),
+            'coverage': copy.deepcopy(published_scene.get('coverage', {})),
+            'mapping_strategy': copy.deepcopy(published_scene.get('mapping_strategy', {})),
+            'missing_geometry': copy.deepcopy(observation['visual_identity'].get('missing_geometry', {}))}
         if snapshot is not None and self.experiment is not None:
-            if any(snapshot.get(key) != self.memory.collision.scene.get(key)
+            if any(snapshot.get(key) != published_scene.get(key)
                    for key in ('scene_token', 'observation_id', 'generation')):
                 snapshot = {'status': 'unavailable', 'reason': 'collision_snapshot_binding_mismatch'}
-            lifecycle = self.memory.collision.lifecycle()
+            lifecycle = observation['mapping_lifecycle']
             stage_context = {
                 'skill': 'update_scene', 'policy_node': copy.deepcopy(self.state.get('active_policy_node', {})),
-                'scope': lifecycle['requested_scope'], 'reason': lifecycle['scope_reason'], 'pose_evidence': pose,
+                'scope': strategy['requested_scope'], 'reason': strategy['scope_reason'], 'pose_evidence': pose,
                 'entity_ids': copy.deepcopy(lifecycle.get('required_entity_ids', [])),
                 'retired_entity_ids': copy.deepcopy(lifecycle.get('retired_entity_ids', [])),
                 'lost_entity_ids': copy.deepcopy(lifecycle.get('lost_entity_ids', [])),
@@ -915,78 +870,47 @@ class Runner:
                 'selected_instance_id': published_scene.get('target_id') if exclusion_state in ('selected', 'held') else None,
                 'excluded_instance_id': next(iter(published_scene.get('excluded_object_ids', ())), None),
                 'request_hash': observation['visual_identity']['evidence']['request_hash'],
-                'database_revision': database_revision,
+                'database_revision': observation['database_revision'],
                 'geometry_sources': observation['geometry_sources'],
                 'world_semantics': 'committed_geometry_and_current_head',
                 'object_labels': {key: value.get('description') or value.get('kind') or key
-                                  for key, value in self.memory.objects.entities().items()}
-                                  if self.task_progress else {}}
+                                  for key, value in observation['scene_entities'].items()}}
             snapshot['stage_context'] = stage_context
+        return {**published_scene, 'scene_evidence': evidence, 'collision_snapshot': snapshot}
+
+    def archive_scene(self, result, evidence, snapshot):
+        if evidence['operation'] == 'select':
+            self.emit('collision_target_selected', '复用同帧碰撞图并绑定抓取目标', {
+                'target_id': result['target_id'], 'observation_id': result['observation_id'],
+                'source_scene_token': evidence['source_scene_token'], 'scene_token': result['scene_token']})
+        if snapshot is not None and self.experiment is not None:
+            stage_context = snapshot['stage_context']
             artifact = self.experiment.collision_scene(f'collision/stage-{len(self.events) + 1:05d}', snapshot)
             self.emit('collision_scene_archived', '空间记忆快照', {
                 'snapshot_artifact': artifact, 'status': snapshot.get('status'),
-                'scene_token': self.memory.collision.motion_binding.get('scene_token'),
-                'observation_id': self.memory.collision.scene.get('observation_id'),
-                'exclusion_state': exclusion_state, 'stage_context': stage_context,
-                'target_id': self.state.get('target_id')})
-        return self._finish_scene(context, observation, published_scene, exclusion_state, replacing_scene)
+                'scene_token': result['scene_token'],
+                'observation_id': result['observation_id'],
+                'exclusion_state': result['exclusion_state'], 'stage_context': stage_context,
+                'target_id': result.get('target_id')})
 
-    def _finish_scene(self, context, observation, published_scene, exclusion_state, replacing_scene):
-        table_cache = self.memory.collision.scene.get('mapping_diagnostics', {}).get('table_cache', {})
-        self.state['scene_evidence'] = {
-            'scene_token': self.memory.collision.motion_binding.get('scene_token'), 'exclusion_state': exclusion_state,
-            'selected_instance_id': published_scene.get('target_id') if exclusion_state in ('selected', 'held') else None,
-            'excluded_instance_id': next(iter(published_scene.get('excluded_object_ids', ())), None),
-            'camera_ids': sorted(observation['views']),
-            'observed_instance_ids': [item['id'] for item in observation['objects']],
-            'database_revision': published_scene['database_revision'], 'request_hash': published_scene['request_hash'],
-            'geometry_sources': copy.deepcopy(observation['geometry_sources']),
-            'table_cache': copy.deepcopy(table_cache),
-            'object_layers': copy.deepcopy(self.memory.collision.scene.get('object_layers', {})),
-            'coverage': copy.deepcopy(self.memory.collision.scene.get('coverage', {})),
-            'mapping_strategy': copy.deepcopy(self.memory.collision.scene.get('mapping_strategy', {})),
-            'association_unresolved': copy.deepcopy(observation.get('mapping_unresolved', []))}
-        if exclusion_state != 'observation':
-            # A new pickup map consumes the previous handoff. Its receipt remains in the task ledger.
-            for key in ('pending_transfer', 'delivery_view', 'post_place_capture'):
-                context.pop(key, None)
-            self.state['facts']['transfer_pending'] = False
-        complete = not self.memory.collision.refresh_required
-        self.state['facts'].update(scene_available=complete,
-                                  observation_map_ready=self.memory.collision.instance_scene_ready(observation),
-                                  scene_ready=complete and exclusion_state == 'selected')
-        for name in ("plan", "place_plan", "place_plan_observation_id"):
-            context.pop(name, None)
-        self.state["facts"].update(grasp_plan_ready=False, place_plan_ready=False)
-        if replacing_scene and not context.get("holding"):
-            if context.get('grasps_observation_id') != observation['observation_id']:
-                context.pop('generated_grasps', None)
-                context.pop('grasps', None)
-                context.pop('grasp_sampling_input', None)
-                self.state['facts'].update(grasp_candidates_generated=False, grasps_ready=False)
-            bound_arm = self.task_progress.bound_arm() if self.task_progress else None
-            self.state["facts"].update(arms_evaluated=False, arm_selected=bound_arm is not None)
-            self.state.update(arm=bound_arm, planning_attempts=[])
-        if not complete:
-            coverage = self.memory.collision.scene.get('coverage', {})
-            missing = coverage.get('missing_entity_ids', [])
-            stale = coverage.get('stale_entity_ids', [])
-            unpublished = self.memory.collision.lifecycle()['invalidated_entity_ids']
-            workspace = coverage['workspace_environment_enabled']
-            return {**self.memory.collision.scene, 'success': False, 'status': 'unknown',
-                    'reason': 'collision_objects_incomplete', 'details': {
-                        'component': 'perception_mapping', 'observation_id': observation['observation_id'],
-                        'missing_entity_ids': missing, 'stale_entity_ids': stale, 'unpublished_entity_ids': unpublished,
-                        'known_facts': [] if workspace else ['头部深度环境碰撞层缺失或未启用'],
-                        'diagnostic_checks': [{'name': 'current_objects_geometry',
-                            'question': '必要物体和匿名环境是否都有已启用且有效的碰撞层？',
-                            'status': 'unknown', 'actual': {'missing': missing, 'stale': stale,
-                                'unpublished': unpublished, 'workspace_environment_enabled': workspace},
-                            'expected': {'missing': [], 'stale': [], 'unpublished': [], 'workspace_environment_enabled': True}}],
-                        'sam3_queries': [{key: query[key] for key in
-                            ('camera_id', 'prompt', 'candidate_count', 'candidate_scores', 'status') if key in query}
-                            for query in observation.get('sam3_queries', [])]}}
-        return self.memory.collision.scene
+    def _incomplete_scene(self, observation, coverage):
+        missing = coverage.get('missing_entity_ids', [])
+        stale = coverage.get('stale_entity_ids', [])
+        unpublished = sorted(self.memory.collision.invalidated_ids)
+        workspace = coverage['workspace_environment_enabled']
+        return {'success': False, 'status': 'unknown',
+                'reason': 'collision_objects_incomplete', 'details': {
+                    'component': 'perception_mapping', 'observation_id': observation['observation_id'],
+                    'missing_entity_ids': missing, 'stale_entity_ids': stale, 'unpublished_entity_ids': unpublished,
+                    'known_facts': [] if workspace else ['头部深度环境碰撞层缺失或未启用'],
+                    'diagnostic_checks': [{'name': 'current_objects_geometry',
+                        'question': '必要物体和匿名环境是否都有已启用且有效的碰撞层？',
+                        'status': 'unknown', 'actual': {'missing': missing, 'stale': stale,
+                            'unpublished': unpublished, 'workspace_environment_enabled': workspace},
+                        'expected': {'missing': [], 'stale': [], 'unpublished': [], 'workspace_environment_enabled': True}}],
+                    'sam3_queries': [{key: query[key] for key in
+                        ('camera_id', 'prompt', 'candidate_count', 'candidate_scores', 'status') if key in query}
+                        for query in observation.get('sam3_queries', [])]}}
 
     @staticmethod
     def offset_pose(pose, axis, distance, in_tool_frame):
@@ -1601,7 +1525,7 @@ class Runner:
             movement = {'movements': results, 'moving_arms': list(moving_arms),
                         'already_at_observation_pose': already_at_pose}
             view = await finish_observation_return(self, context, poses, movement)
-            self.memory.collision.invalidate([])
+            self.memory.collision.invalidate()
         finally:
             self.state["arm"] = original_arm
         for key in ("grasps", "plan"):

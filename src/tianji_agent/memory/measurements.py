@@ -8,6 +8,50 @@ from .objects import restored_object_record
 from .references import bound_identity_coverage_source
 
 
+class GeometryState:
+    """Track the validity of measured positions independently of any published scene."""
+
+    def __init__(self):
+        self.database_revision = 0
+        self.revision = 0
+        self.moved = set()
+        self.retired = set()
+        self.lost = set()
+
+    def apply(self, changes, *, world_key=None):
+        geometry_fields = ('kind', 'status', 'asset_id', 'geometry_policy',
+                           'last_motion_receipt', 'transport_status', 'container_entry', 'input_entity_id', 'output_entity_id')
+        changed = set()
+        for change in changes:
+            if change['revision'] <= self.database_revision:
+                continue
+            self.database_revision = change['revision']
+            identifier, state = change['entity_id'], change['state']
+            if world_key is not None and state.get('world_key') != world_key:
+                continue
+            previous = change['previous'] or {}
+            status = state.get('status')
+            if status in {'consumed', 'removed'}:
+                self.retired.add(identifier)
+            if status == 'lost':
+                self.lost.add(identifier)
+            else:
+                self.lost.discard(identifier)
+            if state.get('kind') == 'marker' and previous.get('status', 'active') == status:
+                continue
+            geometry = state.get('geometry_reference')
+            previous_geometry = previous.get('geometry_reference')
+            if geometry != previous_geometry or any(previous.get(key) != state.get(key) for key in geometry_fields):
+                changed.add(identifier)
+            if status != 'active' or geometry and geometry != previous_geometry:
+                self.moved.discard(identifier)
+            elif previous_geometry and not geometry:
+                self.moved.add(identifier)
+        if changed:
+            self.revision += 1
+        return changed
+
+
 def measurement_reference(measured, observation):
     """Persist the pose/source fingerprint; raw RGBD and masks stay in their database tables."""
     import hashlib
@@ -89,17 +133,17 @@ def measured_position(obj):
 class CollisionMeasurementRequired(ValueError):
     code = 'collision_measurement_required'
 
-    def __init__(self, frame, reasons):
+    def __init__(self, frame, reasons, evidence):
         super().__init__(self.code + ':' + ','.join(sorted(reasons)))
         self.details = {'status': 'unknown', 'observation_id': frame,
-                        'missing_entity_ids': sorted(reasons), 'reasons': reasons}
+                        'missing_entity_ids': sorted(reasons), 'reasons': reasons,
+                        'measurement_evidence': {key: value for key, value in evidence.items() if key in reasons}}
 
 
-def collision_models(active, lifecycle, *, frame, generation):
+def collision_models(active, state, *, frame, generation, missing_evidence=None):
     """Project one committed object revision into measured obstacles without reading images or a live scene."""
     geometry_objects, tables, sources = [], {}, {}
-    moved = set(lifecycle['changed_by_operation_ids'])
-    missing = {key: 'tracking_lost' for key in lifecycle['lost_entity_ids']}
+    missing = {key: 'tracking_lost' for key in state.lost}
     for key, row in active.items():
         if row['kind'] == 'marker':
             continue
@@ -112,7 +156,7 @@ def collision_models(active, lifecycle, *, frame, generation):
         if stored['generation'] != generation:
             raise ValueError('collision_measurement_generation_mismatch:' + key)
         current = stored['observation_id'] == frame
-        if key in moved:
+        if key in state.moved:
             missing[key] = 'position_invalidated'
             continue
         if row['kind'] == 'table':
@@ -135,7 +179,7 @@ def collision_models(active, lifecycle, *, frame, generation):
                         'current': current, 'visibility': row['visibility'],
                         **{k: stored[k] for k in ('observation_id', 'generation', 'camera_id', 'capture_time_s')}}
     if missing:
-        raise CollisionMeasurementRequired(frame, missing)
+        raise CollisionMeasurementRequired(frame, missing, missing_evidence or {})
     primary = next(iter(tables), None)
     return {'geometry_sources': sources, 'geometry_objects': geometry_objects,
             'demo_tables': {'tables': tables, 'primary_table_id': primary,
