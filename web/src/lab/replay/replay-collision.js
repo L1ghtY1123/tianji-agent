@@ -61,7 +61,11 @@ function layerSource(layer, context, snapshot) {
   const frame = layer.observation_id ?? source?.observation_id;
   if (!frame || !snapshot.observation_id) return '';
   const camera = {'3': '头部', '2': '左腕', '1': '右腕'}[layer.camera_id ?? source?.camera_id];
-  return [frame === snapshot.observation_id ? '本帧' : '历史', camera].filter(Boolean).join(' · ');
+  const origin = frame === snapshot.observation_id ? '本帧'
+    : source?.tracking_lost ? '跟踪丢失，沿用历史'
+    : source?.position_invalidated ? '移动后未重测，沿用历史' : '历史';
+  const revision = source?.measurement_revision;
+  return [origin, camera, revision && `v${revision}`].filter(Boolean).join(' · ');
 }
 
 export function createReplay(panel, events, load) {

@@ -255,19 +255,20 @@ class MemoryManager:
         if not self.has_measurement(observation):
             raise ValueError('scene_requires_committed_responses_observation')
         revision = self.geometry.database_revision
-        active = self.active_entities()
+        records = self.objects.entities()
+        active = {key for key, row in records.items() if row['status'] == 'active'}
         frame = observation['observation_id']
         samples = {obj['id']: obj for obj in observation['objects'] if obj['kind'] != 'marker'}
-        if len(samples) != sum(obj['kind'] != 'marker' for obj in observation['objects']) or samples.keys() - active.keys():
+        if len(samples) != sum(obj['kind'] != 'marker' for obj in observation['objects']) or samples.keys() - active:
             raise ValueError('collision_observation_instance_mismatch')
         current_tables = observation['demo_tables']['tables']
-        if current_tables.keys() - {key for key, row in active.items() if row['kind'] == 'table'}:
+        if current_tables.keys() - {key for key in active if records[key]['kind'] == 'table'}:
             raise ValueError('collision_observation_table_mismatch')
-        models = collision_models(active, self.geometry, frame=frame, generation=observation['generation'],
+        models = collision_models(records, self.geometry, frame=frame, generation=observation['generation'],
                                   missing_evidence=observation['visual_identity'].get('missing_geometry'))
         for key, source in models['geometry_sources'].items():
             source['mask_cameras'] = sorted(k for k, v in observation['views'].items() if key in v['identity_masks'])
-            stored = active[key]['geometry_reference']
+            stored = records[key].get('geometry_reference')
             if source['geometry'] == 'cuboid':
                 if (key in current_tables and stored != table_reference(current_tables[key])
                         or source['current'] and key not in current_tables):
@@ -278,7 +279,6 @@ class MemoryManager:
                     raise ValueError('collision_geometry_not_committed_to_database:' + key)
         lifecycle = CollisionLifecycle(
             required_entity_ids=sorted(obj['id'] for obj in models['geometry_objects']),
-            changed_by_operation_ids=sorted(self.geometry.moved),
-            retired_entity_ids=sorted(self.geometry.retired), lost_entity_ids=sorted(self.geometry.lost))
-        return {**observation, **models, 'scene_entities': active, 'database_revision': revision,
+            retired_entity_ids=sorted(self.geometry.retired))
+        return {**observation, **models, 'scene_entities': records, 'database_revision': revision,
                 'mapping_lifecycle': lifecycle.model_dump(mode='json', exclude_none=True)}

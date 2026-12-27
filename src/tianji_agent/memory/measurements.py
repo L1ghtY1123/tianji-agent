@@ -9,11 +9,12 @@ from .references import bound_identity_coverage_source
 
 
 class GeometryState:
-    """Track the validity of measured positions independently of any published scene."""
+    """Project committed measurements by permanent ID, independently of live pose validity."""
 
     def __init__(self):
         self.database_revision = 0
         self.revision = 0
+        self.latest: dict[str, tuple[int, dict]] = {}
         self.moved = set()
         self.retired = set()
         self.lost = set()
@@ -33,6 +34,7 @@ class GeometryState:
             status = state.get('status')
             if status in {'consumed', 'removed'}:
                 self.retired.add(identifier)
+                self.latest.pop(identifier, None)
             if status == 'lost':
                 self.lost.add(identifier)
             else:
@@ -41,9 +43,13 @@ class GeometryState:
                 continue
             geometry = state.get('geometry_reference')
             previous_geometry = previous.get('geometry_reference')
+            # A motion can invalidate a pickup pose. Only a measurement replaces an obstacle.
+            measured = geometry and geometry != previous_geometry
+            if measured and identifier not in self.retired:
+                self.latest[identifier] = (change['revision'], deepcopy(geometry))
             if geometry != previous_geometry or any(previous.get(key) != state.get(key) for key in geometry_fields):
                 changed.add(identifier)
-            if status != 'active' or geometry and geometry != previous_geometry:
+            if status != 'active' or measured:
                 self.moved.discard(identifier)
             elif previous_geometry and not geometry:
                 self.moved.add(identifier)
@@ -140,43 +146,40 @@ class CollisionMeasurementRequired(ValueError):
                         'measurement_evidence': {key: value for key, value in evidence.items() if key in reasons}}
 
 
-def collision_models(active, state, *, frame, generation, missing_evidence=None):
-    """Project one committed object revision into measured obstacles without reading images or a live scene."""
+def collision_models(entities, state, *, frame, generation, missing_evidence=None):
+    """Use each remaining instance's last measurement, including occluded and moved objects."""
     geometry_objects, tables, sources = [], {}, {}
-    missing = {key: 'tracking_lost' for key in state.lost}
-    for key, row in active.items():
-        if row['kind'] == 'marker':
+    missing = {}
+    for key, row in entities.items():
+        if row['kind'] == 'marker' or row['status'] in {'removed', 'consumed'}:
             continue
-        stored = row.get('geometry_reference')
-        if not stored:
-            invalidated = (row.get('last_motion_receipt') or row.get('processing_history')
-                           or row.get('transport_status') == 'position_unconfirmed')
-            missing[key] = 'position_invalidated' if invalidated else 'unmeasured'
+        if key not in state.latest:
+            missing[key] = 'tracking_lost' if row['status'] == 'lost' else 'unmeasured'
             continue
+        revision, stored = state.latest[key]
         if stored['generation'] != generation:
             raise ValueError('collision_measurement_generation_mismatch:' + key)
         current = stored['observation_id'] == frame
-        if key in state.moved:
-            missing[key] = 'position_invalidated'
-            continue
         if row['kind'] == 'table':
-            tables[key] = stored['table']
+            tables[key] = deepcopy(stored['table'])
             kind = 'cuboid'
         else:
-            kind = 'cad' if row.get('asset_id') else 'obb'
+            kind = 'cad' if stored.get('cad') else 'obb'
             geometry = stored.get(kind)
             if (not geometry or geometry.get('instance_id') != key
                     or any(geometry.get(k) != stored[k] for k in ('observation_id', 'generation'))
                     or (kind == 'cad' and geometry['asset_id'] != row['asset_id'])):
                 raise ValueError('collision_model_binding_mismatch:' + key)
-            geometry_objects.append({'id': key, 'kind': row['kind'], kind: geometry,
+            geometry_objects.append({'id': key, 'kind': row['kind'], kind: deepcopy(geometry),
                 **({'geometry_type': 'obb'} if kind == 'obb' else {}),
                 **{k: stored[k] for k in ('observation_id', 'generation', 'camera_id', 'capture_time_s')}})
         proposal = row.get('current_identity_proposal') or {}
         boxes = proposal.get('boxes', {}) if proposal.get('observation_id') == frame else {}
         sources[key] = {'box_cameras': sorted(boxes),
-                        'geometry': kind, 'asset_id': row.get('asset_id'), 'asset_source': row.get('asset_source'),
-                        'current': current, 'visibility': row['visibility'],
+                        'geometry': kind, 'asset_id': row.get('asset_id') if kind == 'cad' else None,
+                        'asset_source': row.get('asset_source') if kind == 'cad' else None,
+                        'current': current, 'visibility': row['visibility'], 'measurement_revision': revision,
+                        'position_invalidated': key in state.moved, 'tracking_lost': row['status'] == 'lost',
                         **{k: stored[k] for k in ('observation_id', 'generation', 'camera_id', 'capture_time_s')}}
     if missing:
         raise CollisionMeasurementRequired(frame, missing, missing_evidence or {})

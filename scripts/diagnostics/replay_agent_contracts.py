@@ -54,11 +54,7 @@ def scene_inputs(decision, states, geometry, frames, identities):
                                             'visual_identity': identity})
             or decision['request_hash'] != identity['evidence']['request_hash']):
         return 'unconfirmed_association'
-    active = {key: dict(row) for key, row in states.items() if row['status'] == 'active'}
-    for row in active.values():
-        ref = row.get('geometry_reference')
-        if not ref:
-            continue
+    for _, ref in geometry.latest.values():
         origin = frames.get(ref['observation_id'])
         if not origin or ref['camera_id'] not in origin['views']:
             return 'missing_measurement_frame'
@@ -67,9 +63,9 @@ def scene_inputs(decision, states, geometry, frames, identities):
         if (stamp is None or view['frame_id'] != ref['observation_id']
                 or view['robot_generation'] != ref['generation'] or ref.get('capture_time_s', stamp) != stamp):
             return 'measurement_source_mismatch'
-        row['geometry_reference'] = {**ref, 'capture_time_s': stamp}
+        ref.setdefault('capture_time_s', stamp)
     try:
-        models = collision_models(active, geometry, frame=frame, generation=generation)
+        models = collision_models(states, geometry, frame=frame, generation=generation)
     except CollisionMeasurementRequired as exc:
         return exc.code + '/' + ','.join(sorted(set(exc.details['reasons'].values())))
     except ValueError as exc:

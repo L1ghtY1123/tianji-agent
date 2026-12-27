@@ -1,5 +1,8 @@
 """Name the missing visual evidence. Infrastructure errors are handled by their owner."""
 
+from ..perception.errors import instance_measurement_gap
+
+
 VISUAL_GAPS = {
     'visibility': {
         'required_initial_subject_not_visible', 'initial_subject_unconfirmed',
@@ -16,9 +19,7 @@ VISUAL_GAPS = {
     'object_geometry': {
         'task_target_geometry_unknown', 'current_target_geometry_required', 'ranked_target_not_measured',
         'perception_depth_insufficient', 'local_object_depth_missing', 'grasp_view_has_insufficient_mask_points',
-        'instance_visible_depth_insufficient', 'instance_visible_depth_insufficient_above_support',
-        'cad_pose_visible_depth_insufficient', 'associated_mask_depth_components_disagree',
-        'obb_footprint_unobservable', 'obb_requires_measured_surface',
+        'cad_pose_visible_depth_insufficient', 'obb_requires_measured_surface',
         'object_obb_layer_unavailable', 'object_requires_current_measured_obb', 'invalid_obb_dimensions',
         'measured_object_geometry_required', 'current_spatial_bounds_missing',
         'source_distance_unmeasured', 'grasp_view_changed', 'registration_requires_measured_view',
@@ -53,12 +54,8 @@ def observation_gap(evidence):
         code = reason.partition(':')[0]
     if code == 'collision_measurement_required' and 'tracking_lost' in details.get('reasons', {}).values():
         return None
-    if code == 'cad_pose_estimation_failed':
-        # The same outer exception carries missing depth, GPU pressure, HTTP failures and registry errors.
-        inner = reason.split(':', 2)
-        if len(inner) > 1 and inner[1].strip() == 'insufficient_depth':
-            return 'object_geometry'
-        return None
+    if instance_measurement_gap(reason if code == 'cad_pose_estimation_failed' else code):
+        return 'object_geometry'
     if code == 'task_completion_unconfirmed':
         required = [c for c in details.get('diagnostic_checks', ()) if c.get('required')]
         pending = [c for c in required if c.get('status') != c.get('expected_status', 'yes')]

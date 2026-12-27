@@ -20,7 +20,7 @@ from .geometry.cameras import deproject_pixels, deproject_view
 from .geometry.object_surface import first_voxel_indices as _first_voxel_indices
 from ..task_graph.grounding import with_declared_color
 from .geometry.object_obb import bind_object_obb
-from .errors import PerceptionError
+from .errors import PerceptionError, instance_measurement_gap
 from .geometry.robot_surface import own_robot_surface_pixels
 from .geometry.table_markers import detect_table_markers
 
@@ -583,6 +583,7 @@ class Perception:
         geometry_timing['filters_wall_s'] = time.monotonic() - filter_started
         geometry_timing['filters_thread_cpu_s'] = time.thread_time() - geometry_cpu_started
         objects = list(markers)
+        measurement_errors = {}
         for group in groups:
             try:
                 object_started, object_cpu_started = time.monotonic(), time.thread_time()
@@ -631,9 +632,10 @@ class Perception:
                 except ValueError as error:
                     raise PerceptionError(str(error)) from error
             except PerceptionError as error:
-                if str(error).startswith("instance_visible_depth_insufficient"):
-                    continue  # Semantic objects remains; map publication rejects missing geometry.
-                raise
+                if not instance_measurement_gap(str(error)):
+                    raise
+                measurement_errors[group[0]['entity_id']] = str(error)
+                continue
             geometry_timing['objects'].append(object_timing)
             objects.append(instance)
             for entry in group:
@@ -641,6 +643,8 @@ class Perception:
                     views[entry["camera_id"]]["instance_masks"][instance["id"]] = _readonly(entry["mask"])
                 views[entry["camera_id"]]["identity_masks"][instance["id"]] = _readonly(entry.get("raw_identity_mask", entry["silhouette_mask"]))
         missing = unmeasured_instances(entities, objects, grounded, views)
+        for key in missing.keys() & measurement_errors.keys():
+            missing[key]['measurement_error'] = measurement_errors[key]
         visual_result['missing_geometry_ids'] = list(missing)
         visual_result['missing_geometry'] = missing
 

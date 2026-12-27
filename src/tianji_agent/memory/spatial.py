@@ -152,6 +152,9 @@ class SpatialMemory:
         lifecycle = observation['mapping_lifecycle']
         required = set(lifecycle['required_entity_ids'])
         tables = observation['demo_tables']['tables']
+        references = {obj['id']: obj for obj in observation['geometry_objects']}
+        references.update({key: {**observation['geometry_sources'][key], 'table': table}
+                           for key, table in tables.items()})
         expected = {'semantic_instance::' + key: key for key in required}
         expected.update({'semantic_table::' + key: key for key in tables})
         active = set(scene.get('collision_object_ids', ()))
@@ -169,7 +172,7 @@ class SpatialMemory:
             if layer.get('enabled') is not True:
                 missing.add(key)
                 continue
-            reference = observation['scene_entities'][key]['geometry_reference']
+            reference = references[key]
             if layer.get('instance_id') != key or not matches_geometry(layer, reference):
                 raise ValueError('collision_model_binding_mismatch:' + key)
             if key in required:

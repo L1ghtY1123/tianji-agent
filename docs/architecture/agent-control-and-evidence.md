@@ -1,6 +1,6 @@
 # 从任务指令到动作验收
 
-[主图配置](../../config/task-graphs/graphs.json) · [子图模板](../../config/task-graphs/subgraphs.json) · [技能绑定](../../src/tianji_agent/runtime/skill_bindings.py) · [视觉调用](../../src/tianji_agent/orchestration/visual_contracts.py) · [离线回放](../reports/2026-12/agent-architecture-replay.md) · [同帧重建和缺测阻断](../reports/2026-12/scene-contract-replay.md)
+[主图配置](../../config/task-graphs/graphs.json) · [子图模板](../../config/task-graphs/subgraphs.json) · [技能绑定](../../src/tianji_agent/runtime/skill_bindings.py) · [视觉调用](../../src/tianji_agent/orchestration/visual_contracts.py) · [离线回放](../reports/2026-12/agent-architecture-replay.md) · [同帧复用和缺测装配](../reports/2026-12/scene-contract-replay.md)
 
 ## 1. Agent 控制流
 
@@ -130,16 +130,22 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    S["调用方需要避障或绑定抓取目标"] --> O["observe_scene<br/>有效同帧复用，否则按权限同步采集"]
+    S{"下一步需要 cuRobo 避障规划？"} -->|否| Z["按技能契约执行，不建图"]
+    S -->|是| O["observe_scene<br/>有效同帧复用，否则按权限同步采集"]
     O --> R["三路 RGB · Responses<br/>实例分组、历史 ID、直接支撑、按需验收"]
     R --> V["SAM3 · 保留各可见视角掩码<br/>指定相机深度测量"]
     V --> K["精确 CAD + FoundationPose<br/>实测 OBB / 桌面 cuboid"]
     K --> DB["MemoryManager.commit_observation<br/>事务提交并同步版本"]
     DB -->|取件观测| I["选件 → 核对来源与目的地"]
-    I -->|即将使用碰撞几何| A{"scene_input<br/>检查全部活动实体"}
-    DB -->|已确认需要空手移动| A
-    A -->|位置已失效、失联或缺测| X["拒绝新发布，按授权重测或停止"]
-    A -->|完整清单| P["update_scene · 核对请求、版本、绑定"]
+    I -->|抓放规划| A["遍历本实验永久 ID，跳过已移除或消耗的实体"]
+    DB -->|空手回位、让位或拆包就位| A
+    A --> B{"本帧成功建立实体？"}
+    B -->|是| N["取新实体"]
+    B -->|否| H0{"数据库有该 ID 的历史实体？"}
+    H0 -->|有| H1["取最近一次成功测量<br/>沿用原位姿、相机和时间，仅供避障"]
+    H0 -->|从未建成| X["保留缺口，按授权补测或停止"]
+    H1 --> P["update_scene · 完整清单、版本和用途"]
+    N --> P
     P -->|同帧有效| T["复用或仅绑定本帧目标"]
     P -->|新建| Q["组装本次请求<br/>实体清单与本帧掩码分别传输"]
     O -->|本帧深度、标定、曝光关节| Q
@@ -153,16 +159,16 @@ flowchart TD
     L --> C["核对实际层、覆盖、来源、数据库版本"]
     T --> C
     C -->|覆盖或绑定不符| X
-    C -->|通过| B["scene_token → 独立核对计划绑定、关节与挂载 → Base 派发"]
+    C -->|通过| F["scene_token → cuRobo 规划 → 核对绑定、关节与挂载 → Base 派发"]
 ```
 
-每次新建只依赖**一个已提交的数据库版本和一次有效观测**。没有父图输入。复用的是仍有效的实体测量和同帧已发布结果。工作区可复用已分配内存，历史匿名体素不会作为下一次建图的输入。因此，未入实体库且本帧头部看不见的遮挡物无法由这条匿名通道保留。
+每次新建只依赖**一个已提交的数据库版本和一次有效观测**。没有父图输入。每个永久 ID 使用最近一次成功建立的实体。移动会撤销当前操作位姿，避障几何仍随原测量保留。工作区可复用已分配内存，历史匿名体素不会作为下一次建图的输入。因此，未入实体库且本帧头部看不见的遮挡物无法由这条匿名通道保留。
 
 | 情况 | 具名层 | 本帧掩码和时间 |
 |---|---|---|
 | 本帧新测 | 采用已提交的实测物体或桌面 | 当前帧、指定相机和曝光时间 |
-| 遮挡，未移动，原测量有效 | 沿用原模型与位姿，可避障，不能冒充当前抓取目标 | 保留原帧和时间。没有当前掩码就留空 |
-| 动过、加工中、位置失效或失联 | 保留操作与身份历史。缺有效几何时阻止新发布 | 等有效测量或经证实的退出事件 |
+| 遮挡、只见残片、移动后未重测或失去跟踪 | 取最近一次成功测量的模型与位姿，仅作避障 | 保留原帧、相机、时间和测量版本。不提交该 ID 的几何掩码 |
+| 从未建成过必要实体 | 报告缺少的 ID 和观测依据 | 根据观测授权补测或停止 |
 | 已交付仍在工作区 | 仍可按原 ID 关联，不计本轮余件 | 回执证明交付，当前位姿另需测量 |
 | 已确认移出工作区或作为输入被消耗 | 从活动清单退出，历史可查 | 退出依据绑定回执与视觉证据 |
 
@@ -185,7 +191,7 @@ flowchart LR
     T --> C["captures / instance_masks"]
     E --> R["object_changes · 单调版本"]
     R -->|提交后| P["ObjectMemory · 实体投影"]
-    R -->|提交后| Q["GeometryState · 测量版本与位置失效"]
+    R -->|提交后| Q["GeometryState · 各 ID 最近实体与独立的操作位姿状态"]
     P --> L["scene_input · 单一提交版本"]
     Q --> L
     Q -->|变更 ID 与版本| S["SpatialMemory · 已发布场景与覆盖"]
@@ -200,7 +206,7 @@ flowchart LR
 |---|---|---|
 | 增 | `commit_grounding`、`commit_observation`、`register_product` | 登记器分配 ID，`creation_key` 唯一。加工产物新建 ID，同时登记来源 ID 和加工回执 |
 | 删 | `record_delivery_observation`、`register_product` | 逻辑退出。后续同一会话、晚于交付的观测须证明交付点清晰为空且本件已离开工作区才记 `removed`。加工验收后输入记 `consumed`。保留历史，不物理删除。不以漏检、已交付或任务结束代替退出证据 |
-| 改 | `commit_observation`、`record_operation`、`record_release`、`record_missing_inputs` | 更新已确认的框、直接支撑、几何、可见性、操作与释放证据。未见仅记录 `unseen`。动作使位置失效后撤销旧引用。`lost` 阻止无依据的建图 |
+| 改 | `commit_observation`、`record_operation`、`record_release`、`record_missing_inputs` | 更新已确认的框、直接支撑、几何、可见性、操作与释放证据。未见仅记录 `unseen`。动作使操作位姿失效。`GeometryState.latest` 保留最近的实体和原提交版本，`lost` 不等于离场 |
 | 查 | `active_entities`、`reference`、`scene_input`、`revision` | 分别读取活动身份、历史参考、建图输入与已提交版本。底层 `get`、`entities`、`events`、`changes_since`、`identity_archive` 和 `head_camera` 用于按 ID、范围、版本和采集追溯 |
 
 `history` 以实体与事件键去重。实体插入和更新触发 `object_changes`。只有事务提交后两份内存投影才消费同一批变更。`captures` 的元数据包含场景事实，掩码单独存储。事后回放保留当时版本。执行层缓存只在仍能对应已提交测量时显示位置。

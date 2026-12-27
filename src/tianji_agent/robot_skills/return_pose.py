@@ -50,7 +50,7 @@ def observation_motion_scene_ready(context, *, collision):
                 and latest.get('observation_id') == frame and scene['generation'] == receipt['generation']
                 and proof.get('receipt_id') == receipt['receipt_id'] and proof.get('target_id') == target
                 and proof.get('observation_id') == frame and proof.get('request_hash') == scene['request_hash']
-                and obstacle.get('status') == 'observed' and obstacle.get('last_observation_id') == frame
+                and obstacle.get('status') in {'observed', 'retained'}
                 and delivery_support_is_mapped(receipt, scene))
 
 

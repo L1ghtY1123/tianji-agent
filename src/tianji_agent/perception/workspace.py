@@ -154,10 +154,10 @@ class WorkspacePerception(Perception):
             measured = (identifier not in hint['grounded_observation']['head_fragments']
                         and dated.get('observation_id') == frame and mask is not None
                         and np.count_nonzero(mask & view['valid_depth']) >= 100)
-            if (previous and previous['surface_height_camera_id'] == '3'
-                    and previous['measurement_generation'] == capture['generation']
-                    and identifier not in hint['invalid_geometry_ids']
-                    and (not measured or previous['measurement_observation_id'] == frame)):
+            usable = (previous and previous['surface_height_camera_id'] == '3'
+                      and previous['measurement_generation'] == capture['generation']
+                      and identifier not in hint['invalid_geometry_ids'])
+            if usable and (not measured or previous['measurement_observation_id'] == frame):
                 tables[identifier] = previous
                 continue
             if not measured:
@@ -167,7 +167,13 @@ class WorkspacePerception(Perception):
             if ownership.get('status') != 'measured' or '3' not in ownership.get('masks', {}):
                 raise PerceptionError('demo_table_robot_feedback_required')
             clean = seed & ~ownership['masks']['3']
-            fitted = fit_objects_table(view, mask_box(mask), ~clean)
+            try:
+                fitted = fit_objects_table(view, mask_box(mask), ~clean)
+            except PerceptionError as error:
+                if not usable or str(error) not in {'demo_objects_table_unobservable', 'demo_objects_table_footprint_insufficient'}:
+                    raise
+                tables[identifier] = previous
+                continue
             fitted.update(measurement_observation_id=frame, capture_time_s=view['capture_time'],
                 measurement_generation=capture['generation'], surface_height_camera_id='3',
                 foreground_exclusion_source='current_sam3_masks')

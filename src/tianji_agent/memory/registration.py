@@ -130,7 +130,8 @@ class ObjectRegistrar:
                 if asset and not item.get('asset_id') and (measurement or identifier is None):
                     item.update(asset_id=asset, asset_source=attributes['asset_source'])
                     item['geometry_reference'] = None
-                if match.evidence['position_changed']:
+                # The review and registration can describe the same move in one exposure.
+                if match.evidence['position_changed'] and item.get('confirmed_observation_id') != observation.observation_id:
                     item.update(geometry_reference=None, current_region=None, confirmed_observation_id=None,
                                 observed_support=None, transport_status='position_unconfirmed')
                 provenance = identity_provenance(match)
