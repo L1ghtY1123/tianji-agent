@@ -74,7 +74,7 @@ def _bounded(value, depth=0):
 def _component(code, details):
     if details.get('failure_source') == 'tianji_base':
         return details.get('component', 'tianji_base')
-    if code == 'CUROBOV2FAST_TRAJOPT_FAILED':
+    if code in {'CUROBOV2FAST_TRAJOPT_FAILED', 'CUROBOV2FAST_TRAJECTORY_COLLISION'}:
         return 'motion_planning'
     if code == 'CUROBOV2FAST_WORKSPACE_BLOCK_COORDINATES_INVALID':
         return 'workspace_tsdf'
@@ -193,6 +193,9 @@ def build_failure_report(code, details, state):
             known.append('存在扫掠体积缺少有效观测覆盖证据的记录；这不等于已证实发生碰撞。')
             unknown.append('单凭覆盖拒绝不能确定是实际遮挡、视野缺口还是数值边界；需核对坐标、包络与捕获几何。')
         next_step = '按候选、阶段和拒绝码核查轨迹。覆盖不足时核对首个缺口及数值边界。'
+        if code == 'CUROBOV2FAST_TRAJECTORY_COLLISION' and details.get('first_world_collision'):
+            summary = '规划轨迹未通过实测场景碰撞检查。'
+            next_step = '按场景令牌核对首次碰撞的采样点、连杆和障碍物几何。'
         if details.get('endpoint') == '/tools/plan_dual_observation' and 'goal_valid' in details:
             blocked = [label for key, label in (('start_valid', '起点'), ('goal_valid', '终点')) if not details[key]]
             summary = ('双臂' + '和'.join(blocked) + '未通过硬检查，已停止规划。' if blocked else

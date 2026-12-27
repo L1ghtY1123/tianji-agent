@@ -103,6 +103,11 @@ def outcome_state(result):
               'target_id', 'destination_id', 'observation_id', 'request_hash', 'retryable',
               'binding_id', 'release_feedback_id', 'region_id', 'layout_revision')
     details = {key: deepcopy(evidence[key]) for key in fields if key in evidence}
+    if isinstance(evidence.get('first_world_collision'), dict):
+        for key in ('scene_token', 'first_world_collision', 'first_invalid_index',
+                    'command_point_count', 'checked_point_count'):
+            if key in evidence:
+                details[key] = deepcopy(evidence[key])
     if isinstance(evidence.get('previous_failure'), str):
         details['previous_failure'] = evidence['previous_failure'][:240]
     if 'source_match_count' in evidence:

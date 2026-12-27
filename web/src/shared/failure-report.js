@@ -1,11 +1,7 @@
-import { failureSourceLabel } from './api.js';
+import { failureSourceLabel, summaryItems as reportItems } from './api.js';
 const FAILURE_EVENTS = new Set(['task_failure', 'skill_error']);
 export const SUCCESS_STATUSES = new Set(['success', 'succeeded', 'complete', 'completed']);
 const REPORT_LISTS = ['checks', 'failure_counts', 'known_facts', 'unknowns', 'evidence_refs'];
-
-function reportItems(value) {
-  return Array.isArray(value) ? value : Array.isArray(value?.first) ? value.first : [];
-}
 
 export async function loadArchivedFailureReport(events, fetchArtifact) {
   const source = events.findLast(event => event.data?.failure_report);
@@ -52,6 +48,12 @@ function failureDescription(run, events) {
     const service = invocation && events.find(event => event.kind === 'algorithm_error'
       && (event.invocation_id ?? event.data?.invocation_id) === invocation);
     const details = run.error_details ?? end.error_details;
+    if (code === 'CUROBOV2FAST_TRAJECTORY_COLLISION') {
+      const hit = (original?.details ?? details)?.first_world_collision ?? service?.data?.details?.first_world_collision;
+      if (hit?.link && Number.isInteger(hit.checked_sample_index)) {
+        return [skill, code, `轨迹校验发现 ${hit.link} 与场景模型相交（采样索引 ${hit.checked_sample_index}）`].filter(Boolean).join(' · ');
+      }
+    }
     const upstream = (original?.details ?? details)?.error_details?.upstream;
     if (['trajectory_dispatch_uncertain', 'coordinated_trajectory_dispatch_uncertain'].includes(upstream?.error)) {
       const observed = Object.entries(upstream.observed_trajectory_states ?? {});

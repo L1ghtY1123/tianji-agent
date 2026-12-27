@@ -1,3 +1,8 @@
+// Event arrays longer than the live trace limit are sent as {count, first}.
+export function summaryItems(value) {
+  return Array.isArray(value) ? value : Array.isArray(value?.first) ? value.first : [];
+}
+
 export function failureSourceLabel(source) {
   if (source === 'tianji_base') return 'tianji_base 失败';
   if (source === 'task') return '任务失败';

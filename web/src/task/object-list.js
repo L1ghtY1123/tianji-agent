@@ -29,10 +29,13 @@ export function createObjectList(container, {document: ownerDocument = globalThi
         title.textContent = '完整任务图';
         const tree = ownerDocument.createElement('div');
         tree.className = 'policy-tree';
-        const versionStart = executionEvents.findLastIndex(event => ['skill_program', 'policy_revised'].includes(event.kind));
         const scopeExists = scopeId === policyGraph.id || policyGraph.subgraphs?.some(scope => scope.id === scopeId);
-        renderPolicyGraph(tree, policyGraph, executionEvents.slice(versionStart + 1), {},
-          {scopeId: scopeExists ? scopeId : policyGraph.id});
+        function renderGraph() {
+          const versionStart = executionEvents.findLastIndex(event => ['skill_program', 'policy_revised'].includes(event.kind));
+          renderPolicyGraph(tree, policyGraph, executionEvents.slice(versionStart + 1), {},
+            {scopeId: scopeExists ? scopeId : policyGraph.id});
+        }
+        if (graphOpen) renderGraph();
         details.append(title);
         if (runId) {
           const link = ownerDocument.createElement('a');
@@ -43,8 +46,10 @@ export function createObjectList(container, {document: ownerDocument = globalThi
         details.append(tree);
         container.append(details);
         details.addEventListener('toggle', () => {
+          if (!details.open || details !== graphDetails) return;
+          if (!tree.hasChildNodes()) renderGraph();
           const canvas = details.querySelector('.graph-scope:not([hidden]) .policy-canvas');
-          if (details.open && canvas && !canvas.dataset.scale) fitGraphCanvas(canvas);
+          if (canvas && !canvas.dataset.scale) fitGraphCanvas(canvas);
         });
         if (graphOpen && scopeExists && scale) requestAnimationFrame(() => {
           const canvas = details.querySelector('.graph-scope:not([hidden]) .policy-canvas');

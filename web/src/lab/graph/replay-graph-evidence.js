@@ -1,3 +1,5 @@
+import { summaryItems } from '../../shared/api.js';
+
 // Archived execution evidence is separate from graph topology. A possible edge
 // is never an execution; each visit to a repeated node remains a separate row.
 // An incomplete inventory raises before collection_census is emitted. The error carries the same evidence.
@@ -53,9 +55,9 @@ export function graphEvidence(events, graph = null) {
     if (visit && station) visit.station = station;
     if (event.kind === 'algorithm_complete' && event.title === 'observe' && event.invocation_id) {
       const result = data.result;
-      const objects = result?.objects ?? [];
+      const objects = summaryItems(result?.objects);
       const types = [objects.some(o => o.cad) && 'CAD', objects.some(o => o.obb) && 'OBB'].filter(Boolean);
-      const sam = result?.sam3_queries?.some(q => q.component === 'sam3');
+      const sam = summaryItems(result?.sam3_queries).some(q => q.component === 'sam3');
       const label = [sam && 'SAM3', types.join(' / ')].filter(Boolean).join(' · ');
       if (label) evidence.measurements.set(event.invocation_id, label);
     }
