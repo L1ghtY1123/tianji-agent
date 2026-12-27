@@ -177,9 +177,8 @@ class PlanningSettings(BaseModel):
 
     # Both offset field names are part of the robot-service wire format and persisted console settings.
     container_release_bottom_clearance_m: float = setting(.02, "容器净距兼容字段", "保留已有规划服务参数格式。Responses 根据实测盒口和物体几何选择释放高度。", "place", unit="mm", scale=1000, step=1, ge=0, le=1)
-    table_position_a_x_m: float = setting(.48, "桌面放置位置A · X", "A 区中心在基座坐标系中的 X 坐标。", "place", unit="mm", scale=1000, step=1, ge=-2, le=2)
-    table_position_a_y_m: float = setting(.18, "桌面放置位置A · Y", "A 区中心在基座坐标系中的 Y 坐标。", "place", unit="mm", scale=1000, step=1, ge=-2, le=2)
-    table_position_a_size_m: float = setting(.30, "桌面放置位置A · 边长", "以固定 XY 为中心、平行基座轴的验收正方形。", "place", unit="mm", scale=1000, step=1, ge=.02, le=1)
+    table_position_a_x_m: float = setting(.48, "桌面放置位置A · X", "Task1 释放点在基座坐标系中的 X 坐标。", "place", unit="mm", scale=1000, step=1, ge=-2, le=2)
+    table_position_a_y_m: float = setting(.18, "桌面放置位置A · Y", "Task1 释放点在基座坐标系中的 Y 坐标。", "place", unit="mm", scale=1000, step=1, ge=-2, le=2)
     place_bottom_clearance_m: float = setting(.02, "桌面净距兼容字段", "保留已有规划服务参数格式。放置规划失败时保持持物，不触发回位或开爪。",
                                        "place", unit="mm", scale=1000, step=1, ge=0, le=1)
 

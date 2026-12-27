@@ -70,8 +70,6 @@ def opening_receipt(binding, release_reference, capture, visual):
         release_endpoint=deepcopy(binding['evidence']['release_endpoint']))
     receipt['verification_basis'] = 'opening_feedback'
     receipt['acceptance_case'] = delivery_site(binding['destination_id'], mode)
-    if receipt['acceptance_case'] == 'station_a' and zone.get('station_a_region'):
-        receipt['station_a_region'] = deepcopy(zone['station_a_region'])
     if box:
         receipt['container_geometry'] = deepcopy(release_reference['rim_provenance'])
     receipt['receipt_id'] = execution_key({key: value for key, value in receipt.items() if key != 'observation_id'})

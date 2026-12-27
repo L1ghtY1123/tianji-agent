@@ -282,15 +282,7 @@ async def perceive_for_controller(controller, context):
             'details': {'component': 'placement_geometry', 'stage': 'perceive_placement_zone'},
             'required_evidence': 'Current identified support/reference geometry and unambiguous language; '
                                  'the graph may choose an observation capability. No fallback region was selected.'}
-    from ..workcell.named_positions import TABLE_NAME, TABLE_POSITION, position_settings
-
     task1 = context['destination']['placement_mode'] == TASK1_POLICY
-    if (task1 and destination_id == TABLE_POSITION and destination.get('kind') == 'marker'
-            and zone.get('geometry_source') == 'configured_xy_measured_support'):
-        station = position_settings(context['planning_settings'], TABLE_NAME)
-        zone['station_a_region'] = {'configured_marker_id': destination_id,
-            'table_id': zone['support_entity_id'], 'source': zone['geometry_source'],
-            'center_world_xy_m': station['center_world_xy_m'], 'size_m': station['size_m']}
     requirement = controller.task_spec.model_dump(mode='json')
     active = controller.active_object_task
     zone.update(original_requirement=requirement,
@@ -306,7 +298,7 @@ async def perceive_for_controller(controller, context):
         return {'status': 'unknown', 'reason': 'compiled_destination_or_current_identity_unavailable'}
     if local.get('unsupported_placement_constraints'):
         return {'status': 'failure', 'reason': 'unsupported_placement_requirement'}
-    zone['explicit_placement_pose'] = bind_pose_request(local, bound, confirmed['destination_visit'], zone)
+    zone['explicit_placement_pose'] = bind_pose_request(local, bound, confirmed['destination_visit'], zone, destination)
     for rule in (record.get('placement_goal') or {}).get('conditions', ()):
         if rule['relation'] == 'same_position':
             zone['explicit_placement_pose'].update(point_kind='same_position',

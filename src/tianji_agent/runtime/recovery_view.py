@@ -10,7 +10,7 @@ from ..planning.observation_motion import (
     observation_poses,
     observation_view,
 )
-from ..perception.pipeline import _validate_capture
+from ..perception.geometry.cameras import validate_capture
 from ..robot.errors import DiagnosticError
 
 
@@ -57,12 +57,12 @@ def confirm_open_sample(state, arm, after_time):
 
 async def observe_recovery_scene(c, ctx):
     """A fault needing movement owns a new triplet and one instance survey."""
-    from .return_geometry import observe_motion_scene
+    from .motion_measurement import observe_motion_scene
 
     scope = ctx['recovery_view']
     previous = ctx['latest_capture']
     capture = await c.capture_observation(ctx, after_time=scope['after_time'])
-    _validate_capture(capture)
+    validate_capture(capture)
     if (capture['session_id'] != previous['session_id'] or capture['generation'] != previous['generation']
             or any(capture.get(k) != previous.get(k) for k in ('bridge_instance_id', 'geometry_revision'))
             or capture['time'] <= scope['after_time'] or capture['observation_id'] == previous['observation_id']):

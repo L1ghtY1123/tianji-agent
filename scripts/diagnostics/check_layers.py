@@ -45,6 +45,10 @@ def check_layers(root=ROOT):
                 elif layer == 'memory':
                     allowed = other in {'memory', 'geometry'} or target in {
                         'robot.contracts', 'robot.transfer_receipts', 'algorithm_clients.errors'}
+                elif module == 'runtime.return_geometry':
+                    allowed = target in {'perception.geometry.cameras', 'robot.contracts', 'robot.errors', 'runtime.release'}
+                elif module in {'runtime.placement_review', 'runtime.unpack_review', 'runtime.motion_measurement'}:
+                    allowed = other != 'scene' and target not in {'runtime.scene_publication', 'runtime.return_geometry'}
                 elif layer == 'geometry':
                     allowed = other == 'geometry' or target == 'robot.frames'
                 elif layer == 'perception' and other == 'memory':

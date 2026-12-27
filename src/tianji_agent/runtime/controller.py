@@ -961,18 +961,18 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
     async def _observe_scene(self, context, *, analysis_scope, capture_mode):
         arguments = {'analysis_scope': analysis_scope, 'capture_mode': capture_mode}
         if analysis_scope == 'return_motion':
-            from .return_geometry import observe_process_return, observe_release_return
+            from .motion_measurement import measure_reviewed_placement, measure_reviewed_product
 
             if context.get('recovery_view'):
                 from .recovery_view import observe_recovery_scene
                 return await observe_recovery_scene(self, context)
             if (context.get('delivery_view') or {}).get('processed_input_id'):
-                return await observe_process_return(self, context)
+                return await measure_reviewed_product(self, context)
             if not self.state['facts'].get('place_verification_completed'):
                 raise DiagnosticError('return_release_frame_unavailable', {})
             # Approaching VLA reuses the full placement review and its assignment.
             capture = await self.capture_scene_observation(context, arguments, purpose='return_motion')
-            return await observe_release_return(self, context, capture)
+            return await measure_reviewed_placement(self, context, capture)
 
         capture = await self.capture_scene_observation(context, arguments)
         measured = await self.observe(context, checkpoint='initial', capture=capture, purpose=analysis_scope)

@@ -6,7 +6,8 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
     state = controller.state
     generation, target, arm = state.get('generation'), state.get('target_id'), state.get('arm')
     frame = context.get('latest_capture') or {}
-    scene = context.get('return_rgbd') or context.get('observation') or {}
+    measurement = context.get('observation') or {}
+    return_frame = context.get('return_rgbd') or {}
     record = controller.task_progress.records.get(target, {}) if controller.task_progress else {}
     result = result or {}
 
@@ -26,8 +27,8 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
         if name == 'roles_bound':
             return controller.task_spec is not None and state['facts'].get('task_grounded')
         if name == 'scene_observed':
-            return (current(scene) and not scene.get('return_motion') and controller.memory.has_measurement(scene)
-                    and context.get('capture_epochs', {}).get(scene['observation_id']) == controller.observation_epoch)
+            return (current(measurement) and not measurement.get('return_motion') and controller.memory.has_measurement(measurement)
+                    and context.get('capture_epochs', {}).get(measurement['observation_id']) == controller.observation_epoch)
         if name == 'recovery_bound':
             scope = context.get('recovery_view') or {}
             trigger = state['current_step'].get('trigger') or {}
@@ -68,10 +69,10 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
         if name == 'selection_known':
             return result.get('status') == 'empty' or bool(result.get('selected_id'))
         if name == 'target_measured':
-            return bool(target and current(scene) and any(o['id'] == target for o in scene.get('objects', ())))
+            return bool(target and current(measurement) and any(o['id'] == target for o in measurement.get('objects', ())))
         if name == 'source_matched':
             proof = record.get('observed_support') or {}
-            request = scene.get('visual_identity', {}).get('evidence', {}).get('request_hash')
+            request = measurement.get('visual_identity', {}).get('evidence', {}).get('request_hash')
             return bool(request and proof.get('request_hash') == request and current(proof) and bound(proof)
                         and (not proof.get('requested_source_id') or proof.get('status') == 'yes'))
         if name == 'destination_bound':
@@ -91,13 +92,13 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
             return bool(facts.get('release_verified') and not facts.get('place_verification_completed')
                         and value('opening_bound') and value('retreat_completed'))
         if name == 'return_rgbd':
-            proof = scene.get('return_motion') or {}
-            if not (value('pending_action') and current(scene) and current(proof) and value('rgb_triplet')
-                    and scene.get('capture_only') and scene.get('views') is frame['views']
+            proof = return_frame.get('return_motion') or {}
+            if not (current(return_frame) and current(proof) and value('pending_action') and value('rgb_triplet')
+                    and return_frame.get('capture_only') and return_frame.get('views') is frame['views']
                     and context['capture_epochs'].get(frame['observation_id']) == controller.observation_epoch
                     and proof.get('source') == 'synchronized_rgbd' and proof.get('camera_ids') == ['1', '2', '3']
                     and proof.get('depth_camera_id') == '3' and proof.get('capture_hash')
-                    and proof['capture_hash'] == scene.get('mapping_request_hash') and bound(proof)):
+                    and proof['capture_hash'] == return_frame.get('mapping_request_hash') and bound(proof)):
                 return False
             if state['facts'].get('unpack_pending'):
                 return proof.get('process_id') == context['processing_action']['process_id']
@@ -108,54 +109,52 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
             if context.get('capture_epochs', {}).get(frame.get('observation_id')) != controller.observation_epoch:
                 return False
             bind = (arguments or {}).get('bind_target')
-            if scene.get('capture_only'):
+            if return_frame:
                 return name == 'scene_update_input' and not bind and value('return_rgbd')
             if not value('rgb_triplet') or not value('instance_measurement'):
                 return False
-            if scene.get('return_motion'):
+            if measurement.get('return_motion'):
                 return not bind and value('return_survey')
             return not bind or (value('target_measured') and value('source_matched'))
         if name == 'instance_measurement':
-            world = scene.get('mapping_world') or {}
-            return (current(scene) and controller.memory.has_measurement(scene) and 'objects' in scene
-                    and set(scene.get('views', ())) == {'1', '2', '3'}
-                    and all(view.get('depth_m') is not None for view in scene['views'].values())
+            world = measurement.get('mapping_world') or {}
+            return (current(measurement) and controller.memory.has_measurement(measurement) and 'objects' in measurement
+                    and set(measurement.get('views', ())) == {'1', '2', '3'}
+                    and all(view.get('depth_m') is not None for view in measurement['views'].values())
                     and world.get('run_id') == controller.run_id
                     and all(world.get(k) and world[k] == frame.get(k)
                             for k in ('session_id', 'bridge_instance_id', 'geometry_revision')))
         if name == 'return_survey':
-            proof = scene.get('return_motion') or {}
-            if (not current(proof) or proof.get('camera_ids') != ['1', '2', '3']
-                    or proof.get('request_hash') != scene['visual_identity']['evidence']['request_hash']):
+            proof = measurement.get('return_motion') or {}
+            if (not current(proof) or proof.get('source') != 'responses_scene_measurement'
+                    or proof.get('camera_ids') != ['1', '2', '3']
+                    or proof.get('request_hash') != measurement['visual_identity']['evidence']['request_hash']):
                 return False
             recovery = context.get('recovery_view')
             if recovery:
-                return bool(value('recovery_bound') and current(scene) and frame['time'] > recovery['after_time']
+                return bool(value('recovery_bound') and current(measurement) and frame['time'] > recovery['after_time']
                             and recovery.get('observation_id') == frame['observation_id'])
             view = context.get('delivery_view') or {}
-            if state['facts'].get('unpack_pending') or view.get('processed_input_id'):
-                if state['facts'].get('unpack_pending'):
-                    action = context.get('processing_action') or {}
-                    matches = bound(proof) and proof.get('process_id') == action.get('process_id') and value('process_stopped')
-                else:
-                    matches = (proof.get('process_id') == view.get('process_id')
-                               and proof.get('target_id') == view['processed_input_id']
-                               and controller._delivery_view_ready(context))
+            if view.get('processed_input_id'):
+                matches = (proof.get('process_id') == view.get('process_id')
+                           and proof.get('target_id') == view['processed_input_id']
+                           and controller._delivery_view_ready(context))
             else:
                 matches = proof.get('receipt_id') and proof['receipt_id'] == (context.get('release_receipt') or {}).get('receipt_id')
-            return bool(matches and current(scene))
+            return bool(matches and current(measurement))
         if name == 'collision_scene':
             return controller.memory.collision.motion_scene_ready(generation)
         if name == 'scene_updated':
             published = controller.memory.collision.scene
-            if (not current(published) or not value('return_rgbd' if scene.get('capture_only') else 'instance_measurement')
+            scene_input = return_frame or measurement
+            if (not current(published) or not value('return_rgbd' if return_frame else 'instance_measurement')
                     or result.get('scene_token') != published.get('scene_token')
                     or published.get('validated_database_revision') != controller.memory.revision
-                    or published.get('mapping_world') != scene.get('mapping_world')):
+                    or published.get('mapping_world') != scene_input.get('mapping_world')):
                 return False
             bind = state['current_step']['arguments'].get('bind_target')
             return bool((not bind or value('target_measured') and value('source_matched'))
-                        and controller.memory.collision.instance_scene_ready(scene, target_id=target if bind else None))
+                        and controller.memory.collision.instance_scene_ready(scene_input, target_id=target if bind else None))
         if name == 'grasp_pool':
             pool = context.get('generated_grasps') or {}
             return (current(pool) and bound(pool)

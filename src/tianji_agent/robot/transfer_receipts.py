@@ -71,12 +71,19 @@ def measured_container_opening(opening, endpoint, geometry, target, destination)
 
 
 def delivery_site(destination_id, release_mode):
-    """Classify the destination for occupancy and subsequent station pickup only."""
+    """Classify the commanded release independently of its observed outcome."""
     from ..workcell.named_positions import TABLE_POSITION
 
     if release_mode == 'container_release':
         return 'container'
     return 'station_a' if destination_id == TABLE_POSITION else 'surface'
+
+
+def confirmed_region(receipt, destination_ref):
+    """The station specifies release XY. Only the supporting table is confirmed visually."""
+    if receipt['acceptance_case'] == 'station_a':
+        return receipt['visual_evidence']['support_entity_id']
+    return destination_ref
 
 
 def placement_review_matches(proof, receipt, *, status):

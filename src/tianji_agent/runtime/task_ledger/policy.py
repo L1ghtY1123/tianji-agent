@@ -4,7 +4,7 @@ from copy import deepcopy
 
 from ...workcell.unpack import valid_product_creation
 from ...task_graph.placement import ReleaseLedgerSnapshot
-from ...robot.transfer_receipts import valid_delivery_receipt
+from ...robot.transfer_receipts import confirmed_region, valid_delivery_receipt
 from .progress import TaskProgress, confirmed_task_source
 
 
@@ -240,7 +240,7 @@ class PolicyTaskProgress(TaskProgress):
         transfers.append(transfer)
         observed_frame = (receipt.get('placement_observation') or {}).get('observation_id')
         transfer.update(verification_basis=receipt.get('verification_basis'), placement_observation_id=observed_frame)
-        record.update(current_region=transfer['destination_ref'] if observed_frame else None,
+        record.update(current_region=confirmed_region(receipt, transfer['destination_ref']) if observed_frame else None,
                       confirmed_observation_id=observed_frame, status='delivered')
         self.refresh_completion(identifier)
         # Keep the staged input selected until preparation consumes this handoff.
@@ -335,6 +335,7 @@ class PolicyTaskProgress(TaskProgress):
             proof = record.get('creation_evidence') or {}
             return (valid_product_creation(proof, record.get('input_entity_id'), record.get('process_id'))
                     and all(actual[name] >= count for name, count in Counter(task.processing).items()))
+        expected_region = task.destination_ref
         if task.destination_ref:
             from ...workcell.named_positions import IN_BOX
             if not valid_delivery_receipt(entry, identifier, record.get('destination_id'), record.get('release_feedback_id')):
@@ -344,6 +345,9 @@ class PolicyTaskProgress(TaskProgress):
             if task.placement_position and task.placement_position != IN_BOX and entry['source'] != 'bound_surface_release':
                 return False
             last = record['transfers'][-1]
+            if last['destination_ref'] != task.destination_ref:
+                return False
+            expected_region = confirmed_region(entry, task.destination_ref)
             if any(entry.get(k) != last.get(k) for k in ('arm', 'observation_id', 'release_feedback_id', 'destination_id')):
                 return False
             if task.placement_conditions:
@@ -354,7 +358,7 @@ class PolicyTaskProgress(TaskProgress):
                         for expected, actual in zip(task.placement_conditions, conditions)):
                     return False
         required = Counter(task.processing)
-        return (record.get('current_region') == task.destination_ref
+        return (record.get('current_region') == expected_region
                 and bool(record.get('confirmed_observation_id') or entry)
                 and all(actual[name] >= count for name, count in required.items()))
 

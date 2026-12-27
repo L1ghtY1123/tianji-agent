@@ -7,6 +7,7 @@ from ..carrying import held_geometry_points, selected_grasp_pose
 from .release_pose import RELEASE_MARGIN_M, release_tcp_z, sphere_array
 from .containers import container_release_reference, release_mode
 from .surfaces import PlacementError, held_object_height, measured_object_height, visible_reference_tool_m
+from .explicit_pose import registered_point_xy
 from .zone import placement_constraint_mask
 from . import TASK1_POLICY, HEIGHT_OFFSETS_M, OBJECT_POLICY
 from ...perception.geometry.object_obb import current_object_obb
@@ -14,7 +15,6 @@ from ...perception.geometry.support_geometry import registered_cad_bounds
 from ...perception.geometry.observation_geometry import observed_object
 from ...robot.frames import rigid_matrix
 from ...task_graph.evidence_versions import digest
-from ...workcell.named_positions import TABLE_POSITION
 
 
 TASK1_MIN_HEIGHT_M = .105
@@ -61,12 +61,10 @@ def task1_tcp_position(reference):
 
 
 def task1_release_candidates(observation, target, destination, zone):
-    station = zone.get('station_a_region') or {}
-    if (destination['id'] != TABLE_POSITION or station.get('configured_marker_id') != TABLE_POSITION
-            or station['table_id'] != zone['support_entity_id'] or release_mode(zone['intent']) != 'surface_setdown'):
+    if release_mode(zone['intent']) != 'surface_setdown':
         raise ValueError('registered_placement_point_unresolved')
+    xy = registered_point_xy(destination, zone)
     normal, offset = support_plane(observation, destination, zone)
-    xy = station['center_world_xy_m']
     common = {'target_reference_world_xy_m': list(xy),
               'release_surface_z_m': float(-(offset + normal[:2] @ xy) / normal[2]),
               'support_plane_world': [*normal.tolist(), offset], 'release_margin_m': RELEASE_MARGIN_M,

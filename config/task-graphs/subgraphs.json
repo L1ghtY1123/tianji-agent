@@ -207,7 +207,7 @@
     },
     "task1": {
       "call_when": "桌面 A 点仅限 task1。仅用于左侧盒子内的粉色物体送到桌面 A 点。入口须双臂在观测位、双爪全开并有有效抓取测量。核实释放后在子图内回观测位。调用方紧接 verify_placement。",
-      "description": "Always apply the dedicated task1 roll, forward-down sector and outward limits to grasp, regrasp and placement (15 degrees each by default). Keep A XY and the grasp rotation. Plan eight TCP heights 105 to 140 mm above the measured table, spaced 5 mm apart, in one batch. Prefer the lowest feasible height. Skip model pose generation. After opening and retreat, verify release and call return_observe_v1 before success. The caller reviews placement.",
+      "description": "Always apply the dedicated task1 roll, forward-down sector and outward limits to grasp, regrasp and placement (15 degrees each by default). Keep A XY and the grasp rotation. Plan eight TCP heights 105 to 140 mm above the measured table, spaced 5 mm apart, in one batch. Prefer the lowest feasible height. Skip model pose generation. After opening and retreat, verify release and call return_observe_v1 before success. The caller verifies this same pink package directly on the white worktable, anywhere on its surface. A fixes only the release TCP.",
       "arguments": {
         "type": "object",
         "properties": {"target_id": {"type": "string", "minLength": 1}},

@@ -84,7 +84,7 @@
       "placement_position": "桌面放置位置A",
       "then_transfers": [],
       "selection_order": "visual",
-      "completion_conditions": ["确认从左侧盒子取出的一个粉色物体已放到桌面A点。"],
+      "completion_conditions": ["确认刚从左侧盒子取出的同一粉色物体直接放在白色桌面上。"],
       "completion_pose": "observation",
       "constraints": [],
       "processing": []
@@ -185,7 +185,7 @@
       "placement_position": "盒内",
       "then_transfers": [],
       "selection_order": "visual",
-      "completion_conditions": ["每件粉色物体均已在拆包前送至桌面 A 点。", "每件选中的粉色物体均经 VLA 拆包，并确认其产出的黑色 CAD 工件。", "每件已确认的黑色 CAD 工件均已放入右侧盒子。", "确认本轮黑色工件已经放入右侧盒子后，才开始处理下一件粉色物体。"],
+      "completion_conditions": ["拆包前确认本次放置的同一粉色物体直接放在白色桌面上。", "每件选中的粉色物体均经 VLA 拆包，并确认其产出的黑色 CAD 工件。", "每件已确认的黑色 CAD 工件均已放入右侧盒子。", "确认本轮黑色工件已经放入右侧盒子后，才开始处理下一件粉色物体。"],
       "completion_pose": "observation",
       "constraints": ["同一轮只处理一件，验收本件产物入右盒后才处理下一件。"],
       "work_area_ref": "table-position-A",

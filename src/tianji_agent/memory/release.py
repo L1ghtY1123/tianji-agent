@@ -12,7 +12,7 @@ def release_memory_changes(entity, execution, attempt, result):
                        ('success', 'release_commanded', 'released', 'execution_completed'))):
         return {}
     feedback = physical['feedback_id']
-    from ..robot.transfer_receipts import valid_delivery_receipt
+    from ..robot.transfer_receipts import confirmed_region, valid_delivery_receipt
 
     field = 'container_entry' if result.get('container_entry') else 'surface_release'
     entry = result.get(field) or {}
@@ -26,7 +26,8 @@ def release_memory_changes(entity, execution, attempt, result):
             return {}
         surface = field == 'surface_release'
         observed_frame = (entry.get('placement_observation') or {}).get('observation_id')
-        return {field: deepcopy(entry), 'current_region': destination_ref if observed_frame or not surface else None,
+        region = confirmed_region(entry, destination_ref) if observed_frame or not surface else None
+        return {field: deepcopy(entry), 'current_region': region,
             'confirmed_observation_id': observed_frame, 'observed_support': None, 'visual_release': None,
             'transport_status': 'confirmed', 'transfers': ({
                 'destination_id': execution['destination_id'], 'destination_ref': destination_ref,

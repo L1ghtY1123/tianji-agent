@@ -57,7 +57,7 @@ for purpose, rule in VISUAL_CALL_POLICY.items():
         rule['preconditions'].extend(['bound_target', 'measured_placement'])
     if purpose in ('locate_and_assign_instances', 'scene_identity_and_roles'):
         rule['verify_placement'] = {
-            'call_when': 'After release, retreat and measured return to observation, review the same item on a new triplet.',
+            'call_when': 'After release, retreat and measured return to observation, review the same item on a new triplet. For task1, direct support on the white worktable is sufficient. This verdict also supplies any required unpack input.',
             'preconditions': ['bound_target', 'post_action_frame', 'post_return_frame'],
             'expected_effects': ['placement', 'delivery_identity'],
             'optional_effects': ['unpack_input', 'visual_conditions'],

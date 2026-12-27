@@ -23,13 +23,14 @@ def configured_destination(observation, region, *, identifier=DESTINATION_ID, su
     """Bind operator XY intent to a currently measured support height."""
     from ..perception.geometry.measured_regions import region_contains_xy
     from ..perception.geometry.table_region import measured_table_region
-    from ..workcell.named_positions import named_position_polygon
 
     center = np.asarray(region["center_world_xy_m"], dtype=float)
     if center.shape != (2,) or not np.isfinite(center).all():
         raise ValueError("invalid_configured_destination")
 
     named = region.get('name') == TABLE_NAME
+    if named and region['frame'] != 'Link_Base':
+        raise ValueError('named_position_requires_registered_frame')
     work_polygon = region.get('region_polygon_world_xy_m') if region.get('required_robot_configurations') else None
     support_points = np.vstack((center, work_polygon)) if work_polygon is not None else center[None, :]
     supports = []
@@ -47,13 +48,8 @@ def configured_destination(observation, region, *, identifier=DESTINATION_ID, su
     support_id, measured = supports[0]
     from ..perception.geometry.surfaces import table_height_at
     floor = float(table_height_at(observation['demo_tables']['tables'][support_id], center))
-    # The fixed center selects a table. The held object's projection is checked at release planning.
-    if named:
-        polygon = named_position_polygon(region)
-    elif work_polygon is not None:
-        polygon = work_polygon
-    else:
-        polygon = measured['region_polygon_world_xy_m']
+    # The configured point selects the release XY. The measured surface bounds the carried footprint.
+    polygon = work_polygon if work_polygon is not None else measured['region_polygon_world_xy_m']
     precise = {}
     if region.get('precise_xy'):
         tolerance = region.get('xy_tolerance_m')

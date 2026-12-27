@@ -1,6 +1,45 @@
 """Pure RGBD pixel geometry; images and calibration arrive through Base."""
 import numpy as np
 
+from ..errors import PerceptionError
+
+
+def validate_capture(capture):
+    try:
+        views = capture["views"]
+        if set(views) != {"1", "2", "3"}:
+            raise PerceptionError("three registered RGBD views are required")
+        calibration_ids = set()
+        for camera_id, view in views.items():
+            if (view["camera_id"] != camera_id or view["frame_id"] != capture["observation_id"]
+                    or view["robot_generation"] != capture["generation"]
+                    or not np.isfinite(view['capture_time']) or abs(view['capture_time'] - capture['time']) > .020001):
+                raise PerceptionError("RGBD views must use the same capture identity and synchronized timestamps")
+            if not view['calibration_id'] or view['geometry_revision'] != capture['geometry_revision']:
+                raise PerceptionError('RGBD calibration revision mismatch')
+            calibration_ids.add(view['geometry_revision'])
+            depth, valid = view["depth_m"], view["valid_depth"]
+            intrinsics = view["intrinsics"]
+            shape = (intrinsics["height"], intrinsics["width"])
+            transform = np.asarray(view["T_world_camera"], dtype=float)
+            if view["rgb"].dtype != np.uint8 or view["rgb"].shape != shape + (3,):
+                raise PerceptionError("invalid registered RGB image")
+            if (depth.shape != shape or valid.shape != shape
+                    or valid.dtype != bool or view.get("registered_to") != "rgb"
+                    or transform.shape != (4, 4) or not np.isfinite(transform).all()
+                    or not np.allclose(transform[3], [0, 0, 0, 1])
+                    or not np.allclose(transform[:3, :3].T @ transform[:3, :3], np.eye(3), atol=1e-5)
+                    or min(intrinsics["fx"], intrinsics["fy"]) <= 0
+                    or any(not np.isfinite(intrinsics[key]) for key in ("fx", "fy", "cx", "cy"))):
+                raise PerceptionError("invalid registered RGBD calibration or array")
+            for arm, feedback in view['arms'].items():
+                if not np.allclose(view["robot_joints_deg"][arm], np.degrees(feedback["joints_rad"]), atol=1e-6):
+                    raise PerceptionError("RGBD robot feedback does not match captured telemetry")
+        if len(calibration_ids) != 1:
+            raise PerceptionError("RGBD calibration identity mismatch")
+    except (KeyError, TypeError, AttributeError, ValueError) as error:
+        raise PerceptionError("invalid registered RGBD capture") from error
+
 
 def mask_touches_frame(mask):
     return mask[[0, -1], :].any() or mask[:, [0, -1]].any()

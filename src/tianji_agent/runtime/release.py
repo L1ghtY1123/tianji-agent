@@ -2,6 +2,9 @@
 from copy import deepcopy
 from time import perf_counter_ns
 
+from ..robot.errors import DiagnosticError
+from ..robot.transfer_receipts import valid_release_receipt
+
 
 def record_release_opening(runner, context, events, release_check):
     """Persist the actual gripper event even if withdrawing the arm then fails."""
@@ -128,6 +131,28 @@ def _bind_opening(runner, context, feedback, opening, endpoint, release_check):
         'verification_basis': 'opening_feedback', 'visual_evidence': evidence, 'placement_outcome': 'pending'}
     runner.memory.record_release(execution, attempt, context['place_verification'])
     runner.emit('placement_pending', '已开爪，待上撤并回观测位后验放', receipt)
+
+
+def require_release_frame(controller, context, capture):
+    receipt = context.get('release_receipt') or {}
+    frame = capture['observation_id']
+    target, destination = receipt.get('target_id'), receipt.get('destination_id')
+    transfer = context.get('pending_transfer') or {}
+    retreat = context.get('place_retreat_feedback') or {}
+    field = 'box_release_feedback' if receipt.get('source') == 'bound_container_release' else 'surface_release_feedback'
+    opening = controller.memory.objects.entities().get(target, {}).get(field) or {}
+    if (not target or not destination or transfer.get('verified') is not True
+            or transfer.get('target_id') != target or transfer.get('destination_id') != destination
+            or not valid_release_receipt(receipt, target, destination, receipt.get('release_feedback_id'))
+            or not opening.get('event_id') or opening['event_id'] != receipt['observation_id']
+            or any(opening.get(k) != receipt['opening_feedback'].get(k) for k in
+                   ('target_id', 'destination_id', 'arm', 'session_id', 'generation', 'scene_token', 'release_feedback_time'))
+            or receipt['observation_id'] != capture.get('release_sample_id')
+            or not (opening['session_id'] == retreat.get('session_id') == capture['session_id'])
+            or not (receipt['generation'] == retreat.get('generation') == capture['generation'] == controller.state['generation'])
+            or any(view['capture_time'] <= retreat['time'] for view in capture['views'].values())):
+        raise DiagnosticError('return_survey_binding_unavailable', {'observation_id': frame})
+    return receipt
 
 
 def confirm_placement(runner, context, review):

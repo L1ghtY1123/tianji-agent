@@ -2,8 +2,6 @@
 import re
 import unicodedata
 
-import numpy as np
-
 TABLE_POSITION = 'table-position-A'
 TABLE_NAME = '桌面放置位置A'
 IN_BOX = '盒内'
@@ -58,8 +56,7 @@ def _pink_from_left_bin(task, selectors):
 def position_settings(settings, name):
     if name == TABLE_NAME:
         return {'name': name, 'frame': 'Link_Base',
-                'center_world_xy_m': [settings['table_position_a_x_m'], settings['table_position_a_y_m']],
-                'size_m': settings['table_position_a_size_m']}
+                'center_world_xy_m': [settings['table_position_a_x_m'], settings['table_position_a_y_m']]}
     raise ValueError('unknown_named_position')
 
 
@@ -92,19 +89,3 @@ def destination_words(clause):
 def bare_box_destination(clause):
     tail = destination_words(clause).rstrip('。.!！')
     return bool(re.fullmatch(r'(?:到|置|在|入|进|至|回|于|TO|AT|IN|INTO)*[盒箱]子?(?:里面|内部|里|内|中)?', tail))
-
-
-# “放进右盒后再取” ends a placement. “右盒后方” is still part of a location.
-# A space in "桌面 A 点" cannot terminate an ordinary table quote.
-def named_position_polygon(config):
-    """Return the configured acceptance square in the base frame, independent of the table outline."""
-    if config['frame'] != 'Link_Base':
-        raise ValueError('named_position_requires_registered_frame')
-    center = np.asarray(config['center_world_xy_m'], float)
-    if center.shape != (2,) or not np.isfinite(center).all():
-        raise ValueError('invalid_named_position_center')
-    size = float(config['size_m'])
-    if not np.isfinite(size) or size <= 0:
-        raise ValueError('invalid_named_position_geometry')
-    offsets = size / 2 * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
-    return (center + offsets).tolist()

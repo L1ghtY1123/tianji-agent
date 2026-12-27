@@ -1,7 +1,7 @@
 """Coalesce the effects of one release and the evidence needed for the next step."""
 from ..memory.contracts import ObjectOperation
 from ..robot_skills.transfer_receipts import task1_endpoint
-from ..robot.transfer_receipts import valid_release_receipt
+from ..robot.transfer_receipts import confirmed_region, valid_release_receipt
 from .release import confirm_placement
 from ..task_graph.decisions import JudgmentRequest
 from ..robot.errors import DiagnosticError
@@ -9,7 +9,6 @@ from .grounding import _check_capture, prepare_grounding, review_followup
 
 
 def placement_subject(controller, context, frame):
-    from ..perception.geometry.projection import station_polygons
     from ..orchestration.scene_grounding import boxed_object_hints
 
     from copy import deepcopy
@@ -28,7 +27,11 @@ def placement_subject(controller, context, frame):
         raise DiagnosticError('placement_observation_not_bound', {'observation_id': frame['observation_id']})
     box = receipt['acceptance_case'] == 'container'
     support = receipt['visual_evidence']['support_entity_id']
-    subject = {'operation': 'task1' if task1_endpoint(receipt) else 'pick_place',
+    if task1_endpoint(receipt):
+        # A binds the motion receipt. The physical table is the only visual destination.
+        return {'operation': 'task1', 'target_id': target, 'destination_id': support,
+                'support_id': support, 'relation': 'on'}
+    subject = {'operation': 'pick_place',
                'target_id': target, 'destination_id': destination, 'support_id': support,
                'relation': 'in' if box else 'on', 'goal': deepcopy(record.get('placement_goal')),
                'destination_ref': record.get('destination_ref')}
@@ -46,16 +49,14 @@ def placement_subject(controller, context, frame):
             old['reference_xy_1000'] = projected
     if box:
         subject['bin_interior_xy_1000'] = boxed_object_hints(frame, [receipt])
-    elif subject['operation'] == 'task1':
-        table = (context.get('observation') or {}).get('table') or {}
-        subject['station_polygons_xy_1000'] = station_polygons(frame, receipt, table)
     return subject
 
 
 def _placement_question(subject):
     if subject['operation'] == 'task1':
-        goal = ('Is the SAME pink package now resting directly on the work table in station A? '
-                'Use station_polygons_xy_1000 for A. Seeing a different pink package does not identify this one. ')
+        goal = ('Is the SAME just-released pink package resting directly on the white worktable (support_id)? '
+                'Anywhere on that tabletop qualifies. Ignore the planned release point. '
+                'A package in a bin, on another object or a different pink package does not qualify. ')
     elif subject['relation'] == 'in':
         goal = ('Is the released target inside the specified bin? Exclude the rim, behind it and other bins. '
                 'An allowed drop does not prove the final location. ')
@@ -106,7 +107,8 @@ def record_review(controller, context, frame, answer, needs):
                  status=status, verdict=verdict,
                  session_id=frame['session_id'], frame_time=frame['time'], needs=needs,
                  boxes=answer['boxes'], retreat_feedback_time=context['delivery_view']['feedback_time'])
-    if 'unpack_input' in needs:
+    task1 = task1_endpoint(receipt)
+    if task1 or 'unpack_input' in needs:
         proof['observed_input'] = {'source': 'verify_placement', **{key: proof[key] for key in (
             'target_id', 'release_feedback_id', 'generation', 'observation_id', 'request_hash', 'status')}}
     if proof['source'] == 'openai_responses_proposal':
@@ -116,17 +118,18 @@ def record_review(controller, context, frame, answer, needs):
     support = record.get('observed_support') or {}
     container = receipt['acceptance_case'] == 'container'
     value = {'yes': True, 'no': False, 'unknown': None}[status]
-    conditions = (record.get('placement_goal') or {}).get('conditions', ())
+    site = confirmed_region(receipt, receipt['destination_id'])
+    conditions = () if task1 else (record.get('placement_goal') or {}).get('conditions', ())
     # A failed conjunction cannot tell us which one of its clauses was false.
     proof['relations'] = [{'relation': 'in' if container else 'on',
-                           'reference_id': receipt['destination_id'],
+                           'reference_id': site,
                            'value': None if conditions and value is False else value}]
     for rule in conditions:
         if rule['relation'] != 'on':
             proof['relations'].append({'relation': rule['relation'], 'reference_id': rule['reference_ref'],
                 'at': rule['at'], 'frame': rule['frame'], 'value': True if value else None,
                 'reference_observation_id': rule.get('historical_reference', {}).get('observation_id')})
-    if support.get('source_id') and support['source_id'] != receipt['destination_id']:
+    if support.get('source_id') and support['source_id'] != site:
         # Only direct supports are exclusive. A region on the same table does not imply leaving it.
         exclusive = container and support.get('relation') == 'on' and support.get('status') == 'yes'
         proof['relations'].append({'relation': support['relation'], 'reference_id': support['source_id'],
@@ -168,7 +171,8 @@ async def verify_placement(controller, context):
     run_id = controller.run_id
     _check_capture(controller, context, frame, run_id)
     subject = placement_subject(controller, context, frame)
-    review = review_followup(controller, subject['target_id'], destination=subject['destination_ref'])
+    target = receipt['target_id']
+    review = review_followup(controller, target, destination=controller.task_progress.records[target].get('destination_ref'))
     frame['release_sample_id'] = sample['observation_id']
     context['post_place_capture'] = frame
     context['delivery_view'] = review['action_view'] = {
@@ -176,11 +180,10 @@ async def verify_placement(controller, context):
         'session_id': sample['session_id'], 'generation': sample['generation'], 'feedback_time': after_time,
         'epoch': controller.observation_epoch, 'next_capture_id': frame['observation_id']}
     goal = review['review_context']
-    staged = ('vla_unpack' in goal['outstanding_if_verified'].get('processing', ())
-              and goal['input_goal'].get('work_area_ref') == subject['destination_id'])
     review['subject'] = subject
     checks = [_placement_question(subject)]
-    if staged:
+    if (subject['operation'] != 'task1' and 'vla_unpack' in goal['outstanding_if_verified'].get('processing', ())
+            and goal['input_goal'].get('work_area_ref') == receipt['destination_id']):
         checks.append(UNPACK_INPUT)
     review['questions'][:0] = [q.model_dump(mode='json') for q in checks]
     locate = review['next_input']

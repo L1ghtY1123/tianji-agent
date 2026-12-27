@@ -4,10 +4,21 @@ from copy import deepcopy
 import numpy as np
 from scipy.spatial import ConvexHull
 
+from ...workcell.named_positions import TABLE_POSITION
 from ...workcell.pose_language import quoted_base_xy
 
 
-def bind_pose_request(task, destination_ref, visit, zone):
+def registered_point_xy(destination, zone):
+    ref = destination['placement_reference']
+    if (destination['id'] != TABLE_POSITION or zone['destination_id'] != TABLE_POSITION
+            or destination['kind'] != 'marker' or not ref.get('fixed_xy')
+            or ref.get('source') != 'configured_xy_measured_support'
+            or ref['support_entity_id'] != zone['support_entity_id']):
+        raise ValueError('registered_placement_point_unresolved')
+    return ref['position_world_m'][:2]
+
+
+def bind_pose_request(task, destination_ref, visit, zone, destination):
     request = next((entry for entry in task.get('placement_pose_requests', ())
                     if entry['destination_ref'] == destination_ref and entry['visit'] == visit), None)
     if request is None:
@@ -15,11 +26,9 @@ def bind_pose_request(task, destination_ref, visit, zone):
     evidence = deepcopy(request)
     point = evidence.get('point_kind')
     if point == 'registered_point':
-        station = zone.get('station_a_region') or {}
-        if (station.get('configured_marker_id') != destination_ref or station.get('table_id') != zone['support_entity_id']
-                or station.get('source') != 'configured_xy_measured_support'):
+        if destination_ref != destination['id']:
             raise ValueError('registered_placement_point_unresolved')
-        xy = station['center_world_xy_m']
+        xy = registered_point_xy(destination, zone)
     elif point == 'support_center':
         # Registered box floors and observed top surfaces both supply a measured convex support boundary.
         polygon = np.asarray(zone['polygon_world_xy_m'], dtype=float)

@@ -16,7 +16,7 @@ from scipy.ndimage import binary_erosion, label
 from scipy.spatial import cKDTree
 
 from ..algorithm_clients.websocket import opener, service_url
-from .geometry.cameras import deproject_pixels, deproject_view
+from .geometry.cameras import deproject_pixels, deproject_view, validate_capture
 from .geometry.object_surface import first_voxel_indices as _first_voxel_indices
 from ..task_graph.grounding import with_declared_color
 from .geometry.object_obb import bind_object_obb
@@ -29,43 +29,6 @@ def _readonly(array):
     result = np.ascontiguousarray(array).copy()
     result.flags.writeable = False
     return result
-
-
-def _validate_capture(capture):
-    try:
-        views = capture["views"]
-        if set(views) != {"1", "2", "3"}:
-            raise PerceptionError("three registered RGBD views are required")
-        calibration_ids = set()
-        for camera_id, view in views.items():
-            if (view["camera_id"] != camera_id or view["frame_id"] != capture["observation_id"]
-                    or view["robot_generation"] != capture["generation"]
-                    or not np.isfinite(view['capture_time']) or abs(view['capture_time'] - capture['time']) > .020001):
-                raise PerceptionError("RGBD views must use the same capture identity and synchronized timestamps")
-            if not view['calibration_id'] or view['geometry_revision'] != capture['geometry_revision']:
-                raise PerceptionError('RGBD calibration revision mismatch')
-            calibration_ids.add(view['geometry_revision'])
-            depth, valid = view["depth_m"], view["valid_depth"]
-            intrinsics = view["intrinsics"]
-            shape = (intrinsics["height"], intrinsics["width"])
-            transform = np.asarray(view["T_world_camera"], dtype=float)
-            if view["rgb"].dtype != np.uint8 or view["rgb"].shape != shape + (3,):
-                raise PerceptionError("invalid registered RGB image")
-            if (depth.shape != shape or valid.shape != shape
-                    or valid.dtype != bool or view.get("registered_to") != "rgb"
-                    or transform.shape != (4, 4) or not np.isfinite(transform).all()
-                    or not np.allclose(transform[3], [0, 0, 0, 1])
-                    or not np.allclose(transform[:3, :3].T @ transform[:3, :3], np.eye(3), atol=1e-5)
-                    or min(intrinsics["fx"], intrinsics["fy"]) <= 0
-                    or any(not np.isfinite(intrinsics[key]) for key in ("fx", "fy", "cx", "cy"))):
-                raise PerceptionError("invalid registered RGBD calibration or array")
-            for arm, feedback in view['arms'].items():
-                if not np.allclose(view["robot_joints_deg"][arm], np.degrees(feedback["joints_rad"]), atol=1e-6):
-                    raise PerceptionError("RGBD robot feedback does not match captured telemetry")
-        if len(calibration_ids) != 1:
-            raise PerceptionError("RGBD calibration identity mismatch")
-    except (KeyError, TypeError, AttributeError, ValueError) as error:
-        raise PerceptionError("invalid registered RGBD capture") from error
 
 
 def _voxel_points(points, resolution=.001):
@@ -435,7 +398,7 @@ class Perception:
                                      proposal_observation_id=None, declared_objects, initial_probe_quotes=()):
         from .instances.candidates import collect_candidates
 
-        _validate_capture(capture)
+        validate_capture(capture)
         self.segmentation_evidence = []
         views = capture['views']
         first = capture['observation_id'] == proposal_observation_id
@@ -497,7 +460,7 @@ class Perception:
 
     def observe(self, capture, *, instruction="", checkpoint=None, source_hint=None):
         """Capture-scoped target and environment segmentation from measured RGBD."""
-        _validate_capture(capture)
+        validate_capture(capture)
         self.segmentation_evidence = []
         hint = source_hint or {"kind": "cube", "color": "any"}
         entities = hint.get('scene_entities')

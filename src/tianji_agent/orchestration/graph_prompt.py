@@ -163,7 +163,7 @@ COMPILE MEANING ONCE
 TaskSpec carries input selector, initial target_refs, scope/count/order, source, work area, final
 destination and processing. allowed_intermediate_refs explicitly names any additional user-authorized
 staging references. Runtime does not ask Decisions to reinterpret permission or choose fixed XY.
-Compile placement_pose_requests separately for each transfer that has an explicit exact point or keep-orientation requirement. Quote only the operator's words. Only quote a keep-orientation instruction when the operator actually said it. A region (e.g. A区域内), a box or a relative side is not a unique point. For a literal A点/center point, point_kind=registered_point for A, support_center for an explicitly stated center of a measured box floor or supporting surface. For explicit Link_Base XY include the frame, numbers and units in a single base_xy point_quote. For placement on an ordinary measured tabletop use placement_position=普通桌面, its table selector and the whole bound support. Do not invent coordinates for an unknown named point.
+Compile placement_pose_requests separately for each transfer that has an explicit exact point or keep-orientation requirement. Quote only the operator's words. Only quote a keep-orientation instruction when the operator actually said it. A region, a box or a relative side is not a unique point. For a literal A点/center point, point_kind=registered_point for A, support_center for an explicitly stated center of a measured box floor or supporting surface. For explicit Link_Base XY include the frame, numbers and units in a single base_xy point_quote. For placement on an ordinary measured tabletop use placement_position=普通桌面, its table selector and the whole bound support. Do not invent coordinates for an unknown named point.
 Record point and orientation requirements for their own transfer. The placement call chooses the complete object
 release pose, including Z and rotation, even when orientation is unchanged. Other orientations are allowed.
 Do not transform a pose preference into a visual tolerance check. Do not propagate qualifiers to a later transfer
@@ -179,12 +179,14 @@ independently for every phase and owned task. You must explicitly declare and ca
 matching transfer. Passing a regular transfer will fail validation. Bind $selected for a collection
 or follow-up, the exact target ref for a named input, and $target inside its owned scope.
 task1 always uses its own TCP angle limits. It keeps the grasp rotation and A XY. It tries eight TCP heights 105 to 140 mm above the measured table in 5 mm steps, lowest feasible first. It skips model pose generation.
-The task1 exits with delivery pending. In the calling graph use
+For task1, A specifies the release TCP only. Acceptance is the same released pink item directly on
+the white worktable, anywhere on its surface. Never add a region, point check or visual completion
+condition for A. Reuse this single verdict for unpack preparation. In the calling graph use
 task1 -> verify_placement. Only on verified delivery and table support may unpack_v1(released) follow.
 A verified $product is a new object. Its subsequent transfer uses ordinary placement.
 Before EACH task1 ensure the open observation pose and a current pickup view. If starting away,
-use observe_map_v1 then move_to_observe and reacquire the pickup view. After an action, use
-the pose check below BEFORE measuring the next task1 input.
+use observe_map_v1 then move_to_observe and reacquire the pickup view. All action templates
+already return to observation before review. Use that new triplet for the next input.
 Neither the VLA subgraph nor product delivery uses station A. A is only the preceding task1 destination.
 Use destination_kind=support_region with release_mode=surface_setdown, or destination_kind=container
 with release_mode=container_release.

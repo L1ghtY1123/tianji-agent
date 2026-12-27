@@ -479,7 +479,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             if placement:
                 subject = placement['subject']
                 trigger.update(target_id=reviewing, destination_id=subject['destination_id'],
-                               trigger='验收粉件在 A 区并关联原件' if subject['operation'] == 'task1'
+                               trigger='验收刚释放的同一粉件是否直接放在白色桌面上' if subject['operation'] == 'task1'
                                else '核对本件的交付关系并关联原件')
             assignment = await controller.call_algorithm(controller.compiler.assign_instances, capture,
                 [] if locate else boxes, history, reference, proposals,
