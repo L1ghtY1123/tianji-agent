@@ -10,6 +10,7 @@ from ..workcell.named_positions import TABLE_POSITION
 from . import transfer_skills as transfer
 from .placement_review import verify_placement
 from .scene_publication import publish_scene
+from .return_geometry import capture_return_rgbd
 from .recovery_view import clear_obstructing_arm
 from .unpack_review import verify_unpack
 
@@ -96,6 +97,7 @@ def register_skills(controller):
     bind('ground_task', NoArguments, controller._ground_task)
     bind('bind_next_transfer', PhaseArguments, controller._bind_next_transfer)
     bind('move_to_observe', ObservationMotionArguments, controller._move_to_observe)
+    bind('capture_return_rgbd', NoArguments, partial(capture_return_rgbd, controller))
     bind('observe_scene', SceneObserveArguments, controller._observe_scene)
     bind('check_remaining_inputs', NoArguments, controller._remaining_inputs)
     bind('select_target', NoArguments, controller._select_target)

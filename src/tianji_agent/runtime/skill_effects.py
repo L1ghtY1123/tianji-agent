@@ -6,7 +6,7 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
     state = controller.state
     generation, target, arm = state.get('generation'), state.get('target_id'), state.get('arm')
     frame = context.get('latest_capture') or {}
-    scene = context.get('observation') or {}
+    scene = context.get('return_rgbd') or context.get('observation') or {}
     record = controller.task_progress.records.get(target, {}) if controller.task_progress else {}
     result = result or {}
 
@@ -82,12 +82,34 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
             return (arm in ('A', 'B') and controller.task_progress.bound_arm() == arm
                     and evaluated.get('reachable') is True and evaluated['target_id'] == target
                     and evaluated['destination_id'] == state.get('destination_id'))
+        if name == 'pending_action':
+            facts = state['facts']
+            if facts.get('attached'):
+                return False
+            if facts.get('unpack_pending'):
+                return value('process_stopped')
+            return bool(facts.get('release_verified') and not facts.get('place_verification_completed')
+                        and value('opening_bound') and value('retreat_completed'))
+        if name == 'return_rgbd':
+            proof = scene.get('return_motion') or {}
+            if not (value('pending_action') and current(scene) and current(proof) and value('rgb_triplet')
+                    and scene.get('capture_only') and scene.get('views') is frame['views']
+                    and context['capture_epochs'].get(frame['observation_id']) == controller.observation_epoch
+                    and proof.get('source') == 'synchronized_rgbd' and proof.get('camera_ids') == ['1', '2', '3']
+                    and proof.get('depth_camera_id') == '3' and proof.get('capture_hash')
+                    and proof['capture_hash'] == scene.get('mapping_request_hash') and bound(proof)):
+                return False
+            if state['facts'].get('unpack_pending'):
+                return proof.get('process_id') == context['processing_action']['process_id']
+            return proof.get('receipt_id') == context['release_receipt']['receipt_id']
         if name in {'current_measurement', 'scene_update_input'}:
             if name == 'current_measurement' and result.get('observation_id') != frame.get('observation_id'):
                 return False
             if context.get('capture_epochs', {}).get(frame.get('observation_id')) != controller.observation_epoch:
                 return False
             bind = (arguments or {}).get('bind_target')
+            if scene.get('capture_only'):
+                return name == 'scene_update_input' and not bind and value('return_rgbd')
             if not value('rgb_triplet') or not value('instance_measurement'):
                 return False
             if scene.get('return_motion'):
@@ -126,7 +148,7 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
             return controller.memory.collision.motion_scene_ready(generation)
         if name == 'scene_updated':
             published = controller.memory.collision.scene
-            if (not current(published) or not value('instance_measurement')
+            if (not current(published) or not value('return_rgbd' if scene.get('capture_only') else 'instance_measurement')
                     or result.get('scene_token') != published.get('scene_token')
                     or published.get('validated_database_revision') != controller.memory.revision
                     or published.get('mapping_world') != scene.get('mapping_world')):
@@ -210,7 +232,8 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
         if name == 'return_map':
             from ..robot_skills.return_pose import observation_motion_scene_ready
 
-            return observation_motion_scene_ready(context, collision=controller.memory.collision.collision_snapshot(scene))
+            published = context['scene_observation']
+            return observation_motion_scene_ready(context, collision=controller.memory.collision.collision_snapshot(published))
         if name == 'observation_pose':
             return controller._observation_view_ready(context)
         if name == 'target_at_destination':

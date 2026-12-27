@@ -407,7 +407,7 @@ def response_schema(model, catalog):
 
     schema = model.model_json_schema()
     definitions = schema.get('$defs', {})
-    # Online authors must use the return template for local pose checks.
+    # Only expanded templates contain local pose checks.
     definitions['RouterNode']['properties']['rule'] = {'type': 'string', 'enum': ['visual']}
     definitions['Relation'] = relation_wire_schema()
     definitions['Edge'] = RouteGroup.model_json_schema()
@@ -468,6 +468,8 @@ def response_schema(model, catalog):
     skill_base = definitions['SkillCall']
     variants = []
     for name, contract in skill_catalog(catalog).items():
+        if name == 'capture_return_rgbd':
+            continue
         variant = deepcopy(skill_base)
         variant['properties']['skill'] = {'type': 'string', 'const': name}
         arguments = deepcopy(argument_schema(contract))

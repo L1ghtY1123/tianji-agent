@@ -13,10 +13,20 @@ from .memory import freeze_scene_observation
 
 def _check_mapping_frame(controller, context, observation, target_id):
     controller._check_capture_frame(context, observation)
-    if (observation['observation_id'] != context['observation'].get('observation_id')
-            or observation.get('identity_binding') != measurement_identity(observation)
-            or context['observation'].get('identity_binding') != observation['identity_binding']
-            or not controller.memory.has_measurement(context['observation'])):
+    current = context.get('return_rgbd') or context['observation']
+    if (observation['observation_id'] != current.get('observation_id')
+            or observation['mapping_request_hash'] != current.get('mapping_request_hash')
+            or not controller.memory.has_mapping_input(current)):
+        raise ValueError('scene_update_input_unconfirmed')
+    if current.get('capture_only'):
+        proof = current['return_motion']
+        if (target_id or proof.get('capture_hash') != observation['mapping_request_hash']
+                or proof.get('observation_id') != observation['observation_id']
+                or observation['views'] is not context['latest_capture']['views']):
+            raise ValueError('return_survey_binding_unavailable')
+    elif (observation.get('identity_binding') != measurement_identity(observation)
+          or current.get('identity_binding') != observation['identity_binding']
+          or observation['mapping_request_hash'] != observation['identity_binding']['request_hash']):
         raise ValueError('scene_requires_committed_responses_observation')
     if target_id and target_id != controller.state.get('target_id'):
         raise ValueError('collision_selection_target_changed')
@@ -24,13 +34,15 @@ def _check_mapping_frame(controller, context, observation, target_id):
 
 def scene_inputs(controller, context, *, bind_target):
     """Resolve one snapshot for the entire call. The publisher receives no task or handoff state."""
-    measured = context['observation']
+    measured = context.get('return_rgbd') or context['observation']
     target = controller.state['target_id'] if bind_target else None
     _check_mapping_frame(controller, context, measured, target)
     if bind_target and not source_view_evidence(measured, observed_object(measured, target))['views_ready']:
         raise ValueError('current_target_geometry_required')
-    observation = controller.memory.scene_input(measured, missing_evidence=measured['visual_identity'].get('missing_geometry'))
-    require_resolved_identity(observation)
+    observation = controller.memory.scene_input(measured,
+        missing_evidence=measured.get('visual_identity', {}).get('missing_geometry'))
+    if not measured.get('capture_only'):
+        require_resolved_identity(observation)
     return {'observation': observation, 'target_id': target,
             'planning_settings': context['planning_settings']}
 
@@ -41,6 +53,7 @@ async def publish_scene(controller, inputs, *, bind_target):
     target_id = inputs['target_id'] if bind_target else None
     feedback = await asyncio.to_thread(controller.simulation.joint_feedback, controller.state['generation'])
     strategy, pose = collision_mapping_scope(observation, feedback)
+    source = 'synchronized_rgbd' if observation.get('capture_only') else 'responses_measurement'
     controller.check_generation()
     spatial = controller.memory.collision
     scene = spatial.scene
@@ -48,7 +61,7 @@ async def publish_scene(controller, inputs, *, bind_target):
     operation, reason = spatial.mapping_operation(observation, exclusion_state=exclusion_state, target_id=target_id)
     controller.emit('collision_scene_decision', '碰撞场景复用与更新依据', {
         'operation': operation, 'reason': reason, 'observation_id': observation['observation_id'],
-        'request_hash': observation['identity_binding']['request_hash'],
+        'input_source': source, 'request_hash': observation['mapping_request_hash'],
         'skill': 'update_scene', 'bind_target': target_id is not None,
         'camera_ids': sorted(observation['views']),
         'generation': observation['generation'], 'database_revision': observation['database_revision'],
@@ -77,7 +90,9 @@ async def publish_scene(controller, inputs, *, bind_target):
         collision_mapping_scope(observation, feedback)
         controller.check_generation()
         controller.memory.synchronize()
-        if not controller.memory.has_measurement(observation):
+        if controller.memory.revision != observation['database_revision']:
+            raise ValueError('collision_database_revision_changed')
+        if not observation.get('capture_only') and not controller.memory.has_measurement(observation):
             raise ValueError('scene_requires_committed_responses_observation')
         coverage = spatial.accept_publication(candidate, observation, target_id=target_id,
             source_token=scene['scene_token'] if operation == 'select' else None)
@@ -94,13 +109,13 @@ async def publish_scene(controller, inputs, *, bind_target):
         'database_revision': published_scene['database_revision'],
         'validated_database_revision': observation['database_revision'], 'operation': operation,
         'source_scene_token': scene.get('scene_token') if operation != 'global' else None,
-        'request_hash': published_scene['request_hash'],
+        'input_source': source, 'request_hash': published_scene['request_hash'],
         'geometry_sources': deepcopy(observation['geometry_sources']),
         'table_cache': deepcopy(published_scene.get('mapping_diagnostics', {}).get('table_cache', {})),
         'object_layers': deepcopy(published_scene.get('object_layers', {})),
         'coverage': deepcopy(published_scene.get('coverage', {})),
         'mapping_strategy': deepcopy(published_scene.get('mapping_strategy', {})),
-        'missing_geometry': deepcopy(observation['visual_identity'].get('missing_geometry', {}))}
+        'missing_geometry': deepcopy(observation.get('visual_identity', {}).get('missing_geometry', {}))}
     if snapshot is not None and controller.experiment is not None:
         if any(snapshot.get(key) != published_scene.get(key)
                for key in ('scene_token', 'observation_id', 'generation')):
@@ -115,7 +130,7 @@ async def publish_scene(controller, inputs, *, bind_target):
             'exclusion_state': exclusion_state,
             'selected_instance_id': published_scene.get('target_id') if exclusion_state in ('selected', 'held') else None,
             'excluded_instance_id': next(iter(published_scene.get('excluded_object_ids', ())), None),
-            'request_hash': observation['identity_binding']['request_hash'],
+            'input_source': source, 'request_hash': observation['mapping_request_hash'],
             'database_revision': observation['database_revision'],
             'geometry_sources': observation['geometry_sources'],
             'world_semantics': 'committed_geometry_and_current_head',
@@ -147,7 +162,7 @@ def finish_publication(controller, context, result, archive):
             'exclusion_state': result['exclusion_state'], 'stage_context': stage_context,
             'target_id': result.get('target_id')})
     controller.state['scene_evidence'] = evidence
-    context['scene_observation'] = freeze_scene_observation(context['observation'])
+    context['scene_observation'] = freeze_scene_observation(context.pop('return_rgbd', None) or context['observation'])
 
 
 def _incomplete_scene(controller, observation, coverage):

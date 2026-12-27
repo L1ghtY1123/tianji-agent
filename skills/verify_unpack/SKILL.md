@@ -1,6 +1,6 @@
 # Verify Unpacking（`verify_unpack`）
 
-**触发条件**　`unpack_v1` 正常停机并成功返回。调用方先执行 return_observe_v1，再执行 `verify_unpack`，此时拆包效果仍待确认。
+**触发条件**　`unpack_v1` 确认停机，在内部回观测位后成功返回。调用方立即执行 `verify_unpack`，此时拆包效果仍待确认。
 
 **前置条件**　本件 ID、加工前三图、桌面证据与策略执行记录一致。本次停机回执绑定到同一 process_id，已实测双臂在观测位、静止且下使能，双爪全开、无活动命令且未持物。
 

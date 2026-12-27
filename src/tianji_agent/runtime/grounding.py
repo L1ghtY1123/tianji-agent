@@ -436,7 +436,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             elif unpack_check is not None:
                 reason = '停机后核验拆包结果，定位本件产物'
             elif for_motion:
-                reason = '空手运动前定位当前三图中的物体并更新避障场景'
+                reason = '授权恢复时补测当前三图中的任务物体'
             elif matching_product:
                 reason = '用当前图像和历史参考定位已登记的本件产物'
             elif next_input and source_requested:
@@ -474,7 +474,8 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             if review:
                 reference['review_context'] = {**review['review_context'], 'requested_evidence': trigger['needs'],
                     'effect_under_review': controller.registry.contracts[consumers[0]].expected_effects}
-                trigger.update(action_view=dict(action_view), action_id=action_id)
+                trigger.update(action_view=dict(action_view), action_id=action_id,
+                               observation_view=dict(context['observation_view']))
             if placement:
                 subject = placement['subject']
                 trigger.update(target_id=reviewing, destination_id=subject['destination_id'],

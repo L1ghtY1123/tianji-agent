@@ -781,7 +781,10 @@ class Runner:
         observation = (context.get('scene_observation') or context['observation'])
         if scene["observation_id"] != observation["observation_id"]:
             raise ValueError("scene_observation_stale")
-        if (self.memory.collision.validated_capture_id != context['observation']['observation_id']
+        if observation.get('capture_only'):
+            if scene['observation_id'] != context['latest_capture']['observation_id']:
+                raise ValueError('scene_observation_stale')
+        elif (self.memory.collision.validated_capture_id != context['observation']['observation_id']
                 and context.get("observation_checkpoint") not in {"post_grasp", "post_grasp_semantic", "post_place", "standalone_place"}
                 and scene["observation_id"] != context["observation"]["observation_id"]):
             raise ValueError("scene_observation_stale")
@@ -1376,7 +1379,7 @@ class Runner:
             from ..robot_skills.return_pose import prepare_empty_hand_motion_scene
 
             prepare_empty_hand_motion_scene(context,
-                collision=self.memory.collision.collision_snapshot(context['observation']))
+                collision=self.memory.collision.collision_snapshot(context['scene_observation']))
             scene = self.memory.collision.scene
             feedback = self.simulation.joint_feedback(self.state['generation'])
             if feedback.get('active_commands'):
@@ -1384,7 +1387,7 @@ class Runner:
             already_at_pose = near_observation_goal(feedback, poses)
             moving_arms = ()
             if not already_at_pose:
-                measured = self.measured_state(context)
+                measured = self.measured_state(context, motion_only=True)
                 moving_arms = tuple(arm for arm in ('A', 'B')
                                     if not near_observation_goal(measured, {arm: poses[arm]}))
                 already_at_pose = not moving_arms

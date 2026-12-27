@@ -77,8 +77,12 @@ export function createReplay(panel, events, load) {
     label(event, index) {
       const context = event.data.stage_context;
       const target = context.selected_instance_id;
-      const scope = sceneInputs[context.scope] ?? '测量来源未归档';
-      const purpose = {return_observe_v1: '空手回位', unpack_v1: '拆包就位'}[context.policy_node?.template_id];
+      const returnCapture = context.input_source === 'synchronized_rgbd';
+      const scope = returnCapture
+        ? '记忆实体与当前头部深度'
+        : sceneInputs[context.scope] ?? '测量来源未归档';
+      const purpose = returnCapture ? '空手回位'
+        : {return_observe_v1: '空手回位', unpack_v1: '拆包就位'}[context.policy_node?.template_id];
       const name = target ? '抓取 ' + displayEntityName(target, context.object_labels, displayEntityName(target, labels))
         : purpose ?? '未绑定目标';
       return `阶段 ${index + 1} · ${event.t_s.toFixed(2)} 秒 · ${scope} · ${name}`;

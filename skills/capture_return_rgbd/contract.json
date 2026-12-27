@@ -1,0 +1,23 @@
+{
+  "id": "capture_return_rgbd",
+  "call_when": "仅在释放后上撤或 VLA 停机后，回位分支实测尚未就位且动作待验时调用。",
+  "description": "核对当前物体的释放和上撤回执或本次策略停机回执，空手且已解除挂载。采集晚于回执的同步三路 RGBD。保留三图，绑定头部 3 深度与当前控制代次、标定、会话和双臂实测关节。只产生回位建图输入，不更新实体、不选件、不验收、不运动。",
+  "capability": "Internal return capture only. Freeze cameras 1, 2 and 3 for one motion. Only head 3 supplies TSDF depth. No Responses, Decisions, segmentation of instances or object measurements.",
+  "inputs": ["action_receipt", "current_robot_feedback", "synchronized_rgbd"],
+  "preconditions": ["roles_bound", "no_held_target", "pending_action"],
+  "requires": {"task_grounded": true, "grasp_held": false, "observation_pose_ready": false},
+  "requires_any": ["release_verified", "unpack_pending"],
+  "expected_effects": ["return_rgbd"],
+  "provides": ["return_rgbd_ready"],
+  "outputs": ["observation_id", "camera_ids", "depth_camera_id", "capture_hash"],
+  "invalidates_observation": false,
+  "captures_observation": true,
+  "repeatable": true,
+  "planning_effects": {
+    "observed": false, "capture_ready": false, "grasp_view_ready": false, "views_ready": false,
+    "scene_ready": false, "scene_available": false, "observation_map_ready": false,
+    "observation_motion_scene_ready": false
+  },
+  "failure_effects": {"return_rgbd_ready": false, "scene_available": false, "observation_motion_scene_ready": false},
+  "errors": ["return_survey_binding_unavailable", "return_geometry_unconfirmed", "unpack_requires_bound_timed_receipt", "service_or_execution_failure"]
+}

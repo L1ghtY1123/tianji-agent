@@ -123,7 +123,7 @@ def argument_contract(contract, arguments, *, motion_survey_update=False):
 SkillFact = Literal[
     'arm_bound', 'collision_scene', 'compiled_task', 'current_measurement', 'destination_bound',
     'filtered_pool', 'goal_confirmed', 'grasp_path', 'grasp_pool', 'gripper_open', 'holding_target',
-    'lift_completed', 'instance_measurement', 'return_survey',
+    'lift_completed', 'instance_measurement', 'return_survey', 'pending_action', 'return_rgbd',
     'recovery_bound', 'arm_obstructed', 'arm_cleared',
     'scene_update_input', 'scene_updated', 'no_held_target', 'no_pending_release', 'observation_pose', 'opening_bound',
     'pink_on_table', 'place_path', 'process_stopped', 'release_region', 'placement_candidates', 'remaining_known', 'retreat_completed', 'return_map',

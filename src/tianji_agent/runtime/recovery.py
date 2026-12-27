@@ -109,8 +109,9 @@ class TransferRecovery:
         return await self.handle(name, args, await self.raw(name, args))
 
     async def handle(self, name, args, result):
-        if ((name == 'observe_scene' and args.get('analysis_scope') == 'return_motion')
-                or (name == 'update_scene' and (self.context.get('observation') or {}).get('return_motion') is not None)):
+        if (name == 'capture_return_rgbd' or (name == 'observe_scene' and args.get('analysis_scope') == 'return_motion')
+                or (name == 'update_scene' and (self.context.get('return_rgbd')
+                    or (self.context.get('observation') or {}).get('return_motion')))):
             # Do not recursively repeat the survey that is already preparing a safe return.
             return result
         kind = failure_kind(name, result)

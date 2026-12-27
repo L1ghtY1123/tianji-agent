@@ -51,7 +51,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     A["ground_task"] -->|single_transfer| B["普通搬运准备 → transfer_from_observation_v1"]
-    B --> BR["return_observe_v1"] --> C["verify_placement"]
+    B --> C["verify_placement"]
     C --> V["verify_task_completion"]
     A -->|task1_transfer 或 unpack_all_to_right| P{"实测已在观测位？"}
     P -->|否| Q["observe_map_v1 → move_to_observe"]
@@ -60,12 +60,12 @@ flowchart TD
     S --> T{"select_target"}
     T -->|单件为空| F["失败"]
     T -->|批次为空| V
-    T -->|选中| U["task1 → return_observe_v1 → verify_placement"]
+    T -->|选中| U["task1 → verify_placement"]
     U -->|单件终点| V
     U -->|批次已证本件直接在桌上| W["unpack_v1 · released"]
-    W --> WR["return_observe_v1"] --> X["verify_unpack · 输入与产物关联"]
+    W --> X["verify_unpack · 输入与产物关联"]
     X --> Y["普通搬运准备 → transfer_from_observation_v1 · 产物入右盒"]
-    Y --> YR["return_observe_v1"] --> Z["verify_placement · 验收黑件"]
+    Y --> Z["verify_placement · 验收黑件"]
     Z --> L{"check_remaining_inputs"}
     L -->|还有输入| N["observe_scene · next_input"]
     N --> T
@@ -96,10 +96,10 @@ flowchart TD
     K2 --> K3["perceive_placement_zone → choose_arm<br/>generate_grasps → filter_grasp_poses"]
     K3 --> P
     P --> Q["plan_place → execute_place → verify_release"]
-    Q --> R["子图结束 · 待验放"]
-    R --> T["调用方 return_observe_v1"] --> U{"实测已回位？"}
-    U -->|是| V["新三图 · verify_placement"]
-    U -->|否| W["动作后新三图 · Responses 定位<br/>update_scene → move_to_observe"]
+    Q --> R["本件已释放 · 交付待验"]
+    R --> T["子图内部 return_observe_v1"] --> U{"实测已回位？"}
+    U -->|是| V["子图成功返回 → 外层 verify_placement 采新三图"]
+    U -->|否| W["capture_return_rgbd · 同步三相机<br/>update_scene · 最近实体与新头部深度<br/>move_to_observe · 核实到位"]
     W --> V
 ```
 
@@ -120,8 +120,8 @@ flowchart TD
     T --> F["核对本件、双臂空手静止<br/>逐关节误差 ≤ 1°、无活动命令、下使能"]
     P -->|已就位| F
     F --> V["vla_unpack · 一次策略并核实停机"]
-    V --> E["子图原位返回"]
-    E --> G["调用方 return_observe_v1"] --> H["verify_unpack<br/>比较加工前与回位后的新三图"]
+    V --> E["交还控制权 · 保留待验回执"]
+    E --> G["子图内部 return_observe_v1"] --> H["外层 verify_unpack<br/>比较加工前与回位后的新三图"]
     H -->|确认| I["消耗输入、登记产物与谱系"]
 ```
 
@@ -131,19 +131,22 @@ flowchart TD
 
 只框任务原文提及的目标、来源、目的地、支撑和参照实例。首帧按角色引用的类别与实例号或明示的计数条件筛选，后续按任务角色、永久 ID 和拆包产物证据关联。未点名的同类盒子、内衬和其他物体不登记，仅由本帧头部深度提供匿名障碍。
 
-若双臂实测已在观测位、空手、静止、双爪全开、无活动命令且下使能，跳过回位建图和运动。否则先基于本件上撤或停机回执采新三图，由 `observe_scene(return_motion)` 调用 Responses 定位，提交可用测量。`update_scene(bind_target=false)` 从同一已提交版本按永久 ID 装配最近成功的实体，叠加仅用本帧头部深度重建并去重的匿名 TSDF/ESDF。通过覆盖和令牌校验后才规划回位。回位图只供避障。验收另采三图，各路曝光晚于动作和回位反馈。
+若双臂实测已在观测位、空手、静止、双爪全开、无活动命令且下使能，跳过回位建图和运动。否则 `capture_return_rgbd` 在本次上撤或停机后同步采集三路 RGBD，保留腕图，无需 Responses、Decisions、SAM3 或 FoundationPose。只读已提交实体，禁止更新物体身份与位姿。`update_scene(bind_target=false)` 从同一已提交版本按永久 ID 装配最近成功的实体，叠加仅用本帧头部 3 去本体深度从空 TSDF 重建并重算的 ESDF。历史实体不得清除本帧匿名占据。通过覆盖和令牌校验后才规划回位。回位图只供避障。验收另采三图，各路曝光晚于动作和回位反馈。
 
 ```mermaid
 flowchart TD
     S{"下一步需要 cuRobo 避障规划？"} -->|否| Z["按技能契约执行，不建图"]
-    S -->|是| O["observe_scene<br/>有效同帧复用，否则按权限同步采集"]
+    S -->|需要测量| O["observe_scene<br/>有效同帧复用，否则按权限同步采集"]
     O --> R["三路 RGB · Responses<br/>仅定位任务实例、历史 ID、直接支撑"]
     R --> V["SAM3 · 保留各可见视角掩码<br/>指定相机深度测量"]
     V --> K["精确 CAD + FoundationPose<br/>实测 OBB / 桌面 cuboid"]
     K --> DB["MemoryManager.commit_observation<br/>事务提交并同步版本"]
     DB -->|取件观测| I["选件 → 核对来源与目的地"]
     I -->|抓放规划| A["遍历本实验永久 ID，跳过已移除或消耗的实体"]
-    DB -->|空手回位、让位或拆包就位| A
+    DB -->|入口、让位或拆包就位| A
+    S -->|动作后需回位| J["capture_return_rgbd<br/>同步三路，不调用 Responses"]
+    J -->|只读已提交的完整实体清单| A
+    J -->|当前头部 3、标定、实测关节，无实例掩码| Q
     A --> B{"本帧成功建立实体？"}
     B -->|是| N["取新实体"]
     B -->|否| H0{"数据库有该 ID 的历史实体？"}
@@ -156,7 +159,7 @@ flowchart TD
     O -->|本帧深度、标定、曝光关节| Q
     Q --> M["服务端 · 具名层<br/>全量 CAD、OBB、桌面"]
     Q --> H["服务端 · 匿名层<br/>清空工作区，只融合头部 3 去本体深度"]
-    M --> D["按模型去重匿名体素"]
+    M --> D["按本帧实测模型去重<br/>历史模型不清除占据"]
     H --> D
     D --> E["重算 ESDF"]
     M --> L["组合全工作区几何"]
@@ -258,12 +261,12 @@ flowchart LR
 | Responses · `locate_and_assign_instances` | `observe_scene`、`check_remaining_inputs`、`ground_task`、`verify_placement` | `authorized_caller`、`unresolved_need`、`current_triplet` | `boxes`、`identity`、`roles`、`support` |
 | Responses · `scene_identity_and_roles` | `observe_scene`、`check_remaining_inputs`、`ground_task`、`verify_placement` | `authorized_caller`、`unresolved_need`、`current_triplet` | `identity`、`roles`、`support` |
 | Responses · `propose_object_poses` | `perceive_placement_zone`、`plan_place` | `authorized_caller`、`unresolved_need`、`current_triplet`、`bound_target`、`measured_placement` | `object_poses` |
-| Responses · `verify_unpacking` | `verify_unpack` | `authorized_caller`、`unresolved_need`、`current_triplet`、`post_action_frame` | `unpack_result`、`boxes`、`identity` |
+| Responses · `verify_unpacking` | `verify_unpack` | `authorized_caller`、`unresolved_need`、`current_triplet`、`post_action_frame`、`post_return_frame` | `unpack_result`、`boxes`、`identity` |
 | Responses · `evaluate_graph_condition` | `router` | `authorized_caller`、`unresolved_need`、`current_triplet` | `branch` |
 | Responses · `verify_task_visual_conditions` | `verify_task_completion` | `authorized_caller`、`unresolved_need`、`current_triplet` | `visual_conditions` |
 | Decisions · `verify_grasp_held` | `verify_grasp` | `authorized_caller`、`unresolved_need`、`executing_wrist`、`one_question`、`after_lift`、`low_opening` | `object_held` |
 
-- 上表列基础契约。两个定位用途由 `verify_placement` 调用时，还要核对 `bound_target`、`post_action_frame`，同时要求 `placement` 和 `delivery_identity`。按需合并 `unpack_input`、来源清点、下一件定位和独立视觉条件。后续需要框时一次返回框和归属，能复用则不重复请求。
+- 上表列基础契约。两个定位用途由 `verify_placement` 调用时，还要核对 `bound_target`、`post_action_frame`、`post_return_frame`，同时要求 `placement` 和 `delivery_identity`。按需合并 `unpack_input`、来源清点、下一件定位和独立视觉条件。后续需要框时一次返回框和归属，能复用则不重复请求。
 - `route_task` 在采集前只问一个纯文本问题。`verify_grasp_held` 仅在抬升后开度小于 300 时，用执行臂腕图询问一次。300 至 10000 含边界按持物处理，超过 10000 异常停止。未知、失败和有效空抓分别处理。
 - `ground_task` 的后续定位仅限获准恢复。`plan_place` 只在授权的持物重规划中重提候选。`verify_task_completion` 只为未解决的独立视觉条件提问。`router` 不采图。`select_target`、`update_scene` 和 `vla_unpack` 不自行请求视觉模型。
 - 模型配置分工为 Decisions 使用 `gpt-6-luna`，所有 Responses 统一使用 `gpt-6.2-sol`。历史回放使用归档答案，不能用旧记录推断新请求的正确率。
@@ -277,11 +280,11 @@ flowchart LR
 | 名称 | 运行前证据 | 即时效果 | 延后效果 → 验收者 |
 |---|---|---|---|
 | `observe_map_v1` | `roles_bound`、`no_held_target` | `current_measurement`、`collision_scene`、`scene_updated` | — |
-| `return_observe_v1` | `roles_bound`、`no_held_target` | `observation_pose` | 保留待验动作 |
-| `task1` | `scene_observed`、`no_pending_release` | `opening_bound`、`retreat_completed` | `target_at_destination` → `verify_placement` |
-| `transfer_from_observation_v1` | `target_measured`、`destination_bound`、`scene_observed`、`release_region` | `opening_bound`、`retreat_completed` | 回位后由 `verify_placement` 核实 `target_at_destination` |
+| `return_observe_v1` | `roles_bound`、`no_held_target`、`pending_action` | `observation_pose` | 保留待验动作 |
+| `task1` | `scene_observed`、`no_pending_release` | `opening_bound`、`retreat_completed`、`observation_pose` | `target_at_destination` → `verify_placement` |
+| `transfer_from_observation_v1` | `target_measured`、`destination_bound`、`scene_observed`、`release_region` | `opening_bound`、`retreat_completed`、`observation_pose` | 回位后由 `verify_placement` 核实 `target_at_destination` |
 | `ground_task_v1` | `compiled_task`、`rgb_triplet` | `roles_bound` | — |
-| `unpack_v1` | `no_held_target`、`unpack_input_bound` | `process_stopped` | `unpacked_product` → `verify_unpack` |
+| `unpack_v1` | `no_held_target`、`unpack_input_bound` | `process_stopped`、`observation_pose` | `unpacked_product` → `verify_unpack` |
 
 `ground_task_v1` 是可引用的模板。三张固化主图直接调用 `ground_task`。`return_observe_v1` 从路由进入，仍须先验证任务已绑定、无持物，保留本件待验回执。`task1` 的图状态还要求观测位与当前取件测量。每张子图都必须走到自己的 `end`。
 
@@ -290,6 +293,7 @@ flowchart LR
 | 名称 | 运行前证据 | 即时效果 | 延后效果 → 验收者 |
 |---|---|---|---|
 | [`bind_next_transfer`](../../skills/bind_next_transfer/contract.json) | `roles_bound`、`no_held_target`、`no_pending_release` | `selection_known` | — |
+| [`capture_return_rgbd`](../../skills/capture_return_rgbd/contract.json) | `roles_bound`、`no_held_target`、`pending_action` | `return_rgbd` | — |
 | [`check_remaining_inputs`](../../skills/check_remaining_inputs/contract.json) | `no_held_target`、`no_pending_release` | `remaining_known` | — |
 | [`choose_arm`](../../skills/choose_arm/contract.json) | `target_measured`、`destination_bound`、`scene_observed`、`release_region` | `arm_bound` | — |
 | [`clear_obstructing_arm`](../../skills/clear_obstructing_arm/contract.json) | `recovery_bound`、`no_held_target`、`collision_scene`、`return_map`、`arm_obstructed` | `arm_cleared` | — |
@@ -313,9 +317,9 @@ flowchart LR
 | [`verify_release`](../../skills/verify_release/contract.json) | `gripper_open`、`retreat_completed` | `opening_bound` | — |
 | [`verify_task_completion`](../../skills/verify_task_completion/contract.json) | `roles_bound`、`no_held_target`、`no_pending_release` | `goal_confirmed` | — |
 | [`verify_unpack`](../../skills/verify_unpack/contract.json) | `process_stopped`、`no_held_target` | `unpacked_product` | — |
-| [`vla_unpack`](../../skills/vla_unpack/contract.json) | `no_held_target`、`pink_on_table`、`unpack_ready` | `process_stopped` | `unpacked_product` → `verify_unpack` |
+| [`vla_unpack`](../../skills/vla_unpack/contract.json) | `no_held_target`、`pink_on_table`、`unpack_ready` | `process_stopped`、`observation_pose` | `unpacked_product` → `verify_unpack` |
 
-共 25 个处理入口，24 个可由主图编排。`clear_obstructing_arm` 仅用于有明确臂间干涉及可解除证据的获准恢复。查阅 [效果判断](../../src/tianji_agent/runtime/skill_effects.py) 和 [调用与作用域检查](../../src/tianji_agent/runtime/controller.py)。
+共 26 个处理入口，24 个可由主图编排。`capture_return_rgbd` 专供动作后内部回位。`clear_obstructing_arm` 仅用于有明确臂间干涉及可解除证据的获准恢复。查阅 [效果判断](../../src/tianji_agent/runtime/skill_effects.py) 和 [调用与作用域检查](../../src/tianji_agent/runtime/controller.py)。
 
 ### 如何判断一个步骤是否真的完成
 
@@ -332,7 +336,7 @@ flowchart LR
 | [空间记忆](../../src/tianji_agent/memory/spatial.py) | 统一验证新建、目标绑定和复用的版本、场景令牌、图层与头部深度来源 | 场景可用性及已核验的实体 ID |
 | [共享几何](../../src/tianji_agent/geometry/) | 只计算投影、几何边界和位姿一致性 | 数值或核对结果 |
 
-完整观测独立提交物理记忆。没有任务账本时，合法观测仍可提交。回位测量只更新物理事实。普通观测在提交后按需更新任务账本。任务结算不改变碰撞清单。登记产物与消耗输入在同一事务内完成。普通写入无法通过只改状态移除加工输入。
+完整观测独立提交物理记忆。没有任务账本时，合法观测仍可提交。回位采集不写入实例测量。普通观测在提交后按需更新任务账本。任务结算不改变碰撞清单。登记产物与消耗输入在同一事务内完成。普通写入无法通过只改状态移除加工输入。
 
 ```mermaid
 flowchart LR

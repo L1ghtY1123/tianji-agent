@@ -1,6 +1,7 @@
 // Display names only. Policy IDs and archived events retain their original values.
 export const SKILL_LABELS = {
   ground_task: '绑定物体', bind_next_transfer: '绑定下一件', observe_scene: '采集场景',
+  capture_return_rgbd: '回位采集三路 RGBD',
   check_remaining_inputs: '清点余件', select_target: '选择目标', identify_target: '确认目标',
   identify_destination: '确定目的地', update_scene: '组装碰撞场景',
   perceive_placement_zone: '生成放置位姿', choose_arm: '选择执行臂', generate_grasps: '生成抓姿',
@@ -53,7 +54,7 @@ export function skillName(skill, {arguments: args = {}, template_id: template} =
   if (skill === 'update_scene' && args.bind_target) return '绑定抓取场景';
   if (skill === 'build_scene' && args.exclusion_state === 'selected') return '抓取建图';
   if (skill === 'observe_scene') {
-    if (args.analysis_scope === 'return_motion') return args.capture_mode === 'fresh' ? '补测回位场景' : '测量回位场景';
+    if (args.analysis_scope === 'return_motion') return args.capture_mode === 'fresh' ? '恢复补测' : '复用验收帧测量';
     if (args.analysis_scope === 'next_input') return '观测下一件';
   }
   return SKILL_LABELS[skill] ?? skill;

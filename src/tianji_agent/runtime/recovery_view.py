@@ -166,7 +166,10 @@ async def prepare_recovery_view(recovery, *, target_id, reason, require_pose):
                                 'generation': state['generation'], 'obstruction': obstruction,
                                 'fault_invocation_id': recovery.stack[-1]['fault_invocation_id']}
     try:
-        if not measured:
+        if c.state['facts'].get('unpack_pending') or (ctx.get('pending_transfer')
+                and not c.state['facts'].get('place_verification_completed')):
+            await recovery.needed('capture_return_rgbd')
+        elif not measured:
             await recovery.needed('observe_scene', {'analysis_scope': 'return_motion',
                 'capture_mode': 'reuse_current' if action_view else 'fresh'})
         await recovery.needed('update_scene')

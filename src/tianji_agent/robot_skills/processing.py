@@ -224,6 +224,10 @@ class ProcessingSkills:
             evidence={key: receipt[key] for key in ('process_id', 'target_id', 'action_id', 'generation')}))
         self.state['facts'].update(vla_pose_ready=False, pink_on_table=False, scene_ready=False,
                                    scene_available=False, observation_map_ready=False)
+        # Finish the policy handoff before the return router checks the measured pose.
+        self._stopped_unpack(context)
+        await asyncio.to_thread(self.simulation.release_vla)
+        self.check_generation()
         self.emit('base_vla_completed', 'VLA 已停机，待回观测位后验收拆包', receipt)
         return {'success': True, 'receipt': receipt, 'unpack_pending': True}
 

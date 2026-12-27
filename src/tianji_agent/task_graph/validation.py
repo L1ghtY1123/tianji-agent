@@ -84,6 +84,8 @@ def _observation_work(node):
         # Choice routers also depend on the remaining budget of each branch.
         return None if node.get('choices') else ('visual_condition', node['condition'])
     skill, args = node.get('skill'), node.get('arguments', {})
+    if skill == 'capture_return_rgbd':
+        return skill, ''
     if skill == 'observe_scene':
         return skill, args.get('analysis_scope', 'scene')
     if skill == 'update_scene':
@@ -99,7 +101,7 @@ def _completed_observation_work(completed, node, contract, status, work):
     skill = node['skill']
     if status not in {'success', 'empty'} or contract.get('invalidates_observation'):
         return frozenset()
-    if skill in {'ground_task', 'check_remaining_inputs'}:
+    if skill in {'ground_task', 'check_remaining_inputs', 'capture_return_rgbd'}:
         return frozenset({work})
     if skill == 'observe_scene':
         evidence = {pair for pair in completed if pair[0] in {'ground_task', 'check_remaining_inputs'}}
@@ -155,14 +157,14 @@ def _invocation_conflict(node, facts, completed, single_transfer):
         return None
     skill = node.get('skill')
     if skill == 'update_scene':
-        depth = ('observe_scene', 'return_motion') in completed
+        depth = ('capture_return_rgbd', '') in completed or ('observe_scene', 'return_motion') in completed
         if facts.get('task_verified') and not depth:
             return 'return_requires_action_depth'
     if skill == 'move_to_observe':
         if single_transfer and not (facts.get('release_verified') or facts.get('unpack_verified') or facts.get('task_verified')):
             return 'single_transfer_requires_initial_pickup_view'
         if ((facts.get('release_verified') or facts.get('unpack_pending') or facts.get('unpack_verified'))
-                and ('observe_scene', 'return_motion') not in completed):
+                and ('capture_return_rgbd', '') not in completed and ('observe_scene', 'return_motion') not in completed):
             return 'return_requires_action_depth'
     if skill == 'identify_destination':
         args = node['arguments']
@@ -297,12 +299,17 @@ def validate_capabilities(graph, catalog, *, task=None, initial_bindings=(), ini
                 elif state.get('observation_pose_ready'):
                     allowed = step == ('verify_unpack' if process else 'verify_placement')
                 else:
-                    allowed = scope.get('template_id') == 'return_observe_v1'
+                    allowed = scope.get('template_id') == 'return_observe_v1' and (
+                        pose_check or step in {'capture_return_rgbd', 'update_scene', 'move_to_observe'})
                 if not allowed:
                     issues.append('action_requires_return_then_review:' + scope['id'] + '/' + identifier)
                     continue
             if kind == 'skill':
-                motion_survey_update = node['skill'] == 'update_scene' and ('observe_scene', 'return_motion') in completed
+                if node['skill'] == 'capture_return_rgbd' and scope.get('template_id') != 'return_observe_v1':
+                    issues.append('return_capture_outside_action:' + identifier)
+                    continue
+                motion_survey_update = node['skill'] == 'update_scene' and bool(
+                    completed & {('capture_return_rgbd', ''), ('observe_scene', 'return_motion')})
                 if require_completion:
                     call = root_call or identifier
                     task1 = scope.get('template_id') == 'task1' or state.get('pending_task1_review', False)
@@ -492,7 +499,6 @@ def validate_capabilities(graph, catalog, *, task=None, initial_bindings=(), ini
         for scope in (data, *data['subgraphs']):
             for node in scope['nodes']:
                 if (node.get('skill') == 'observe_scene'
-                        and scope.get('template_id') != 'return_observe_v1'
                         and node['arguments'].get('capture_mode', 'reuse_current') != 'reuse_current'):
                     issues.append('single_transfer_forbids_recapture:' + node['id'])
     if issues:

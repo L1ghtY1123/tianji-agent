@@ -27,15 +27,15 @@ VISUAL_CALL_POLICY = {
         'call_when': 'First synchronized triplet only. Return graph, inventory with per-camera boxes and per-instance CAD IDs or null, identity, roles, support, order and source census together.'},
     'locate_and_assign_instances': {'expected_effects': ['boxes', 'identity', 'roles', 'support'], 'callers': GROUNDING_CALLERS,
         'optional_effects': ['source_census', 'next_target'],
-        'call_when': 'A new survey or source census needs missing boxes. Include identity and roles in the same answer. ground_task only during recovery.'},
+        'call_when': 'A task measurement or source census needs missing boxes. A return capture never requests localization. Include identity and roles in the same answer. ground_task only during recovery.'},
     'scene_identity_and_roles': {'expected_effects': ['identity', 'roles', 'support'], 'callers': GROUNDING_CALLERS,
         'optional_effects': ['source_census', 'next_target'],
         'call_when': 'Current boxes exist but role or history bindings are missing. Reuse a matching assignment. ground_task only during recovery.'},
     'propose_object_poses': {'expected_effects': ['object_poses'], 'callers': ('perceive_placement_zone', 'plan_place'),
-        'call_when': 'Request four object poses once target, destination, CAD/OBB, support and scene are bound. Skip task1. Only plan_place recovery uses the verified attachment to request a replacement set.'},
+        'call_when': 'Request four object poses once target, destination, CAD/OBB, support and the triplet are bound. No collision scene required. Skip task1. Only plan_place recovery uses the verified attachment to request a replacement set.'},
     'verify_unpacking': {'expected_effects': ['unpack_result', 'boxes', 'identity'], 'callers': ('verify_unpack',),
         'optional_effects': ['roles', 'support', 'source_census', 'next_target', 'visual_conditions'],
-        'call_when': 'Only after the bound VLA stop. Compare pre-policy RGB and the new triplet. Bind the new black CAD part on the work table. Include required next inputs and final conditions when processing ends the round.'},
+        'call_when': 'Only after bound VLA stop and measured return to observation. Compare pre-policy RGB and a new post-return triplet. Bind the new black CAD part on the work table. Include required next inputs and final conditions when processing ends the round.'},
     'evaluate_graph_condition': {'expected_effects': ['branch'], 'callers': ('router',),
         'call_when': 'A verbatim independent branch condition needs a current post-action triplet. A router cannot capture.'},
     'verify_task_visual_conditions': {'expected_effects': ['visual_conditions'], 'callers': ('verify_task_completion',),
@@ -57,12 +57,13 @@ for purpose, rule in VISUAL_CALL_POLICY.items():
         rule['preconditions'].extend(['bound_target', 'measured_placement'])
     if purpose in ('locate_and_assign_instances', 'scene_identity_and_roles'):
         rule['verify_placement'] = {
-            'preconditions': ['bound_target', 'post_action_frame'],
+            'call_when': 'After release, retreat and measured return to observation, review the same item on a new triplet.',
+            'preconditions': ['bound_target', 'post_action_frame', 'post_return_frame'],
             'expected_effects': ['placement', 'delivery_identity'],
             'optional_effects': ['unpack_input', 'visual_conditions'],
         }
     if purpose == 'verify_unpacking':
-        rule['preconditions'].append('post_action_frame')
+        rule['preconditions'].extend(['post_action_frame', 'post_return_frame'])
 
 
 def check_request(endpoint, payload, capture, purpose, call):
@@ -90,6 +91,7 @@ def check_request(endpoint, payload, capture, purpose, call):
         expected.update(review['expected_effects'])
         optional.update(review['optional_effects'])
     view = call.get('action_view') or {}
+    pose = call.get('observation_view') or {}
     arm = call.get('arm')
     wrist = WRIST_CAMERAS.get(arm)
     jaw = capture.get('arms', {}).get(arm, {})
@@ -101,7 +103,15 @@ def check_request(endpoint, payload, capture, purpose, call):
                      and len(payload['input'][0].get('content', ())) == 1
                      and payload['input'][0]['content'][0].get('type') == 'input_text'
                      and bool(payload['input'][0]['content'][0].get('text', '').strip()),
-        'current_triplet': dated and set(views) == {'1', '2', '3'},
+        'current_triplet': dated and set(views) == {'1', '2', '3'} and capture.get('capture_authority') != 'capture_return_rgbd',
+        'post_return_frame': bool(capture.get('capture_authority') == call.get('skill')
+                                  and pose.get('gripper_open_verified') is True
+                                  and pose.get('source') in {'completed_return_motion', 'already_near_observation', 'measured_observation_pose'}
+                                  and pose.get('epoch') == view.get('epoch')
+                                  and pose.get('session_id') == capture.get('session_id')
+                                  and pose.get('generation') == capture.get('generation')
+                                  and all(v.get('capture_time', 0) > pose.get('feedback_time', float('inf'))
+                                          for v in views.values())),
         'executing_wrist': dated and wrist and set(views) == {wrist} and capture.get('arm') == arm
                            and capture.get('source') == 'gripper_wrist_rgbd',
         'after_lift': bool(wrist and wrist in views and type(call.get('lift_time')) in (float, int)

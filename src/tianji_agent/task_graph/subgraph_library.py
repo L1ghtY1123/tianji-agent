@@ -124,7 +124,7 @@ def template_schemas(catalog):
         'template': {'type': 'string', 'const': name},
         'arguments': deepcopy(template['arguments'])},
         'required': ['id', 'template', 'arguments'], 'additionalProperties': False}
-        for name, template in library_catalog(catalog).items()]
+        for name, template in library_catalog(catalog).items() if name != "return_observe_v1"]
 
 
 def bind_parameters(value, arguments):
@@ -178,6 +178,8 @@ def expand_templates(scopes, *, catalog=None):
 
     result = []
     for scope in scopes:
+        if isinstance(scope, dict) and scope.get('template') == 'return_observe_v1':
+            raise ValueError('return_is_internal_to_action_template')
         if isinstance(scope, dict) and 'template' in scope and len(str(scope.get('id', ''))) > 40:
             raise ValueError('subgraph_template_id_too_long')
         result.extend(instantiate(scope) if isinstance(scope, dict) and 'template' in scope else [deepcopy(scope)])

@@ -483,7 +483,7 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
             'new_product_group': group_or_null,
             'verdict': _choice(('PASS', 'FAIL', 'REOBSERVE')),
             'reason': {'type': 'string'}}
-        rules += (' Compare the selected pink input in BEFORE_UNPACK with CURRENT images captured after confirmed policy stop. Viewpoints may differ. '
+        rules += (' Compare the selected pink input in BEFORE_UNPACK with CURRENT images captured at observation after confirmed policy stop and return. Viewpoints may differ. '
                   'When selected_input_xyxy is provided it marks this input in that BEFORE image in normalized coordinates. '
                   'PASS only if one newly exposed, separate black CAD workpiece from THIS input is visible '
                   'resting on the work table. Exclude pre-existing parts, bin contents and other packages. '

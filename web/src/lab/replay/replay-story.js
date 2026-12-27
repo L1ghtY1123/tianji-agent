@@ -23,6 +23,7 @@ const PURPOSES = {
 const STATUS_NAMES = { complete: '完成', failed: '失败', warning: '需关注', incomplete: '未记录结束', recorded: '已记录', cancelled: '已取消' };
 const PHASES = {
   observe: ['观测', 'observe_scene', 'observe', 'bind_objects'],
+  capture: ['回位采集三路 RGBD', 'capture_return_rgbd'],
   map: SCENE_PHASE,
   grasp: ['抓取', 'identify_target', 'identify_destination', 'choose_arm', 'build_scene', 'generate_grasps', 'filter_grasp_poses', 'evaluate_arms', 'plan_grasp', 'plan_grasp_and_place', 'execute_approach', 'execute_grasp', 'close_gripper', 'execute_lift', 'verify_grasp'],
   place: ['放置', 'plan_place', 'execute_place', 'verify_release', 'verify_placement', 'verify_place', 'observe_result'],

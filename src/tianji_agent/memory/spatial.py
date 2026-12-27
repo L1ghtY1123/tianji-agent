@@ -74,7 +74,7 @@ class SpatialMemory:
         entities = scene.get('object_layers', {}).get('entities', {})
         return bool(self.motion_scene_ready(observation.get('generation'))
                     and scene.get('request_hash')
-                    and scene['request_hash'] == observation.get('identity_binding', {}).get('request_hash')
+                    and scene['request_hash'] == observation.get('mapping_request_hash')
                     and scene.get('mapping_world') == observation.get('mapping_world')
                     and scene.get('observation_id') == observation.get('observation_id')
                     and scene.get('mapping_strategy', {}).get('requested_scope') == 'global'
@@ -99,8 +99,8 @@ class SpatialMemory:
     def mapping_operation(self, observation, *, exclusion_state, target_id):
         """Choose the service operation from the bound measurement, never from a graph hint."""
         scene = self._scene
-        if not observation.get('identity_binding', {}).get('request_hash'):
-            raise ValueError('scene_responses_evidence_required')
+        if not observation.get('mapping_request_hash'):
+            raise ValueError('scene_update_input_unconfirmed')
         world = observation.get('mapping_world')
         if not world or not all(world.get(key) for key in
                                 ('run_id', 'session_id', 'bridge_instance_id', 'geometry_revision')):
@@ -118,7 +118,11 @@ class SpatialMemory:
             raise ValueError('collision_database_revision_changed')
         frame = observation['observation_id']
         if set(observation.get('views', {})) != {'1', '2', '3'}:
-            raise ValueError('scene_update_requires_instance_observation')
+            raise ValueError('scene_update_requires_rgbd_triplet')
+        if observation.get('capture_only'):
+            if target_id or any(s['current'] for s in observation['geometry_sources'].values()):
+                raise ValueError('return_survey_binding_unavailable')
+            return 'global', 'fresh_rgbd_without_measurement'
         if not scene:
             return 'global', 'initial_measurement'
         if scene.get('global_observation_id') != frame:
@@ -143,7 +147,7 @@ class SpatialMemory:
         bounds = scene.get('collision_layer_bounds', {})
         if (any(bounds.get(key) != scene[key] for key in ('scene_token', 'observation_id', 'generation'))
                 or scene.get('database_revision') != source_revision
-                or scene.get('request_hash') != observation['identity_binding']['request_hash']):
+                or scene.get('request_hash') != observation['mapping_request_hash']):
             raise ValueError('collision_publication_source_mismatch')
         coverage = scene.get('coverage', {})
         layers = bounds.get('layers', {})
@@ -194,6 +198,11 @@ class SpatialMemory:
                 or not mapping.get('head_depth_pixels', {}).get('valid_in_workspace')):
             raise AlgorithmError('return_geometry_unconfirmed', code='return_geometry_unconfirmed',
                 details={'observation_id': observation['observation_id'], 'head_depth_pixels': mapping.get('head_depth_pixels')})
+        if observation.get('capture_only') and (
+                mapping['head_depth_pixels'].get('assigned_to_models') != 0
+                or not mapping['head_depth_pixels'].get('anonymous')
+                or mapping.get('cleared_tsdf_cells_by_model') != {}):
+            raise ValueError('return_depth_ownership_unconfirmed')
         workspace = (head.get('enabled') is True and head.get('kind') == 'voxel'
                      and head.get('geometry_source') == 'workspace_tsdf_esdf'
                      and head.get('camera_ids') == ['3']

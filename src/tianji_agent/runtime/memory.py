@@ -9,6 +9,7 @@ from ..perception.geometry.observation_geometry import current_table_measurement
 
 def record_object_observation(memory, measurements, capture, observation, *, run_id, step):
     observation['identity_binding'] = measurement_identity(observation)
+    observation['mapping_request_hash'] = observation['identity_binding']['request_hash']
     measured = geometry_update(observation)
     visible_ids = memory.commit_observation(capture, observation, run_id=run_id, step=step)
     measurements.update(measured.measurements)

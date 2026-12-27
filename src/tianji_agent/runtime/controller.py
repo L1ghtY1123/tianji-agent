@@ -145,10 +145,7 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
     async def capture_observation(self, context, *, capture=None, bootstrap=False, after_time=None):
         if (context.get('single_transfer') and capture is None and not context.get('recovery_observation')
                 and not context.get('recovery_view')
-                and not (context.get('capture_authority') == 'observe_scene'
-                         and self.state['facts'].get('release_verified')
-                         and not self.state['facts'].get('place_verification_completed'))
-                and context.get('capture_authority') not in {'verify_placement', 'verify_unpack'}):
+                and context.get('capture_authority') not in {'capture_return_rgbd', 'verify_placement', 'verify_unpack'}):
             raise DiagnosticError('single_transfer_frame_unavailable', {'purpose': context.get('capture_authority')})
         authority = context.get('capture_authority')
         if capture is None and not bootstrap and not authority:
@@ -437,8 +434,8 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
             self.state['facts']['task_verified'] = True
         for fact in effects:
             self.state['facts'][fact] = status == 'success'
-        if status == 'success' and name in {'observe_scene', 'update_scene', 'clear_obstructing_arm', 'move_to_observe'}:
-            survey = name == 'update_scene' and bool(context['observation'].get('return_motion'))
+        if status == 'success' and name in {'observe_scene', 'capture_return_rgbd', 'update_scene', 'clear_obstructing_arm', 'move_to_observe'}:
+            survey = name == 'update_scene' and bool(inputs['observation'].get('return_motion'))
             declared = self.registry.resolved_contract(name, arguments or {}, motion_survey_update=survey)
             self.state['facts'].update(declared['planning_effects'])
         if status in {'failure', 'unknown'}:
@@ -969,15 +966,12 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
             if context.get('recovery_view'):
                 from .recovery_view import observe_recovery_scene
                 return await observe_recovery_scene(self, context)
-            if self.state['facts'].get('unpack_pending') or (context.get('delivery_view') or {}).get('processed_input_id'):
+            if (context.get('delivery_view') or {}).get('processed_input_id'):
                 return await observe_process_return(self, context)
-            if self.state['facts'].get('place_verification_completed'):
-                # VLA preparation consumes the review triplet, without a new model request.
-                capture = await self.capture_scene_observation(context, arguments, purpose='return_motion')
-            else:
-                capture = await self.capture_observation(context, after_time=context['place_retreat_feedback']['time'])
-                capture['release_sample_id'] = context['release_receipt']['observation_id']
-                context['post_place_capture'] = capture
+            if not self.state['facts'].get('place_verification_completed'):
+                raise DiagnosticError('return_release_frame_unavailable', {})
+            # Approaching VLA reuses the full placement review and its assignment.
+            capture = await self.capture_scene_observation(context, arguments, purpose='return_motion')
             return await observe_release_return(self, context, capture)
 
         capture = await self.capture_scene_observation(context, arguments)

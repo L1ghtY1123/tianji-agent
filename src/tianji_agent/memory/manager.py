@@ -181,11 +181,21 @@ class MemoryManager:
         return (self._measurement is not None and self._measurement == self._measurement_key(observation)
                 and self.objects.observation_id == observation['observation_id'])
 
+    def has_mapping_input(self, observation):
+        """A sensor-only exposure may read committed geometry but cannot supply new measurements."""
+        if not observation.get('capture_only'):
+            return self.has_measurement(observation)
+        return bool(self.geometry.latest and observation.get('mapping_request_hash')
+                    and not observation.get('identity_binding') and not observation.get('objects')
+                    and not observation.get('demo_tables') and set(observation['views']) == {'1', '2', '3'}
+                    and all(not v.get('identity_masks') and not v.get('instance_masks')
+                            for v in observation['views'].values()))
+
     def scene_input(self, observation, *, missing_evidence=None):
         """Use one committed revision for all obstacles. Only this exposure supplies pixels."""
         self.synchronize()
-        if not self.has_measurement(observation):
-            raise ValueError('scene_requires_committed_responses_observation')
+        if not self.has_mapping_input(observation):
+            raise ValueError('scene_update_input_unconfirmed')
         revision = self.geometry.database_revision
         records = self.objects.entities()
         active = {key for key, row in records.items() if row['status'] == 'active'}
@@ -193,13 +203,13 @@ class MemoryManager:
         samples = {obj['id']: obj for obj in observation['objects'] if obj['kind'] != 'marker'}
         if len(samples) != sum(obj['kind'] != 'marker' for obj in observation['objects']) or samples.keys() - active:
             raise ValueError('collision_observation_instance_mismatch')
-        current_tables = observation['demo_tables']['tables']
+        current_tables = {} if observation.get('capture_only') else observation['demo_tables']['tables']
         if current_tables.keys() - {key for key in active if records[key]['kind'] == 'table'}:
             raise ValueError('collision_observation_table_mismatch')
         models = collision_models(records, self.geometry, frame=frame, generation=observation['generation'],
                                   missing_evidence=missing_evidence)
         for key, source in models['geometry_sources'].items():
-            source['mask_cameras'] = sorted(k for k, v in observation['views'].items() if key in v['identity_masks'])
+            source['mask_cameras'] = sorted(k for k, v in observation['views'].items() if key in v.get('identity_masks', {}))
             stored = records[key].get('geometry_reference')
             if source['geometry'] == 'cuboid':
                 if (key in current_tables and stored != table_reference(current_tables[key])
