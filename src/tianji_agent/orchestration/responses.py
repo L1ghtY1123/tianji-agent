@@ -106,8 +106,7 @@ class ResponsesBudget:
 
 class ResponsesCompiler(VisualAPI):
     endpoint = '/v1/responses'
-    model = 'gpt-6.1-terra'
-    planning_model = 'gpt-6.2-sol'
+    model = 'gpt-6.2-sol'
     reasoning_effort = 'low'
     source = 'openai_responses_proposal'
     error_prefix = 'responses'
@@ -168,9 +167,7 @@ class ResponsesCompiler(VisualAPI):
         caller = model_call.get('skill')
         if caller not in policy['callers'] or caller == 'ground_task' and not model_call.get('recovery_observation'):
             raise VisualDecisionError('responses_caller_not_authorized')
-        # Placement can overlap scene review. Keep the selected model local to this request.
-        model = self.planning_model if purpose in ('compile_task', 'propose_object_poses') else self.model
-        payload = {**payload, 'model': model}
+        payload = {**payload, 'model': self.model}
         if purpose not in ('compile_task', 'initial_scene'):
             if self._initial_key is None:
                 raise VisualDecisionError('responses_requires_compiled_graph')
@@ -417,6 +414,7 @@ class ResponsesCompiler(VisualAPI):
             'Each visible box is integer xyxy normalized to 0..1000, including wrist views. ' + VIEW_RULE +
             'For a distinct per-view appearance '
             'or an uncertain box with no bounds, use the detailed view object. Null instance leaves a proposal unbound. '
+            'Only include instances referenced by selectors or an explicit initial count. Omit all other boxes. '
             'Proposal labels count non-null views in group order, within each group 3 then 2 then 1.')
         definitions = schema.pop('$defs')
         models = [code for code, record in self.known_assets.items() if code == record['asset_id'] and record['kinds']]
@@ -499,6 +497,9 @@ class ResponsesCompiler(VisualAPI):
                 revision_allowed = True
                 from .scene_grounding import expand_initial_inventory
 
+                if any(row['scene_quote'] not in context['instruction']
+                       for row in self._graph_proposal.get('declared_objects', ())):
+                    raise ValueError('scene_class_requires_unique_exact_scene_quote')
                 if fixed:
                     self._graph_proposal = bind_fixed_graph(fixed, self._graph_proposal)
                 else:

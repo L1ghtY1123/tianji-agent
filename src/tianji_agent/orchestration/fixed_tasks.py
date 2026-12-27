@@ -68,8 +68,8 @@ def scene_request(entry, entities):
     }
     if entry['graph']['id'] == 'single_transfer':
         protocol['role_binding'] = (
-            'Declare all distinct visible workcell categories with observed color and a short English SAM3 noun phrase '
-            'without location. Reuse one category for both identical bins. scene_index indexes declared_objects '
+            'Declare only task roles. Use verbatim scene_quote from the instruction, observed color and a short English SAM3 noun phrase '
+            'without location. Only include the bins explicitly named. scene_index indexes declared_objects '
             'from 1. Bind one target object, its source if named (else null), and the physical destination. '
             'Reuse the same instance for a shared table. '
             'Use robot_left or robot_right for an explicit side, true otherwise. requested_attributes and '
@@ -86,11 +86,10 @@ def scene_request(entry, entities):
     else:
         roles = {f's{i}': role for i, role in enumerate(entry['task_selectors'], 1)}
         protocol.update(declared_objects=entry['declared_objects'], selectors=roles)
-        protocol['additional_subjects'] = (
-            'Use the listed categories for all matching instances, including both bins. Append other visible '
-            'workcell categories after declared_objects, using continuing scene_index numbers and a short '
-            'English segmentation_prompt. Return [] when none. These have no task selector.')
-        fields['additional_subjects'] = _array(visible_category_schema())
+        protocol['role_binding'] = (
+            'Use only the listed classes and explicitly requested instances. A named bin does not imply '
+            'the other bin or any liner. Omit unrequested items, even in the same category.')
+        fields['scene_inventory']['items']['properties']['scene_index']['maximum'] = len(entry['declared_objects'])
         fields['bindings'] = _record(dict.fromkeys(roles, _record(binding)))
     if entry['graph']['id'] == 'task1_transfer':
         fields['point_quote'] = {'type': ['string', 'null'], 'description': 'Exact station point words like A点, else null.'}
@@ -153,7 +152,6 @@ def bind_fixed_graph(entry, answer):
     else:
         data = deepcopy({k: entry[k] for k in ('task', 'declared_objects', 'task_selectors',
                                                'destination_regions', 'support_table_refs', 'graph')})
-        data['declared_objects'].extend(answer['additional_subjects'])
         for i, role in enumerate(data['task_selectors'], 1):
             binding = answer['bindings'][f's{i}']
             role.update(instruction_quote=binding['instruction_quote'], instances=binding['instances'],

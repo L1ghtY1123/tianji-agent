@@ -34,7 +34,7 @@ export function eventName(title) {
 }
 
 const templates = {
-  observe_map_v1: '观测与建图', task1: 'task 1 搬运', single_arm_transfer_v1: '单臂搬运',
+  observe_map_v1: '观测与建图', task1: 'task 1 搬运',
   transfer_from_observation_v1: '抓取放置', return_observe_v1: '回观测位',
   unpack_v1: 'VLA 拆包', ground_task_v1: '绑定物体',
 };

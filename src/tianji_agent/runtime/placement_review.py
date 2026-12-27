@@ -160,7 +160,10 @@ async def verify_placement(controller, context):
     if (retreat['generation'] != sample['generation'] or retreat.get('session_id') != sample['session_id']
             or retreat['time'] < sample['time'] or receipt['observation_id'] != sample['observation_id']):
         raise DiagnosticError('post_release_retreat_feedback_changed', {})
-    frame = await controller.capture_observation(context, after_time=retreat['time'])
+    after_time = max(retreat['time'], context['observation_view']['feedback_time'])
+    frame = await controller.capture_observation(context, after_time=after_time)
+    if any(view['capture_time'] <= after_time for view in frame['views'].values()):
+        raise DiagnosticError('placement_observation_not_bound', {'observation_id': frame['observation_id']})
     controller.record_observation(frame, 'placement_review')
     run_id = controller.run_id
     _check_capture(controller, context, frame, run_id)
@@ -170,7 +173,7 @@ async def verify_placement(controller, context):
     context['post_place_capture'] = frame
     context['delivery_view'] = review['action_view'] = {
         'source': 'retreat', 'action_id': receipt['release_feedback_id'], 'release_id': sample['observation_id'],
-        'session_id': sample['session_id'], 'generation': sample['generation'], 'feedback_time': retreat['time'],
+        'session_id': sample['session_id'], 'generation': sample['generation'], 'feedback_time': after_time,
         'epoch': controller.observation_epoch, 'next_capture_id': frame['observation_id']}
     goal = review['review_context']
     staged = ('vla_unpack' in goal['outstanding_if_verified'].get('processing', ())

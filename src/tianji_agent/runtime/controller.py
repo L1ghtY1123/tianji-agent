@@ -145,6 +145,9 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
     async def capture_observation(self, context, *, capture=None, bootstrap=False, after_time=None):
         if (context.get('single_transfer') and capture is None and not context.get('recovery_observation')
                 and not context.get('recovery_view')
+                and not (context.get('capture_authority') == 'observe_scene'
+                         and self.state['facts'].get('release_verified')
+                         and not self.state['facts'].get('place_verification_completed'))
                 and context.get('capture_authority') not in {'verify_placement', 'verify_unpack'}):
             raise DiagnosticError('single_transfer_frame_unavailable', {'purpose': context.get('capture_authority')})
         authority = context.get('capture_authority')
@@ -158,10 +161,10 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
                         and view['epoch'] == self.observation_epoch)
         if after_return and capture is None:
             after_time = max(after_time or 0., view['feedback_time'])
-        trigger = (self.state.get('current_step') or {}).get('trigger') or {}
-        if (capture is None and authority in {'verify_placement', 'verify_unpack'}
-                and trigger.get('source') == 'recovery' and trigger.get('kind') == 'observation'):
-            # A retry must be newer than the inconclusive triplet, not merely newer than the return.
+        if capture is None and authority in {'verify_placement', 'verify_unpack'}:
+            if not after_return:
+                raise DiagnosticError('observation_pose_unconfirmed', {'skill': authority})
+            # Never reuse the motion survey or an inconclusive review.
             after_time = max(after_time or 0., context['latest_capture']['time'])
         result = await super().capture_observation(context, capture=capture, after_time=after_time)
         if after_return:
@@ -727,7 +730,7 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
             feedback = self.simulation.joint_feedback(self.state['generation'], refresh=True)
         goals = observation_poses(context['planning_settings'])
         if (context.get('holding') or self.holding_state or not feedback.get('arms_idle')
-                or feedback.get('enable_state') != {'A': 0, 'B': 0} or feedback.get('readiness_errors')
+                or feedback.get('active_commands') or feedback.get('enable_state') != {'A': 0, 'B': 0} or feedback.get('readiness_errors')
                 or feedback.get('generation') != self.state['generation']
                 or feedback.get('session_id') != context['latest_capture']['session_id']):
             return False
@@ -968,7 +971,13 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
                 return await observe_recovery_scene(self, context)
             if self.state['facts'].get('unpack_pending') or (context.get('delivery_view') or {}).get('processed_input_id'):
                 return await observe_process_return(self, context)
-            capture = await self.capture_scene_observation(context, arguments, purpose='return_motion')
+            if self.state['facts'].get('place_verification_completed'):
+                # VLA preparation consumes the review triplet, without a new model request.
+                capture = await self.capture_scene_observation(context, arguments, purpose='return_motion')
+            else:
+                capture = await self.capture_observation(context, after_time=context['place_retreat_feedback']['time'])
+                capture['release_sample_id'] = context['release_receipt']['observation_id']
+                context['post_place_capture'] = capture
             return await observe_release_return(self, context, capture)
 
         capture = await self.capture_scene_observation(context, arguments)

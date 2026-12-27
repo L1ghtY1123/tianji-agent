@@ -3,8 +3,8 @@
   "preconditions": ["roles_bound", "no_held_target"],
   "expected_effects": ["current_measurement"],
   "visual_needs": ["boxes", "identity", "roles", "support"],
-  "call_when": "需要取件观测、下一件定位或为空手运动建图时使用。scene 用于普通测量，next_input 用于已确认的下一件，return_motion 用于本次释放、VLA 停机或授权恢复后的空手运动。Task 1 不要求移走已交付粉件。",
-  "description": "每次建图先取得当前三路 RGB 的 Responses 实例分组、框、历史 ID 和支撑关系。复用同一帧的编排、绑定、验放、拆包或清点结果。缺少有效观测时采集同步三图，并在一次 Responses 中合并所需事实。按实例和视角绑定 SAM3 掩码，测量全部可测物体，包含非任务障碍和已交付件。未见或无法建立实体时记录该 ID 的测量缺口，继续提交其余实例。原几何由记忆层保留用于避障。历史桌面不得写入本帧实测。普通物体、桌面、黑件及两盒的几何只用头部 3。Task 1 从左盒抓粉件只用左腕 2，不换相机。深度覆盖至少 50%，有效点至少 30，FoundationPose 至少 33。保留原生 CAD 位姿，OBB 与 GraspGen 共用同一份实测点云。提交可用测量，分别记录未见、已关联但缺测、头部仅见局部。补抓的支撑桌面在本次提交前测量。选件只读测量，需要避障时再由 update_scene 准备场景。空手运动观测须绑定本次动作或故障和当前三图，不能授权选件或代替验收。",
+  "call_when": "需要取件观测、下一件定位或为空手运动建图时使用。scene 用于普通测量，next_input 用于已确认的下一件，return_motion 在动作结束后按需新采三图供空手回位。拆包就位仅复用已验放的同帧定位。Task 1 不要求移走已交付粉件。",
+  "description": "每次建图先取得当前三路 RGB 的 Responses 实例分组、框、历史 ID 和支撑关系。复用同一帧的编排、绑定、验放、拆包或清点结果。缺少有效观测时采集同步三图，并在一次 Responses 中合并所需事实。按实例和视角绑定 SAM3 掩码，只定位和测量任务提及的实例，包含已交付的同一 ID。未提及物体仅由当前头部深度提供匿名障碍。未见或无法建立实体时记录该 ID 的测量缺口，继续提交其余实例。原几何由记忆层保留用于避障。历史桌面不得写入本帧实测。普通物体、桌面、黑件及两盒的几何只用头部 3。Task 1 从左盒抓粉件只用左腕 2，不换相机。深度覆盖至少 50%，有效点至少 30，FoundationPose 至少 33。保留原生 CAD 位姿，OBB 与 GraspGen 共用同一份实测点云。提交可用测量，分别记录未见、已关联但缺测、头部仅见局部。补抓的支撑桌面在本次提交前测量。选件只读测量，需要避障时再由 update_scene 准备场景。空手运动观测须绑定本次动作或故障和当前三图，不能授权选件或代替验收。",
   "inputs": [
     "compiled_selection_rules",
     "grounded_entity_refs",
@@ -79,11 +79,19 @@
   "argument_rules": [
     {
       "when_arguments": {
-        "analysis_scope": "return_motion"
+        "analysis_scope": "return_motion",
+        "capture_mode": "fresh"
       },
       "requires": {
         "observation_pose_ready": false
       },
+      "effects": {}
+    },
+    {
+      "when_arguments": {
+        "analysis_scope": "return_motion"
+      },
+      "requires": {},
       "requires_any": [
         "release_verified",
         "unpack_pending",

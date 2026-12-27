@@ -309,7 +309,6 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
             status["luna"] = {"ready": bool(runner.judgments.api_key and runner.compiler.api_key),
                               "model": "gpt-6-luna", "decisions_model": "gpt-6-luna",
                               "responses_model": runner.compiler.model,
-                              "responses_planning_model": runner.compiler.planning_model,
                               "responses_reasoning_effort": runner.compiler.reasoning_effort,
                               "api_verified": any(
                                   e["kind"] == "vision_model_call" and not e["data"].get("error")

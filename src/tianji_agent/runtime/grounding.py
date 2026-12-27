@@ -298,7 +298,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                             and (not next_input or pending.get('associated_frame') == capture['observation_id']))
         product_view = matching_product or unpack_check is not None
         # A delivered product leaves the pickup set, but the review still needs its CAD category.
-        if product_view or (for_motion and controller.state['facts'].get('unpack_pending')) or any(
+        if product_view or any(
                 memory[i].get('input_entity_id') for i in delivery_ids):
             from ..orchestration.schema import DeclaredObject
             from ..workcell.unpack import vla_processing_effect
@@ -363,7 +363,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                         else (context.get('post_place_capture') or {}).get('observation_id'))
         reuse_review = next_input and not placement and unpack_check is None and frame[1] == review_frame
         if same_frame and for_motion:
-            # A negative or inconclusive verdict still carries the scene survey for safe return.
+            # A VLA approach can only reuse the bound placement review of this frame.
             action = prior_result.get('action_id')
             reviewed_hash = view.get('request_hash') if view.get('next_capture_id') == frame[1] else None
             if (not prior.get('request_hash') or (prior.get('generation'), prior.get('observation_id')) != frame
@@ -545,16 +545,10 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             return {'verdict': verdict, 'responses_verdict': reported, 'reason': comparison['reason'], 'product_group': name,
                     'boxes': boxes, 'observation_id': frame[1], 'generation': frame[0],
                     'request_hash': assignment['request_hash'], 'before_observation_id': before['observation_id']}
-        if assignment.get('additional_subjects'):
-            from ..orchestration.schema import DeclaredObject
-
-            for row in assignment['additional_subjects']:
-                declarations.append(DeclaredObject.model_validate(row))
-                asked.add(row['scene_quote'])
         if not first_frame:
             reference['temporal_box_frame'] = frame
             reference['temporal_box_quotes'] = sorted(asked)
-        # Roles control selection and quotas only. Keep the full physical inventory for measurement.
+        # Role counts apply to the current task inventory.
         task_refs = {s.ref for s in task_selectors}
         proposals = [s for s in proposals if s.ref in task_refs]
         remaining = max(0, plan.task.quantity - len(delivered)) if plan.task.scope == 'count' else None

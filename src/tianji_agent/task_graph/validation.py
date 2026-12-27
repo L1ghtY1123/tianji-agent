@@ -143,7 +143,7 @@ def _invocation_conflict(node, facts, completed, single_transfer):
             return None
         if node.get('rule') == 'observation_pose':
             initial = facts.get('initial_capture') and completed == {('ground_task', '')}
-            if not (initial or facts.get('unpack_verified') or facts.get('release_verified')
+            if not (initial or facts.get('unpack_pending') or facts.get('unpack_verified') or facts.get('release_verified')
                     or ('bind_next_transfer', '') in completed
                     or facts.get('task_verified') and facts.get('observation_pose_ready')):
                 return 'pose_check_requires_action_receipt'
@@ -161,8 +161,15 @@ def _invocation_conflict(node, facts, completed, single_transfer):
     if skill == 'move_to_observe':
         if single_transfer and not (facts.get('release_verified') or facts.get('unpack_verified') or facts.get('task_verified')):
             return 'single_transfer_requires_initial_pickup_view'
-        if (facts.get('release_verified') or facts.get('unpack_verified')) and ('observe_scene', 'return_motion') not in completed:
+        if ((facts.get('release_verified') or facts.get('unpack_pending') or facts.get('unpack_verified'))
+                and ('observe_scene', 'return_motion') not in completed):
             return 'return_requires_action_depth'
+    if skill == 'identify_destination':
+        args = node['arguments']
+        if (args['release_mode'] == 'container_release') != (args['destination_kind'] == 'container'):
+            return 'destination_release_mode_mismatch'
+    if skill == 'verify_release' and node['arguments']['release_mode'] != facts.get('bound_release_mode'):
+        return 'release_verification_mode_mismatch'
     if skill == 'verify_placement' and facts.get('place_verification_completed'):
         return 'delivery_already_verified'
     return None
@@ -287,10 +294,12 @@ def validate_capabilities(graph, catalog, *, task=None, initial_bindings=(), ini
                 step = node.get('skill')
                 if not process and not state.get('release_verified'):
                     allowed = step == 'verify_release'
-                else:
+                elif state.get('observation_pose_ready'):
                     allowed = step == ('verify_unpack' if process else 'verify_placement')
+                else:
+                    allowed = scope.get('template_id') == 'return_observe_v1'
                 if not allowed:
-                    issues.append('action_requires_immediate_review:' + scope['id'] + '/' + identifier)
+                    issues.append('action_requires_return_then_review:' + scope['id'] + '/' + identifier)
                     continue
             if kind == 'skill':
                 motion_survey_update = node['skill'] == 'update_scene' and ('observe_scene', 'return_motion') in completed
@@ -306,10 +315,6 @@ def validate_capabilities(graph, catalog, *, task=None, initial_bindings=(), ini
                                 'required_kind': recovery, 'skill': node['skill'], 'node': identifier,
                                 'scope': scope['id'], 'symbolic_path': list(path)})
                 phase = state.get('transfer_phase', 1)
-                if (state.get('return_for_task1') and node['skill'] in {'identify_target', 'prepare_unpack'}
-                        and scope.get('template_id') != 'task1'):
-                    issues.append('unnecessary_observation_return:' + scope['id'] + '/' + identifier)
-                    continue
                 if node['skill'] == 'bind_next_transfer':
                     if node['arguments']['phase'] != phase + 1 or phase >= len(phase_task1_targets):
                         issues.append('transfer_phase_out_of_order:' + identifier)
@@ -392,12 +397,9 @@ def validate_capabilities(graph, catalog, *, task=None, initial_bindings=(), ini
                     changed.update(dict.fromkeys(contract.get('provides', []), status == 'success'))
                     if status == 'success':
                         changed.update({key: value for key, value in effects.items() if value is not None})
-                        if (node['skill'] == 'move_to_observe' and not state.get('task_verified')
-                                and (state.get('release_verified') or state.get('unpack_verified'))):
-                            changed['return_for_task1'] = True
-                        elif node['skill'] == 'identify_target':
-                            changed.pop('return_for_task1', None)
-                        if node['skill'] == 'bind_next_transfer':
+                        if node['skill'] == 'identify_destination':
+                            changed['bound_release_mode'] = node['arguments']['release_mode']
+                        elif node['skill'] == 'bind_next_transfer':
                             changed['transfer_phase'] = node['arguments']['phase']
                         elif node['skill'] == 'execute_place' and scope.get('template_id') == 'task1':
                             changed['pending_task1_review'] = True
@@ -490,6 +492,7 @@ def validate_capabilities(graph, catalog, *, task=None, initial_bindings=(), ini
         for scope in (data, *data['subgraphs']):
             for node in scope['nodes']:
                 if (node.get('skill') == 'observe_scene'
+                        and scope.get('template_id') != 'return_observe_v1'
                         and node['arguments'].get('capture_mode', 'reuse_current') != 'reuse_current'):
                     issues.append('single_transfer_forbids_recapture:' + node['id'])
     if issues:

@@ -21,9 +21,11 @@ VIEW_RULE = (
 
 
 SURVEY_RULE = (
-    'Inventory all identifiable objects on the work surface and in bins, the work surface itself, and BOTH '
-    'visible bins including the one outside the task. Box contents and their bin separately. Include visible '
-    'deliveries. Mark head_fragment true only when an occluder hides enough of the head view to make '
+    'Box ONLY the physical subjects explicitly named in the operator instruction. Restrict instances '
+    'by role, side and source, retaining identified task objects after motion. Do not box other bins, '
+    'liners, contents, furniture, supports or electronics solely because they are visible. '
+    'Only link a support when it is also in scope. Other surfaces contribute anonymous head depth. '
+    'Mark head_fragment true only when an occluder hides enough of the head view to make '
     'shape or pose measurement unreliable. Keep the visible boxes. Normal perspective is not occlusion. '
     'Task roles, quantities and source membership select only from this inventory. Omit robot '
     'parts, background furnishings and indistinguishable regions. ')
@@ -48,7 +50,7 @@ def _support_schema(reference):
 
 
 BOXED_OBJECT_RULE = (
-    'The xy points (0..1000) in receiving_bin_interiors locate the bins. Box the bin separately from visible contents. '
+    'The xy points (0..1000) in receiving_bin_interiors locate the bins. Separate the requested bin from requested contents. '
     'Keep identifiable deliveries with their original IDs. Contents of the requested destination are not source inputs.')
 
 DELIVERY_RULE = (
@@ -204,6 +206,11 @@ def initial_hold_schema():
 
 def expand_initial_inventory(groups, selectors, initial_hold):
     """Convert class-local instance numbers to frame-wide IDs for normal validation."""
+    # A class can cover both bins even when the instruction selects only one.
+    requested = {(s['scene_index'], n) for s in selectors for n in s['instances']}
+    if initial_hold:
+        requested.update((g['scene_index'], g['instance']) for g in initial_hold['groups'])
+    groups = [g for g in groups if (g['scene_index'], g['instance']) in requested]
     rows = []
     instance_ids, histories, models, fragments = {}, {}, {}, {}
     for group in groups:
@@ -413,7 +420,7 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         group_name = {'type': 'string', 'pattern': '^g[1-9][0-9]*$'}
         bbox = {'type': ['array', 'null'], 'items': {'type': 'integer', 'minimum': 0, 'maximum': 1000},
                 'minItems': 4, 'maxItems': 4}
-        group_fields = {'category': {'anyOf': [_choice(categories), visible_category_schema()]},
+        group_fields = {'category': _choice(categories),
                         'views': _record(dict.fromkeys(CAMERAS, bbox)), 'head_fragment': {'type': 'boolean'}}
         models = {k: v for k, v in client.known_assets.items() if k == v['asset_id'] and v['kinds']}
         group_fields['cad_asset_id'] = ({'anyOf': [_choice(models), {'type': 'null'}]} if models else {'type': 'null'})
@@ -427,9 +434,8 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
             SURVEY_RULE + CAD_RULE +
             ' Use CURRENT full RGB only for current facts. Survey visible known instances even for an action '
             'review. Do not infer removal from occlusion. Include all plausible matches when uncertain. '
-            'Use the supplied category code whenever applicable. For a different visible obstacle supply '
-            'its own category with a unique descriptive scene_quote and a short English SAM3 noun phrase '
-            'without location. Do not assign a task role to an extra category. '
+            'Use only supplied category codes. Each group must match a task role or known task ID. '
+            'For unpack review also include comparison workpieces as specified below. '
             'For an existing ID mark position_changed only on positive evidence of movement since the '
             'dated reference. A new viewpoint, occlusion and a missing box cannot establish movement. '
             'One group per physical instance. One view suffices for identity. '
@@ -643,16 +649,6 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
             row['group'] = f'g{index}'
             if categories:
                 model = row.pop('cad_asset_id')
-                if isinstance(row['category'], dict):
-                    from .schema import DeclaredObject
-
-                    extra = DeclaredObject.model_validate(row['category'])
-                    name = next((k for k, v in categories.items() if v.scene_quote == extra.scene_quote), None)
-                    if name is None:
-                        name = f'c{len(categories) + 1}'
-                        categories[name] = extra
-                        answer.setdefault('additional_subjects', []).append(extra.model_dump(mode='json'))
-                    row['category'] = name
                 subject = categories[row['category']]
                 previous = entities.get(row['history'], {})
                 if row.get('position_changed') and not previous:
@@ -691,6 +687,15 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
                 verified = (verified and support is not None and support['relation'] == 'on'
                             and groups_by_name.get(support['group'], {}).get('category') in tables)
             comparison['accepted_group'] = choice if verified else None
+        if categories:
+            # Motion surveys can refresh known IDs, but cannot register an unrelated lookalike
+            # or pre-empt the reviewer's decision about a new product.
+            requested = {name for names in answer['selector_groups'].values() for name in names}
+            if verify_unpack:
+                requested.update(old_groups)
+                requested.add(choice)
+            answer['groups'] = [g for g in answer['groups']
+                                if g['history'] in entities or g['group'] in requested]
         current = _located_groups(answer, categories, evidence) if categories else boxes
         if categories:
             answer.update(reject=[], hold=[], camera_boxes=[row.model_dump(mode='json') for row in current.values()])

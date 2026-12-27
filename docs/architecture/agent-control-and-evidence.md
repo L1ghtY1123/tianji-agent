@@ -46,37 +46,36 @@ flowchart TD
 
 ## 2. 三张固化主图
 
-下面按实际成功边和影响业务的分支绘制。通用失败、未知与恢复边见后文。括号内是本次绑定样本展开后的总节点数，包含子图和各终点。
+下图展示固化配置的成功路径和业务分支。通用失败、未知与恢复边见后文。
 
 ```mermaid
 flowchart TD
-    A["ground_task"] -->|single_transfer · 36| B["single_arm_transfer_v1"]
-    B --> C["verify_placement"]
+    A["ground_task"] -->|single_transfer| B["普通搬运准备 → transfer_from_observation_v1"]
+    B --> BR["return_observe_v1"] --> C["verify_placement"]
     C --> V["verify_task_completion"]
-    A -->|task1_transfer · 42 或 unpack_all_to_right · 77| P{"实测已在观测位？"}
+    A -->|task1_transfer 或 unpack_all_to_right| P{"实测已在观测位？"}
     P -->|否| Q["observe_map_v1 → move_to_observe"]
     P -->|是| S["observe_scene · 仅提交取件测量"]
     Q --> S
     S --> T{"select_target"}
     T -->|单件为空| F["失败"]
     T -->|批次为空| V
-    T -->|选中| U["task1 → verify_placement"]
+    T -->|选中| U["task1 → return_observe_v1 → verify_placement"]
     U -->|单件终点| V
     U -->|批次已证本件直接在桌上| W["unpack_v1 · released"]
-    W --> X["verify_unpack · 输入与产物关联"]
-    X --> Y["single_arm_transfer_v1 · 产物入右盒"]
-    Y --> Z["verify_placement · 验收黑件"]
+    W --> WR["return_observe_v1"] --> X["verify_unpack · 输入与产物关联"]
+    X --> Y["普通搬运准备 → transfer_from_observation_v1 · 产物入右盒"]
+    Y --> YR["return_observe_v1"] --> Z["verify_placement · 验收黑件"]
     Z --> L{"check_remaining_inputs"}
-    L -->|还有输入| N["return_observe_v1 → observe_scene · next_input"]
+    L -->|还有输入| N["observe_scene · next_input"]
     N --> T
     L -->|来源已空| V
-    V --> R["return_observe_v1"]
-    R --> E["根出口复核实测状态"]
+    V --> E["根出口复核实测状态"]
 ```
 
 - `single_transfer` 做一次普通搬运。`task1_transfer` 只用于粉件、左盒、桌面 A 点同时成立的一段。验放在调用方完成。
 - `unpack_all_to_right` 的循环体每次绑定一个输入，产物另分配 ID。黑件交付后才结清该输入。相关循环边上限 128 次。`empty` 仍要经过任务验收，`all` 要求当前来源覆盖完整、已证清空。单件选空直接失败。
-- 进入观测位以后按下一步需要获取新观测。根图先验任务再处理最终回位，已在位则不移动。回位本身不触发第二次验放。
+- 根任务用 `verify_task_completion` 核对任务事实，在成功出口复核账本、动作轮次和最终实测反馈。已完成动作验收时不重复回位。
 - 通用 `failure`、`unknown` 进入对应终止出口。恢复必须有主图调用点授权，核对故障、原 ID、动作回执、持物状态和剩余次数。空抓和确认的放置失败共用每个 ID 一次补抓。设备故障、部分执行或执行状态未知时终止。恢复不重放完成动作，不能重置边次数。
 
 ## 3. 固化子图与交接
@@ -86,10 +85,10 @@ flowchart TD
     A["ground_task_v1"] --> G["ground_task"]
     B["observe_map_v1 · 需要首次空手运动"] --> C["observe_scene → update_scene"]
     C --> D["调用方 move_to_observe"]
-    E["single_arm_transfer_v1"] --> I["observe_scene"]
-    I --> J["transfer_from_observation_v1"]
-    J --> L["identify_target → identify_destination"]
-    L --> N["perceive_placement_zone → choose_arm<br/>generate_grasps → filter_grasp_poses"]
+    E["调用方 · observe_scene 或复用测量"] --> I["identify_target → identify_destination"]
+    I --> J["perceive_placement_zone · 异步请求位姿"]
+    J --> L["transfer_from_observation_v1 · choose_arm"]
+    L --> N["generate_grasps → filter_grasp_poses"]
     N --> M["update_scene · bind_target=true"]
     M --> P["plan_grasp → execute_grasp → verify_grasp"]
     K["task1 · 已在观测位且有当前观测"] --> K1["identify_target → identify_destination"]
@@ -97,10 +96,10 @@ flowchart TD
     K2 --> K3["perceive_placement_zone → choose_arm<br/>generate_grasps → filter_grasp_poses"]
     K3 --> P
     P --> Q["plan_place → execute_place → verify_release"]
-    Q --> R["原位返回 · 调用方立刻 verify_placement"]
-    T["return_observe_v1"] --> U{"实测已回位？"}
-    U -->|是| V["返回"]
-    U -->|否| W["observe_scene · return_motion<br/>update_scene → move_to_observe"]
+    Q --> R["子图结束 · 待验放"]
+    R --> T["调用方 return_observe_v1"] --> U{"实测已回位？"}
+    U -->|是| V["新三图 · verify_placement"]
+    U -->|否| W["动作后新三图 · Responses 定位<br/>update_scene → move_to_observe"]
     W --> V
 ```
 
@@ -122,7 +121,7 @@ flowchart TD
     P -->|已就位| F
     F --> V["vla_unpack · 一次策略并核实停机"]
     V --> E["子图原位返回"]
-    E --> H["调用方 verify_unpack<br/>比较加工前与停机后三图"]
+    E --> G["调用方 return_observe_v1"] --> H["verify_unpack<br/>比较加工前与回位后的新三图"]
     H -->|确认| I["消耗输入、登记产物与谱系"]
 ```
 
@@ -130,11 +129,15 @@ flowchart TD
 
 ## 4. 碰撞场景的两个输入
 
+只框任务原文提及的目标、来源、目的地、支撑和参照实例。首帧按角色引用的类别与实例号或明示的计数条件筛选，后续按任务角色、永久 ID 和拆包产物证据关联。未点名的同类盒子、内衬和其他物体不登记，仅由本帧头部深度提供匿名障碍。
+
+若双臂实测已在观测位、空手、静止、双爪全开、无活动命令且下使能，跳过回位建图和运动。否则先基于本件上撤或停机回执采新三图，由 `observe_scene(return_motion)` 调用 Responses 定位，提交可用测量。`update_scene(bind_target=false)` 从同一已提交版本按永久 ID 装配最近成功的实体，叠加仅用本帧头部深度重建并去重的匿名 TSDF/ESDF。通过覆盖和令牌校验后才规划回位。回位图只供避障。验收另采三图，各路曝光晚于动作和回位反馈。
+
 ```mermaid
 flowchart TD
     S{"下一步需要 cuRobo 避障规划？"} -->|否| Z["按技能契约执行，不建图"]
     S -->|是| O["observe_scene<br/>有效同帧复用，否则按权限同步采集"]
-    O --> R["三路 RGB · Responses<br/>实例分组、历史 ID、直接支撑、按需验收"]
+    O --> R["三路 RGB · Responses<br/>仅定位任务实例、历史 ID、直接支撑"]
     R --> V["SAM3 · 保留各可见视角掩码<br/>指定相机深度测量"]
     V --> K["精确 CAD + FoundationPose<br/>实测 OBB / 桌面 cuboid"]
     K --> DB["MemoryManager.commit_observation<br/>事务提交并同步版本"]
@@ -263,7 +266,7 @@ flowchart LR
 - 上表列基础契约。两个定位用途由 `verify_placement` 调用时，还要核对 `bound_target`、`post_action_frame`，同时要求 `placement` 和 `delivery_identity`。按需合并 `unpack_input`、来源清点、下一件定位和独立视觉条件。后续需要框时一次返回框和归属，能复用则不重复请求。
 - `route_task` 在采集前只问一个纯文本问题。`verify_grasp_held` 仅在抬升后开度小于 300 时，用执行臂腕图询问一次。300 至 10000 含边界按持物处理，超过 10000 异常停止。未知、失败和有效空抓分别处理。
 - `ground_task` 的后续定位仅限获准恢复。`plan_place` 只在授权的持物重规划中重提候选。`verify_task_completion` 只为未解决的独立视觉条件提问。`router` 不采图。`select_target`、`update_scene` 和 `vla_unpack` 不自行请求视觉模型。
-- 模型配置分工为 Decisions 使用 `gpt-6-luna`，在线编排和普通位姿提议使用 `gpt-6.2-sol`，固化首帧及其余 Responses 使用 `gpt-6.1-terra`。历史回放使用归档答案，不能用旧记录推断新请求的正确率。
+- 模型配置分工为 Decisions 使用 `gpt-6-luna`，所有 Responses 统一使用 `gpt-6.2-sol`。历史回放使用归档答案，不能用旧记录推断新请求的正确率。
 
 ## 8. 契约对照
 
@@ -274,14 +277,13 @@ flowchart LR
 | 名称 | 运行前证据 | 即时效果 | 延后效果 → 验收者 |
 |---|---|---|---|
 | `observe_map_v1` | `roles_bound`、`no_held_target` | `current_measurement`、`collision_scene`、`scene_updated` | — |
-| `return_observe_v1` | `roles_bound`、`no_held_target`、`no_pending_release` | `observation_pose` | — |
+| `return_observe_v1` | `roles_bound`、`no_held_target` | `observation_pose` | 保留待验动作 |
 | `task1` | `scene_observed`、`no_pending_release` | `opening_bound`、`retreat_completed` | `target_at_destination` → `verify_placement` |
-| `transfer_from_observation_v1` | `scene_observed`、`no_pending_release` | `opening_bound`、`retreat_completed` | `target_at_destination` → `verify_placement` |
+| `transfer_from_observation_v1` | `target_measured`、`destination_bound`、`scene_observed`、`release_region` | `opening_bound`、`retreat_completed` | 回位后由 `verify_placement` 核实 `target_at_destination` |
 | `ground_task_v1` | `compiled_task`、`rgb_triplet` | `roles_bound` | — |
-| `single_arm_transfer_v1` | `roles_bound`、`no_held_target` | `opening_bound`、`retreat_completed` | `target_at_destination` → `verify_placement` |
 | `unpack_v1` | `no_held_target`、`unpack_input_bound` | `process_stopped` | `unpacked_product` → `verify_unpack` |
 
-`ground_task_v1` 是可引用的模板。三张固化主图直接调用 `ground_task`。`return_observe_v1` 从路由进入，仍须先验证任务已绑定、无持物、无待验放。`task1` 的图状态还要求观测位与当前取件测量。每张子图都必须走到自己的 `end`。
+`ground_task_v1` 是可引用的模板。三张固化主图直接调用 `ground_task`。`return_observe_v1` 从路由进入，仍须先验证任务已绑定、无持物，保留本件待验回执。`task1` 的图状态还要求观测位与当前取件测量。每张子图都必须走到自己的 `end`。
 
 ### 技能
 

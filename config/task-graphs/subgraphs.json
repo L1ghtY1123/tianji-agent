@@ -96,8 +96,8 @@
       "dependencies": []
     },
     "return_observe_v1": {
-      "call_when": "根任务验收后，以及下一步进入 task1 前按需调用。程序核对实测观测位，达标直接成功，未达标才用本次动作回执、已提交几何和当前头部深度准备空手回位。",
-      "description": "Program checks measured observation pose. If needed, reuse the current Responses survey or observe a new triplet, publish measured instances with head depth and verify the open, idle, disabled observation pose. Arrival alone never requests another image or model call.",
+      "call_when": "task1、普通搬运上撤核实释放后及 unpack_v1 停机后，调用方先回观测位，再验收。",
+      "description": "Check both arms, grippers and disabled feedback. If away, survey a fresh post-action triplet for motion only. Publish the committed instance set and current head depth before planning. Return with the action receipt still pending.",
       "arguments": {
         "type": "object",
         "properties": {},
@@ -105,7 +105,7 @@
         "additionalProperties": false
       },
       "requires": {"grasp_held": false, "task_grounded": true},
-      "preconditions": ["roles_bound", "no_held_target", "no_pending_release"],
+      "preconditions": ["roles_bound", "no_held_target"],
       "expected_effects": ["observation_pose"],
       "planning_effects": {
         "observation_pose_ready": true
@@ -124,7 +124,7 @@
             "skill": "observe_scene",
             "arguments": {
               "analysis_scope": "return_motion",
-              "capture_mode": "reuse_current"
+              "capture_mode": "fresh"
             }
           },
           {
@@ -208,8 +208,8 @@
       "dependencies": []
     },
     "task1": {
-      "call_when": "桌面 A 点仅限 task1。仅用于左侧盒子内的粉色物体送到桌面 A 点。入口须双臂在观测位、双爪全开并有有效抓取测量。成功返回后由调用方紧接 verify_placement。",
-      "description": "Always apply the dedicated task1 roll, forward-down sector and outward limits to grasp, regrasp and placement (15 degrees each by default). Keep A XY and the grasp rotation. Plan eight TCP heights 105 to 140 mm above the measured table, spaced 5 mm apart, in one batch. Prefer the lowest feasible height. Skip model pose generation. After opening and retreat verify release and exit at the current pose with delivery pending. The caller must verify_placement, including direct table support if unpacking follows.",
+      "call_when": "桌面 A 点仅限 task1。仅用于左侧盒子内的粉色物体送到桌面 A 点。入口须双臂在观测位、双爪全开并有有效抓取测量。调用方在成功后执行 return_observe_v1 → verify_placement。",
+      "description": "Always apply the dedicated task1 roll, forward-down sector and outward limits to grasp, regrasp and placement (15 degrees each by default). Keep A XY and the grasp rotation. Plan eight TCP heights 105 to 140 mm above the measured table, spaced 5 mm apart, in one batch. Prefer the lowest feasible height. Skip model pose generation. After opening and retreat verify release and exit at the current pose with delivery pending. The caller must run return_observe_v1 then verify_placement, including direct table support if unpacking follows.",
       "arguments": {
         "type": "object",
         "properties": {"target_id": {"type": "string", "minLength": 1}},
@@ -262,67 +262,13 @@
       "dependencies": []
     },
     "transfer_from_observation_v1": {
-      "call_when": "已有本次抓取测量且输入和目的地已知。禁止使用桌面 A 点。批次传 $selected。子图完成放置上撤、核对释放。成功出口仍待调用方执行 verify_placement。",
-      "description": "Transfer one specific input, $selected or $product. Measure the destination, request placement poses, lock one arm and filter grasps. Publish the pickup scene immediately before planning, verify the lift and plan placement on that scene. Verify release after retreat and stay there. The caller must run verify_placement next to confirm the same ID and destination.",
+      "call_when": "调用方先绑定目标和目的地，执行 perceive_placement_zone 发起普通放置位姿请求。禁止使用桌面 A 点。成功后由调用方执行 return_observe_v1 → verify_placement。",
+      "description": "Use the bound target, destination and placement request. Lock the arm, filter grasps and publish the pickup scene before planning. Plan placement on the same scene. Check release after retreat. Leave visual review to the caller after returning to observation.",
       "arguments": {
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "target_id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "destination_id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "destination_kind": {
-                "type": "string",
-                "const": "support_region"
-              },
-              "release_mode": {
-                "type": "string",
-                "const": "surface_setdown"
-              }
-            },
-            "required": [
-              "target_id",
-              "destination_id",
-              "destination_kind",
-              "release_mode"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "target_id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "destination_id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "destination_kind": {
-                "type": "string",
-                "const": "container"
-              },
-              "release_mode": {
-                "type": "string",
-                "const": "container_release"
-              }
-            },
-            "required": [
-              "target_id",
-              "destination_id",
-              "destination_kind",
-              "release_mode"
-            ],
-            "additionalProperties": false
-          }
-        ]
+        "type": "object",
+        "properties": {"release_mode": {"type": "string", "enum": ["surface_setdown", "container_release"]}},
+        "required": ["release_mode"],
+        "additionalProperties": false
       },
       "requires": {"needs_place": true},
       "expected_effects": ["opening_bound", "retreat_completed", "target_at_destination"],
@@ -344,42 +290,8 @@
         "id": "body",
         "input_id": null,
         "task": null,
-        "entry": "identify",
+        "entry": "choose",
         "nodes": [
-          {
-            "type": "skill",
-            "id": "identify",
-            "skill": "identify_target",
-            "arguments": {
-              "target_id": {
-                "$parameter": "target_id"
-              }
-            }
-          },
-          {
-            "type": "skill",
-            "id": "dest",
-            "skill": "identify_destination",
-            "arguments": {
-              "destination_id": {
-                "$parameter": "destination_id"
-              },
-              "destination_kind": {
-                "$parameter": "destination_kind"
-              },
-              "release_mode": {
-                "$parameter": "release_mode"
-              },
-              "placement_mode": "configured_xy",
-              "placement_preference": "clearance"
-            }
-          },
-          {
-            "type": "skill",
-            "id": "zone",
-            "skill": "perceive_placement_zone",
-            "arguments": {}
-          },
           {
             "type": "skill",
             "id": "choose",
@@ -466,36 +378,6 @@
           }
         ],
         "edges": [
-          {
-            "sources": [
-              "identify"
-            ],
-            "outcomes": [
-              "success"
-            ],
-            "target": "dest",
-            "max_traversals": 1
-          },
-          {
-            "sources": [
-              "dest"
-            ],
-            "outcomes": [
-              "success"
-            ],
-            "target": "zone",
-            "max_traversals": 1
-          },
-          {
-            "sources": [
-              "zone"
-            ],
-            "outcomes": [
-              "success"
-            ],
-            "target": "choose",
-            "max_traversals": 1
-          },
           {
             "sources": [
               "choose"
@@ -678,178 +560,9 @@
       },
       "dependencies": []
     },
-    "single_arm_transfer_v1": {
-      "call_when": "已绑定单件或刚确认 $product，当前尚无 grasp_view_ready 时使用。禁止使用桌面 A 点。已有抓取测量时改用 transfer_from_observation_v1。",
-      "description": "Acquire or reuse the entry measurement then call transfer_from_observation_v1. For $product reuse the verified unpack frame and groups. Exit with delivery pending. The caller must run verify_placement next.",
-      "arguments": {
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "target_id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "destination_id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "destination_kind": {
-                "type": "string",
-                "const": "support_region"
-              },
-              "release_mode": {
-                "type": "string",
-                "const": "surface_setdown"
-              }
-            },
-            "required": [
-              "target_id",
-              "destination_id",
-              "destination_kind",
-              "release_mode"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "target_id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "destination_id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "destination_kind": {
-                "type": "string",
-                "const": "container"
-              },
-              "release_mode": {
-                "type": "string",
-                "const": "container_release"
-              }
-            },
-            "required": [
-              "target_id",
-              "destination_id",
-              "destination_kind",
-              "release_mode"
-            ],
-            "additionalProperties": false
-          }
-        ]
-      },
-      "requires": {"needs_place": true},
-      "expected_effects": ["opening_bound", "retreat_completed", "target_at_destination"],
-      "planning_effects": {
-        "released": true,
-        "release_verified": true,
-        "place_verification_completed": false,
-        "grasp_view_ready": false,
-        "observation_pose_ready": false,
-        "grasp_held": false,
-        "capture_ready": false,
-        "scene_ready": false,
-        "observation_map_ready": false,
-        "scene_available": false
-      },
-      "failure": "Stop the task with the originating skill and its execution evidence.",
-      "unknown": "Stop the task with the unconfirmed result.",
-      "body": {
-        "id": "body",
-        "input_id": null,
-        "task": null,
-        "entry": "entry_observe",
-        "nodes": [
-          {
-            "type": "skill",
-            "id": "entry_observe",
-            "skill": "observe_scene",
-            "arguments": {
-              "capture_mode": "reuse_current"
-            }
-          },
-          {
-            "type": "subgraph",
-            "id": "transfer",
-            "subgraph_id": "measured"
-          },
-          {
-            "type": "end",
-            "id": "success",
-            "status": "success",
-            "reason": "Scope success"
-          },
-          {
-            "type": "end",
-            "id": "failure",
-            "status": "failure",
-            "reason": "Scope failure"
-          },
-          {
-            "type": "end",
-            "id": "unknown",
-            "status": "unknown",
-            "reason": "Scope unknown"
-          }
-        ],
-        "edges": [
-          {
-            "sources": [
-              "entry_observe"
-            ],
-            "outcomes": [
-              "success"
-            ],
-            "target": "transfer",
-            "max_traversals": 1
-          },
-          {
-            "sources": [
-              "transfer"
-            ],
-            "outcomes": [
-              "success"
-            ],
-            "target": "success",
-            "max_traversals": 1
-          }
-        ],
-        "on_failure": {
-          "target": "failure",
-          "max_traversals": 1
-        },
-        "on_unknown": {
-          "target": "unknown",
-          "max_traversals": 1
-        }
-      },
-      "dependencies": [
-        {
-          "id": "measured",
-          "template": "transfer_from_observation_v1",
-          "arguments": {
-            "target_id": {
-              "$parameter": "target_id"
-            },
-            "destination_id": {
-              "$parameter": "destination_id"
-            },
-            "destination_kind": {
-              "$parameter": "destination_kind"
-            },
-            "release_mode": {
-              "$parameter": "release_mode"
-            }
-          }
-        }
-      ]
-    },
     "unpack_v1": {
       "call_when": "仅在当前任务声明拆包时使用。observed 需同帧粉件、桌面直接支撑和实例几何。released 需当前同帧验放和粉件直接在桌上的证据。双臂实测达到 VLA 起始位并下使能后才执行。",
-      "description": "A local joint check chooses the approach. When movement is required, reuse the observed map or publish it from committed measurements. A released input uses the placement review triplet and assignment for observe_scene and update_scene. Confirm both arms are at the start, idle and disabled, then run VLA once without an intervening observation or scene update. Confirm its stop. Stay at the stopped pose. Exit with unpack_pending. Only the caller’s next verify_unpack can compare pre-policy and post-stop triplets and bind $product.",
+      "description": "A local joint check chooses the approach. When movement is required, reuse the observed map or publish it from committed measurements. A released input uses the placement review triplet and assignment for observe_scene and update_scene. Confirm both arms are at the start, idle and disabled, then run VLA once without an intervening observation or scene update. Confirm its stop. Stay at the stopped pose. Exit with unpack_pending. The caller runs return_observe_v1 then verify_unpack to compare pre-policy and post-return triplets and bind $product.",
       "arguments": {
         "type": "object",
         "properties": {

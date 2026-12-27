@@ -17,16 +17,17 @@ async def observe_motion_scene(controller, context, capture):
 
 
 async def observe_process_return(controller, context):
-    capture = context['latest_capture']
-    view = context.get('delivery_view') or {}
     if controller.state['facts'].get('unpack_pending'):
         action, _, _ = controller._stopped_unpack(context)
         process_id, target = action['process_id'], action['target_id']
         receipt = action['provenance']
+        capture = await controller.capture_observation(context, after_time=receipt['post_stop_sample_mono_us'] / 1e6)
         current = (capture['session_id'] == receipt['expected_session_id']
                    and all(v['capture_time'] > receipt['post_stop_sample_mono_us'] / 1e6
                            for v in capture['views'].values()))
     else:
+        capture = context['latest_capture']
+        view = context['delivery_view']
         process_id, target = view['process_id'], view['processed_input_id']
         current = controller._delivery_view_ready(context)
     if (not current or capture['generation'] != controller.state['generation']

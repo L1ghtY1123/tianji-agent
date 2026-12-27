@@ -21,30 +21,36 @@
       "id": "single_transfer",
       "nodes": [
         {"type": "skill", "id": "ground", "skill": "ground_task", "arguments": {}},
+        {"type": "skill", "id": "entry_observe", "skill": "observe_scene", "arguments": {"capture_mode": "reuse_current"}},
+        {"type": "skill", "id": "identify", "skill": "identify_target", "arguments": {"target_id": "s1"}},
+        {
+          "type": "skill",
+          "id": "dest",
+          "skill": "identify_destination",
+          "arguments": {
+            "destination_id": {"$parameter": "destination_id"},
+            "destination_kind": {"$parameter": "destination_kind"},
+            "release_mode": {"$parameter": "release_mode"},
+            "placement_mode": "configured_xy",
+            "placement_preference": "clearance"
+          }
+        },
+        {"type": "skill", "id": "zone", "skill": "perceive_placement_zone", "arguments": {}},
         {"type": "subgraph", "id": "deliver", "subgraph_id": "transfer"},
+        {"type": "subgraph", "id": "return_pose", "subgraph_id": "return_template"},
         {"type": "skill", "id": "review", "skill": "verify_placement", "arguments": {}},
         {"type": "skill", "id": "complete", "skill": "verify_task_completion", "arguments": {}},
-        {"type": "subgraph", "id": "return_pose", "subgraph_id": "return_template"},
         {"type": "end", "id": "done", "status": "success", "reason": "Delivery and observation posture confirmed."},
         {"type": "end", "id": "failed", "status": "failure", "reason": "A required check or action failed."},
         {"type": "end", "id": "unconfirmed", "status": "unknown", "reason": "Required evidence could not be confirmed."}
       ],
       "subgraphs": [
-        {
-          "id": "transfer",
-          "template": "single_arm_transfer_v1",
-          "arguments": {
-            "target_id": "s1",
-            "destination_id": {"$parameter": "destination_id"},
-            "destination_kind": {"$parameter": "destination_kind"},
-            "release_mode": {"$parameter": "release_mode"}
-          }
-        },
+        {"id": "transfer", "template": "transfer_from_observation_v1", "arguments": {"release_mode": {"$parameter": "release_mode"}}},
         {"id": "return_template", "template": "return_observe_v1", "arguments": {}}
       ],
       "entry": "ground",
       "recovery_routes": [
-        {"kind": "observation", "sources": ["ground", "deliver", "review", "complete"]},
+        {"kind": "observation", "sources": ["ground", "entry_observe", "identify", "dest", "zone", "deliver", "review", "complete"]},
         {"kind": "planning", "sources": ["deliver", "review"]},
         {"kind": "empty_grasp", "sources": ["deliver"]},
         {"kind": "place_planning", "sources": ["deliver", "review"]},
@@ -53,11 +59,15 @@
       "on_failure": {"target": "failed", "max_traversals": 1},
       "on_unknown": {"target": "unconfirmed", "max_traversals": 1},
       "edges": [
-        {"sources": ["ground"], "outcomes": ["success"], "target": "deliver", "max_traversals": 1},
-        {"sources": ["deliver"], "outcomes": ["success"], "target": "review", "max_traversals": 1},
+        {"sources": ["ground"], "outcomes": ["success"], "target": "entry_observe", "max_traversals": 1},
+        {"sources": ["entry_observe"], "outcomes": ["success"], "target": "identify", "max_traversals": 1},
+        {"sources": ["identify"], "outcomes": ["success"], "target": "dest", "max_traversals": 1},
+        {"sources": ["dest"], "outcomes": ["success"], "target": "zone", "max_traversals": 1},
+        {"sources": ["zone"], "outcomes": ["success"], "target": "deliver", "max_traversals": 1},
+        {"sources": ["deliver"], "outcomes": ["success"], "target": "return_pose", "max_traversals": 1},
+        {"sources": ["return_pose"], "outcomes": ["success"], "target": "review", "max_traversals": 1},
         {"sources": ["review"], "outcomes": ["success"], "target": "complete", "max_traversals": 1},
-        {"sources": ["complete"], "outcomes": ["success"], "target": "return_pose", "max_traversals": 1},
-        {"sources": ["return_pose"], "outcomes": ["success"], "target": "done", "max_traversals": 1}
+        {"sources": ["complete"], "outcomes": ["success"], "target": "done", "max_traversals": 1}
       ]
     }
   },
@@ -127,9 +137,9 @@
         {"type": "skill", "id": "Survey", "skill": "observe_scene", "arguments": {"capture_mode": "reuse_current"}},
         {"type": "skill", "id": "Select", "skill": "select_target", "arguments": {}},
         {"type": "subgraph", "id": "Transfer", "subgraph_id": "task1"},
+        {"type": "subgraph", "id": "Return", "subgraph_id": "ReturnScope"},
         {"type": "skill", "id": "Review", "skill": "verify_placement", "arguments": {}},
         {"type": "skill", "id": "Verify", "skill": "verify_task_completion", "arguments": {}},
-        {"type": "subgraph", "id": "Return", "subgraph_id": "ReturnScope"},
         {"type": "end", "id": "Done", "status": "success", "reason": "交付已验收，双臂已确认处于观测位。"},
         {"type": "end", "id": "Failed", "status": "failure", "reason": "必要步骤失败。"},
         {"type": "end", "id": "Empty", "status": "failure", "reason": "没有符合要求的粉色物体可供选取。"},
@@ -158,10 +168,10 @@
         {"sources": ["Survey"], "outcomes": ["success"], "target": "Select", "max_traversals": 1},
         {"sources": ["Select"], "outcomes": ["success"], "target": "Transfer", "max_traversals": 1},
         {"sources": ["Select"], "outcomes": ["empty"], "target": "Empty", "max_traversals": 1},
-        {"sources": ["Transfer"], "outcomes": ["success"], "target": "Review", "max_traversals": 1},
+        {"sources": ["Transfer"], "outcomes": ["success"], "target": "Return", "max_traversals": 1},
+        {"sources": ["Return"], "outcomes": ["success"], "target": "Review", "max_traversals": 1},
         {"sources": ["Review"], "outcomes": ["success"], "target": "Verify", "max_traversals": 1},
-        {"sources": ["Verify"], "outcomes": ["success"], "target": "Return", "max_traversals": 1},
-        {"sources": ["Return"], "outcomes": ["success"], "target": "Done", "max_traversals": 1}
+        {"sources": ["Verify"], "outcomes": ["success"], "target": "Done", "max_traversals": 1}
       ]
     }
   },
@@ -236,16 +246,37 @@
         {"type": "skill", "id": "survey", "skill": "observe_scene", "arguments": {"capture_mode": "reuse_current"}},
         {"type": "skill", "id": "select", "skill": "select_target", "arguments": {}},
         {"type": "subgraph", "id": "stage", "subgraph_id": "task1"},
+        {"type": "subgraph", "id": "return_stage", "subgraph_id": "return_pose"},
         {"type": "skill", "id": "review_stage", "skill": "verify_placement", "arguments": {}},
         {"type": "subgraph", "id": "unpack", "subgraph_id": "unpack_input"},
+        {"type": "subgraph", "id": "return_unpack", "subgraph_id": "return_pose"},
         {"type": "skill", "id": "review_unpack", "skill": "verify_unpack", "arguments": {}},
+        {"type": "skill", "id": "entry_observe", "skill": "observe_scene", "arguments": {"capture_mode": "reuse_current"}},
+        {"type": "skill", "id": "identify", "skill": "identify_target", "arguments": {"target_id": "$product"}},
+        {
+          "type": "skill",
+          "id": "dest",
+          "skill": "identify_destination",
+          "arguments": {
+            "destination_id": "s3",
+            "destination_kind": "container",
+            "release_mode": "container_release",
+            "placement_mode": "configured_xy",
+            "placement_preference": "clearance"
+          }
+        },
+        {"type": "skill", "id": "zone", "skill": "perceive_placement_zone", "arguments": {}},
         {"type": "subgraph", "id": "deliver", "subgraph_id": "deliver_product"},
+        {"type": "subgraph", "id": "return_delivery", "subgraph_id": "return_pose"},
         {"type": "skill", "id": "review_delivery", "skill": "verify_placement", "arguments": {}},
         {"type": "skill", "id": "remaining", "skill": "check_remaining_inputs", "arguments": {}},
-        {"type": "subgraph", "id": "return_next", "subgraph_id": "return_pose"},
-        {"type": "skill", "id": "next_map", "skill": "observe_scene", "arguments": {"capture_mode": "reuse_current", "analysis_scope": "next_input"}},
+        {
+          "type": "skill",
+          "id": "next_map",
+          "skill": "observe_scene",
+          "arguments": {"capture_mode": "reuse_current", "analysis_scope": "next_input"}
+        },
         {"type": "skill", "id": "verify", "skill": "verify_task_completion", "arguments": {}},
-        {"type": "subgraph", "id": "return_final", "subgraph_id": "return_pose"},
         {
           "type": "end",
           "id": "done",
@@ -259,11 +290,7 @@
         {"id": "initial_map", "template": "observe_map_v1", "arguments": {}},
         {"id": "task1", "template": "task1", "arguments": {"target_id": "$selected"}},
         {"id": "unpack_input", "template": "unpack_v1", "arguments": {"input_mode": "released"}},
-        {
-          "id": "deliver_product",
-          "template": "single_arm_transfer_v1",
-          "arguments": {"target_id": "$product", "destination_id": "s3", "destination_kind": "container", "release_mode": "container_release"}
-        },
+        {"id": "deliver_product", "template": "transfer_from_observation_v1", "arguments": {"release_mode": "container_release"}},
         {"id": "return_pose", "template": "return_observe_v1", "arguments": {}}
       ],
       "entry": "ground",
@@ -278,6 +305,10 @@
             "stage",
             "review_stage",
             "review_unpack",
+            "entry_observe",
+            "identify",
+            "dest",
+            "zone",
             "deliver",
             "review_delivery",
             "remaining",
@@ -301,18 +332,23 @@
         {"sources": ["prepare_pose"], "outcomes": ["success"], "target": "survey", "max_traversals": 1},
         {"sources": ["survey"], "outcomes": ["success"], "target": "select", "max_traversals": 1},
         {"sources": ["select"], "outcomes": ["success"], "target": "stage", "max_traversals": 128},
-        {"sources": ["stage"], "outcomes": ["success"], "target": "review_stage", "max_traversals": 128},
+        {"sources": ["stage"], "outcomes": ["success"], "target": "return_stage", "max_traversals": 128},
+        {"sources": ["return_stage"], "outcomes": ["success"], "target": "review_stage", "max_traversals": 128},
         {"sources": ["review_stage"], "outcomes": ["success"], "target": "unpack", "max_traversals": 128},
-        {"sources": ["unpack"], "outcomes": ["success"], "target": "review_unpack", "max_traversals": 128},
-        {"sources": ["review_unpack"], "outcomes": ["success"], "target": "deliver", "max_traversals": 128},
-        {"sources": ["deliver"], "outcomes": ["success"], "target": "review_delivery", "max_traversals": 128},
+        {"sources": ["unpack"], "outcomes": ["success"], "target": "return_unpack", "max_traversals": 128},
+        {"sources": ["return_unpack"], "outcomes": ["success"], "target": "review_unpack", "max_traversals": 128},
+        {"sources": ["review_unpack"], "outcomes": ["success"], "target": "entry_observe", "max_traversals": 128},
+        {"sources": ["entry_observe"], "outcomes": ["success"], "target": "identify", "max_traversals": 128},
+        {"sources": ["identify"], "outcomes": ["success"], "target": "dest", "max_traversals": 128},
+        {"sources": ["dest"], "outcomes": ["success"], "target": "zone", "max_traversals": 128},
+        {"sources": ["zone"], "outcomes": ["success"], "target": "deliver", "max_traversals": 128},
+        {"sources": ["deliver"], "outcomes": ["success"], "target": "return_delivery", "max_traversals": 128},
+        {"sources": ["return_delivery"], "outcomes": ["success"], "target": "review_delivery", "max_traversals": 128},
         {"sources": ["review_delivery"], "outcomes": ["success"], "target": "remaining", "max_traversals": 128},
-        {"sources": ["remaining"], "outcomes": ["success"], "target": "return_next", "max_traversals": 128},
-        {"sources": ["return_next"], "outcomes": ["success"], "target": "next_map", "max_traversals": 128},
+        {"sources": ["remaining"], "outcomes": ["success"], "target": "next_map", "max_traversals": 128},
         {"sources": ["next_map"], "outcomes": ["success"], "target": "select", "max_traversals": 128},
         {"sources": ["select", "remaining"], "outcomes": ["empty"], "target": "verify", "max_traversals": 1},
-        {"sources": ["verify"], "outcomes": ["success"], "target": "return_final", "max_traversals": 1},
-        {"sources": ["return_final"], "outcomes": ["success"], "target": "done", "max_traversals": 1}
+        {"sources": ["verify"], "outcomes": ["success"], "target": "done", "max_traversals": 1}
       ]
     }
   }

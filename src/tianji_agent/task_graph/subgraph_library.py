@@ -151,10 +151,6 @@ def expand_templates(scopes, *, catalog=None):
         if errors:
             raise ValueError('invalid_subgraph_inputs:' + declaration.id + ':' + errors[0].message)
         arguments = declaration.arguments
-        if (arguments.get('release_mode') == 'container_release'
-                and arguments.get('destination_kind') != 'container'):
-            raise ValueError('container_release_requires_container')
-
         scope = bind_parameters(template['body'], arguments)
         dependencies = template['dependencies']
         prefix = declaration.id + '__'

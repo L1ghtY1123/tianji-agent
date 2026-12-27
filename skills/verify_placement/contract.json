@@ -1,11 +1,12 @@
 {
   "id": "verify_placement",
-  "preconditions": ["opening_bound", "retreat_completed", "no_held_target"],
+  "preconditions": ["opening_bound", "retreat_completed", "no_held_target", "observation_pose"],
   "expected_effects": ["target_at_destination"],
   "visual_needs": ["placement", "delivery_identity", "boxes", "identity", "roles", "support", "unpack_input"],
-  "call_when": "普通搬运或 task1 子图成功返回后，由调用方紧接本技能。核实本次释放和上撤后在当前位置采同步三图验放。",
-  "description": "本次释放确定目标和目的地。Responses 按本件任务、交付历史、加工谱系和后续需求关联当前框并验收。task1 验原粉件在桌面 A 区，接拆包另验直接桌面支撑。普通搬运验指定盒内部或本段支撑与相对关系，原位使用历史投影。按需同帧清点、定位待办件和回答附加条件。物体库只登记物理回执，任务账本判断结算，清点证据不足交给清点步骤处理。task1 不要求随后移走粉件。不能提前判定后续动作或代替路由。看不清时按 observation 路由在观测位用更新的三图复核一次。普通搬运仅在本次释放被明确否定且补抓次数可用时按 placement 路由重送，重新完成上撤和当前位置验放。task1 禁止重送。同次 Responses 对交付件、两侧可见容器及其他可辨认物体分组定位，保留本件 ID。回位与拆包准备复用该回答。验放不要求建图或精确 6D 配准，历史碰撞几何不能代替本次视觉判断。",
+  "call_when": "普通搬运或 task1 子图成功返回后，调用方先执行 return_observe_v1。在已核实的观测位采同步新三图验放。",
+  "description": "本次释放确定目标和目的地。Responses 按本件任务、交付历史、加工谱系和后续需求关联当前框并验收。task1 验原粉件在桌面 A 区，接拆包另验直接桌面支撑。普通搬运验指定盒内部或本段支撑与相对关系，原位使用历史投影。按需同帧清点、定位待办件和回答附加条件。物体库只登记物理回执，任务账本判断结算，清点证据不足交给清点步骤处理。task1 不要求随后移走粉件。不能提前判定后续动作或代替路由。看不清时按 observation 路由在观测位用更新的三图复核一次。普通搬运仅在本次释放被明确否定且补抓次数可用时按 placement 路由重送，重新完成上撤、回观测位和验放。task1 禁止重送。同次 Responses 对交付件和任务提及的其他物体分组定位，保留本件 ID。拆包准备和下一件测量按需复用该回答。验放不要求建图或精确 6D 配准，历史碰撞几何不能代替本次视觉判断。",
   "requires": {
+    "observation_pose_ready": true,
     "release_verified": true,
     "grasp_held": false,
     "place_verification_completed": false
@@ -22,7 +23,7 @@
     "identity_references",
     "task_spec"
   ],
-  "capability": "Require a current triplet exposed after retreat. Return PASS, FAIL or REOBSERVE. Confirm the same ID and destination with boxes. Include unpack_input only for a staged pink input. Include source census, next candidate roles and explicit conditions only as required. Ambiguous placement requires REOBSERVE. Source uncertainty is handled by check_remaining_inputs. Task 1 requires no subsequent removal of the package. Only a bound contradiction can permit ordinary redelivery.",
+  "capability": "Require confirmed observation pose and a triplet exposed after both retreat and return feedback. Return PASS, FAIL or REOBSERVE. Confirm the same ID and destination with boxes. Include unpack_input only for a staged pink input. Include source census, next candidate roles and explicit conditions only as required. Ambiguous placement requires REOBSERVE. Source uncertainty is handled by check_remaining_inputs. Task 1 requires no subsequent removal of the package. Only a bound contradiction can permit ordinary redelivery.",
   "outputs": [
     "placement_observation"
   ],

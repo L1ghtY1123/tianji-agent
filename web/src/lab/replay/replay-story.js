@@ -310,7 +310,6 @@ export function modelResult(archive) {
     catch { /* A failed or incomplete call still has an audit record. */ }
     return result;
   }
-  let returnedInventory;
   if (archive.endpoint?.endsWith('/responses') && !result.missingSubjects.length) {
     for (const message of archive.response?.output ?? []) {
       if (message.type !== 'message') continue;
@@ -321,14 +320,14 @@ export function modelResult(archive) {
           const proposal = output?.result ?? output;
           if (Array.isArray(proposal?.missing_required_subjects)) result.missingSubjects = proposal.missing_required_subjects;
           else if (proposal && typeof proposal === 'object') {
-            returnedInventory = proposal.scene_inventory;
             result.objects ??= proposal;
           }
         } catch { /* Raw response remains available. */ }
       }
     }
   }
-  const inventory = returnedInventory ?? result.objects?.scene_inventory;
+  // Use the same task-bound inventory as the proposal panel. The original response stays in the archive.
+  const inventory = result.objects?.scene_inventory;
   if (archive.endpoint?.endsWith('/responses') && Array.isArray(inventory)) {
     const boxes = inventory.flatMap(item => item.views ? groupedBoxes(item.views, item.description) : !item.bbox ? [] : [{
       camera: String(item.camera_id), bbox: item.bbox,

@@ -36,7 +36,7 @@ class CameraBox(StrictModel):
 
 
 class DeclaredObject(StrictModel):
-    scene_quote: str = Field(min_length=1, description='Use the exact task phrase or a description grounded in visible boxes.')
+    scene_quote: str = Field(min_length=1, description='Quote a physical subject verbatim from the task. Visibility alone cannot introduce a class.')
     kind: Literal['table', 'bin', 'marker', 'object']
     color: ColorName = Field(description='Color measured visually or given in the task, else unknown.')
     color_quote: str | None = Field(default=None, description='Exact color word when scene_quote names it. Null is valid for color seen only in a current camera box.')
@@ -249,7 +249,9 @@ class InitialPlan(StrictModel):
         visible = {p.scene_quote for p in self.scene_inventory if p.bbox}
         if any(d.color != 'unknown' and d.color_quote is None and d.scene_quote not in visible for d in self.declared_objects):
             raise ValueError('unseen_color_requires_text_evidence')
-        allowed = all(q in action or q in visible for q in declared)
+        # Fixed classes can have a canonical label (盒子) and a verbatim task role (左盒).
+        named = {s.scene_quote for s in self.grounding_selectors()}
+        allowed = all(q.strip() and (q in action or q in named) for q in declared)
         if len(declared) != len(self.declared_objects) or not allowed:
             raise ValueError('scene_class_requires_unique_exact_scene_quote')
         by_id = {p.proposal_id: p for p in self.scene_inventory}

@@ -127,7 +127,7 @@ def _bind_opening(runner, context, feedback, opening, endpoint, release_check):
     context['place_verification'] = {**physical, 'execution_key': execution['sha256'],
         'verification_basis': 'opening_feedback', 'visual_evidence': evidence, 'placement_outcome': 'pending'}
     runner.memory.record_release(execution, attempt, context['place_verification'])
-    runner.emit('placement_pending', '已开爪，完成上撤后在当前位置验放', receipt)
+    runner.emit('placement_pending', '已开爪，待上撤并回观测位后验放', receipt)
 
 
 def confirm_placement(runner, context, review):

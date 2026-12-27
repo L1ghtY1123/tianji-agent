@@ -428,8 +428,9 @@ class TransferRecovery:
         verified = await self.pickup_and_verify(target)
         if name == 'verify_grasp':
             return verified
-        # The corrected release receives its own current-pose review and observation budget.
+        # A corrected delivery has the same return and review obligations as the original.
         await self.needed('plan_place')
         await self.needed('execute_place')
         await self.needed('verify_release', {'release_mode': self.preparation['identify_destination']['release_mode']})
+        await prepare_recovery_view(self, target_id=target, reason='redelivery', require_pose=True)
         return await self.call(name, args)

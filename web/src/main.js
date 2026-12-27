@@ -432,7 +432,7 @@ async function refreshHealth() {
       const details = element('details', 'service-details');
       const summary = element('summary');
       const title = name === 'luna' && value.responses_model
-        ? `编排与放置位姿 ${value.responses_planning_model} · 其他 Responses ${value.responses_model} · Decisions ${value.decisions_model}`
+        ? `Responses ${value.responses_model} · Decisions ${value.decisions_model}`
         : name;
       summary.append(element('span', '', title), badge);
       if (previous) {

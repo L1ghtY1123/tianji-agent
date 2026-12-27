@@ -41,7 +41,7 @@ plausible but indistinct, return a plan with initial_visibility=uncertain on its
 checks that subject on this same frozen RGBD once and stops before execution if it cannot confirm it.
 Otherwise return result with one TaskSpec, scene_inventory, task_selectors, destination_regions and a
 complete version=2 policy graph. Give each selector its visibility across the three cameras.
-Build declared_objects from the subjects of the operator’s action. Use the three images to locate those subjects and describe their observed intrinsic colors. Include every physical object mentioned in the action, including sources, destinations, supports, landmarks and obstacles the operator asks to avoid. Give each explicitly mentioned non-manipulated instance a reference or support selector with its exact user phrase. Include a table if the action names it, including 桌面上 and 桌面位置A. In-place unpack requires a visible direct table support for its input. Also declare visible workcell objects and containers without a task role for collision modelling. Leave only unidentifiable background in anonymous depth. Use an exact phrase from the task for a requested class that is currently unseen. Each class must be grounded in a current box or in the task. Group a named table across the cameras where it is identifiable. Preserve the user's source and destination. Unlisted head-camera depth contributes to the anonymous map. Counts and spatial relations can change later.
+Build declared_objects from the subjects of the operator’s action. Use the three images to locate those subjects and describe their observed intrinsic colors. Include every physical object mentioned in the action, including sources, destinations, supports, landmarks and obstacles the operator asks to avoid. Give each explicitly mentioned non-manipulated instance a reference or support selector with its exact user phrase. Include a table if the action names it, including 桌面上 and 桌面位置A. In-place unpack requires a visible direct table support for its input. Only use verbatim task phrases for scene_quote. Omit unrequested instances, including other containers and their liners. Group a named table across the cameras where it is identifiable. Preserve the user's source and destination. Unlisted head-camera depth contributes to the anonymous map. Counts and spatial relations can change later.
 Use one entry for repeated instances of the same description. Give a precise English SAM3 phrase retaining
 observed or requested colors and physical description (black CAD object -> black mechanical part). Use unknown when the color cannot be identified. Translate an explicit count into declared_count. Inventory only visible instances of these
 declarations in cameras where their surfaces are actually identifiable. Omit a box when the wrist sees only floor, background, or an unidentifiable edge. Do not make a box for each declaration in each view. Each proposal and selector uses scene_index, the one-based index in declared_objects. The compiler copies its exact scene_quote.
@@ -102,7 +102,7 @@ reference for “the item just moved” unless the operator specifies its OLD lo
 effects are milestones; only explicitly required final relations belong in visual_completion_conditions.
 Describe the initially visible attributes and locations in inventory as dated hypotheses.
 Follow initial_instance_binding for cross-camera identity and task ordering. The registrar alone allocates permanent IDs. Use no Decisions for selection or history.
-Use proposal_refs only as hypotheses linking a selector to inventory proposals. Include visible workcell obstacles in scene_inventory without adding task selectors. Quote the user's words for each named physical reference. Use robot_left/right for the side of the robot alone. Do not generate synthetic tracking selectors for historical physical objects.
+Use proposal_refs only as hypotheses linking a selector to inventory proposals. Keep only task instances in scene_inventory. Quote the user's words for each named physical reference. Use robot_left/right for the side of the robot alone. Do not generate synthetic tracking selectors for historical physical objects.
 Use selection.role for target/source/destination/support/reference. Task directions and ordinal order use the head image (camera 3): x right, y down, optical depth z away. Front means closer to the lens. Left-to-right = ascending x; above-to-below = ascending y; front-to-back = ascending z. In each visual assignment report direct support from the current RGB groups. The program checks those groups against bound IDs and the requested relation. Depth measures geometry only. When the instruction gives no source, leave source_ref null.
 Compile spatial constraints into selection.predicate (and/or/not, robot_left/right, relative axes,
 inside/on with the requested observation time). Referenced task selectors must be declared and acyclic.
@@ -155,7 +155,7 @@ return supported=false. Never substitute a generic table, explicit coordinates o
 Quote the original destination clause up to the sequencing word, e.g. 放进右盒 in 放进右盒后再取下一件. Preserve spatial words such as 后方.
 A work_area_ref authorizes a requested movement of the input before processing. VLA has no fixed input coordinates.
 All pick-and-place templates finish with release, retreat and verify_release at the current pose.
-For each transfer call, write a separate verify_placement skill in its caller on the success edge.
+For each transfer, route success to return_observe_v1 and then a separate verify_placement skill in its caller.
 Only this review establishes delivery. It includes required unpack support, census, next input
 and any current visual conditions in one request.
 The graph selects skills, never a model endpoint.
@@ -180,7 +180,7 @@ matching transfer. Passing a regular transfer will fail validation. Bind $select
 or follow-up, the exact target ref for a named input, and $target inside its owned scope.
 task1 always uses its own TCP angle limits. It keeps the grasp rotation and A XY. It tries eight TCP heights 105 to 140 mm above the measured table in 5 mm steps, lowest feasible first. It skips model pose generation.
 The task1 exits with delivery pending. In the calling graph use
-task1 -> verify_placement. Only on verified delivery and table support may unpack_v1(released) follow.
+task1 -> return_observe_v1 -> verify_placement. Only on verified delivery and table support may unpack_v1(released) follow.
 A verified $product is a new object. Its subsequent transfer uses ordinary placement.
 Before EACH task1 ensure the open observation pose and a current pickup view. If starting away,
 use observe_map_v1 then move_to_observe and reacquire the pickup view. After an action, use
@@ -229,7 +229,7 @@ choose_arm, grasp generation, filtering and plan_grasp do not wait for poses. pl
 approach, grasp and lift. verify_grasp uses Base after lift and asks Decisions only below 300 counts.
 It must confirm the same object and attach before plan_place collects poses and plans loaded motion.
 verify_release needs the bound target, measured endpoint, full opening and completed retreat.
-Record only the physical opening. Verify the same ID and destination after retreat.
+Record only the physical opening. Verify the same ID and destination after returning to observation.
 Task 1 never requires a person to remove an accepted package before the next pickup.
 Preserve intermediate IDs and recheck the source for subsequent inputs. SAM3 uses assigned boxes only.
 A single measured view can suffice.
@@ -244,21 +244,22 @@ Choose the transfer entry from the evidence available on its incoming path.
 Every source selector also needs its exact instruction_quote, e.g. “桌面上” in “把桌面上的黑色物体放到右侧盒子”.
 Use selection_order=visual for free choice unless the user explicitly orders target_refs or spatial execution. For explicit spatial order, rank all visible matching source instances by current horizontal center in the calibrated head frame, even when a count is requested. Use easier exposed access only for visual order; initial proposal order is never a fixed execution queue. New database objects
 may become inputs. After removing one obstruction, evaluate the next current scene again.
-For selection use observe_scene then select_target. Pass a measured selection to task1 when
-required, otherwise to transfer_from_observation_v1. Each transfer binds its own collision scene.
-Use single_arm_transfer_v1 for a named input without a pickup measurement or for a newly verified
-product. It measures the pickup using the current frame and its confirmed boxes.
+Use observe_scene(capture_mode=reuse_current) for a named input or a verified product without a current
+measurement. Collections use observe_scene then select_target. Pass the measured target to task1 if required.
+For every ordinary transfer put identify_target(target_id), identify_destination and perceive_placement_zone
+in the caller. The latter starts the asynchronous object pose request. Then call transfer_from_observation_v1
+with only release_mode matching identify_destination. Each transfer binds its own collision scene.
 The same execution arm must cover BOTH source
 and the bound destination region. choose_arm locks the arm. Stop if no single arm covers both.
 Endpoint screening does not prove a loaded path exists. Never add a graph retry or change a confirmed target.
 Choose scope=ids when the task identifies a specific described object; saying that there is one pink
-object does not by itself request collection selection. Bind that exact ref to the transfer template.
+object does not by itself request collection selection. Bind that exact ref to identify_target or task1.
 For “两个黑色CAD物体逐一” use one collection target selector (for example s1), task.scope=count, quantity=2,
 target_refs=["s1"]. The two visual instance numbers go only in
 the selector's instances array. Do not split a collective phrase into invented refs like s1:1 and s1:2.
 For all matching objects use the same collection selector with scope=all and quantity=null.
 Choose count only for selecting N matches from a collection. Even count=1 requires observe/select_target
-and target_id=$selected in the shared transfer. Never combine scope=count/all with a hardcoded target ref.
+and target_id=$selected for identify_target or task1. Never combine scope=count/all with a hardcoded target ref.
 Database state commits synchronize spatial state. Changed geometry blocks planning until publication; metadata
 updates preserve geometry but advance the database version. Planning never uses a stale scene or old robot start.
 A visual router requires an independent visual branch explicitly requested by the operator. Copy the visual condition verbatim from the instruction into condition. Any unknown result ends execution.
@@ -283,7 +284,7 @@ With work_area_ref=null, measure the selected pink input and its table support a
 Use the current measurement and identify_target, then unpack_v1(input_mode=observed). For example,
 把桌面上的粉色物体拆包，把拆出的黑色工件放进右侧盒子 uses source=table, work_area_ref=null and the right bin as final destination.
 With an explicitly requested intermediate transfer, bind work_area_ref. Route its call to
-verify_placement in the caller, then unpack_v1(input_mode=released). The review must confirm this
+return_observe_v1 then verify_placement in the caller, then unpack_v1(input_mode=released). The review must confirm this
 ID at the requested destination and directly on the table. prepare_unpack reuses that proof.
 Both entries require the same pink package directly on the table. VLA has no fixed input XY.
 The template reads both arms first. Only a necessary joint approach requires a current map.
@@ -294,10 +295,11 @@ Once both arms are at the VLA start, idle and disabled,
 run vla_unpack immediately. No intervening capture, Responses, scene update or return to observation.
 The selected Base runs VLA once, timed from first inference.
 After a confirmed stop, unpack_v1 exits with unpack_pending=true.
-Its success edge must go to an explicit verify_unpack skill in the caller. Only verify_unpack
-compares pre-policy and post-stop views and binds the newly exposed black CAD part on the work
+Route success to return_observe_v1 then verify_unpack in the caller. Only verify_unpack
+compares pre-policy and post-return views and binds the newly exposed black CAD part on the work
 table as $product. Discarded pink foam may remain visible or be absent. When delivery was requested,
-use single_arm_transfer_v1 with $product and its current boxes, then a separate verify_placement.
+use observe_scene(reuse_current), identify_target($product), identify_destination, perceive_placement_zone,
+transfer_from_observation_v1, return_observe_v1 then a separate verify_placement.
 When unpacking is the final action set destination_ref=null. Route verified unpack to
 task completion for one input or to check_remaining_inputs for a batch. Omit delivery and duplicate visual checks.
 Ordinary source-to-A delivery has no process, child, or final-container transfer.
@@ -326,32 +328,27 @@ initial_facts apply only once. Never invent a binding or physical capability.
 WHEN TO RETURN
 - After opening and retreat, verify_release records the mechanical result. After VLA use the
   stopped process receipt. Keep these receipts pending until their matching external review.
-- For each successful action call, write the next node in the SAME CALLER as a skill with arguments={}:
-  verify_placement after task1, single_arm_transfer_v1 or transfer_from_observation_v1,
-  verify_unpack after unpack_v1. Give distinct review nodes to distinct legs. Only the reviewer
-  acquires a fresh synchronized triplet at the current pose. Reuse its answer for delivery identity,
-  next target and explicit task conditions. The review receives the bound input goal, verified history,
-  later transfers and the next consumer on success. Keep distinct goals on their own tasks and phases.
-- PASS continues here for ordinary transfers and VLA preparation. FAIL follows its authorized
-  failure recovery. REOBSERVE invokes the observation recovery once. It checks measured pose,
-  returns only if necessary, then reviews a newer triplet. Never replay an action for evidence.
-- Use return_observe_v1 before the next task1 pickup measurement and after verify_task_completion.
-  Its fixed program checks measured pose. If ready it exits immediately, otherwise it runs
-  observe_scene(return_motion), update_scene(bind_target=false), move_to_observe. Do not write a visual pose router.
-  Arrival proves the pose from feedback. Only a later visual requirement needs a new triplet.
-  Do not repeat a completed review after the final return.
-  For a phase change into task1, call it before bind_next_transfer clears the prior receipt.
+- In the SAME CALLER use task1 or transfer_from_observation_v1 -> return_observe_v1 -> verify_placement,
+  and unpack_v1 -> return_observe_v1 -> verify_unpack. Give each leg distinct return and review call nodes.
+  Do not call Responses inside action templates. The caller starts ordinary placement proposals before entry.
+- The shared return checks measured pose first. If away, observe_scene(return_motion) acquires a fresh
+  post-action triplet and Responses identity survey solely for planning. update_scene(bind_target=false)
+  publishes the latest committed entities and a new anonymous volume from this head depth.
+  move_to_observe requires this scene. An already open, idle, disabled observation pose skips all three steps.
+- Only review at the confirmed observation pose on a new triplet after the return feedback. Reuse this answer
+  for any next target and visual conditions. A motion survey cannot settle an action. REOBSERVE uses a newer
+  triplet at observation under its authorized recovery. Never replay an action for evidence.
 Preserve the initial pickup view until grasp.
 For another fixed input use observe_scene(analysis_scope=next_input) then the required transfer.
 For a collection use select_target. Close all stages of one input, including any requested product
 delivery, before check_remaining_inputs. A count of one needs no loop. Wire success and empty for
-each selection and census. Only success establishes more_inputs. For the next task1, route success
-through return_observe_v1 before observe_scene(analysis_scope=next_input). Then select_target and iterate. Count and
+each selection and census. Only success establishes more_inputs. Continue directly to
+observe_scene(analysis_scope=next_input), then select_target and iterate. Count and
 fixed IDs use receipts. All needs a localized match to continue or a covered EMPTY_CONFIRMED
 survey with zero matches to finish. Check the source independently of placement. For task1, leave
 delivered packages in the scene and exclude them from the source count. On empty skip the next pickup measurement.
 If a later phase remains, call bind_next_transfer when the phase settles. Only after the entire task
-has settled call verify_task_completion -> return_observe_v1 -> success. The root checks the
+has settled call verify_task_completion -> success. Do not repeat a completed return. The root checks the
 ledger and actual final feedback. With no physical action and already at observation, go straight
 from verify_task_completion to success. With no action and initially away, ensure observe_map_v1
 before verify_task_completion and use move_to_observe after it. Never invent a release.
@@ -360,7 +357,7 @@ unsupported. Set supported=false, quote that requirement in reason and set compl
 Persist the release even if retreat later fails. Keep the target pending until the post-action visual check.
 
 PHYSICAL EFFECTS AND FAILURE
-Use the frozen skill requires/requires_after/provides/planning_effects/failure_effects/result_bindings/argument_rules. Every place requires successful verify_release and immediate verify_placement before binding another target or verifying the task.
+Use the frozen skill requires/requires_after/provides/planning_effects/failure_effects/result_bindings/argument_rules. Every place requires successful verify_release, return_observe_v1 and verify_placement before binding another target or verifying the task.
 Trace every incoming path and each next loop iteration. A selected-target map alone cannot authorize return.
 Unknown objects have individual measured OBB collision layers. A release invalidates their observed pose. History contains physical scene objects.
 Sensor inputs preserve the full camera frame and whole instance silhouettes, including tables and containers
@@ -374,7 +371,7 @@ inner nodes, routers or ends. A missing authorization invalidates the entire pro
   observe_scene(scene/next_input), identify_target, identify_destination, update_scene with instance measurements,
   perceive_placement_zone, choose_arm, generate_grasps, filter_grasp_poses, plan_grasp,
   verify_grasp, verify_placement, verify_unpack or verify_task_completion. Include the first
-  survey and external reviews. Return-motion depth is not an identity survey. Missing visual
+  survey and external reviews. Return-motion surveys bind current IDs for avoidance only. Missing visual
   evidence permits one fresh review at observation, moving only if needed. Never replay VLA
   or use an inconclusive landing to justify a new grasp.
 - planning: include calls containing filter_grasp_poses, plan_grasp, verify_grasp or an ordinary
@@ -411,7 +408,7 @@ Use s1, s2, ... in selector order and initial_instance_binding for views. Be con
 requested conditions and literal clauses. The compiler supplies the instruction.
 Check your explicit version=2 graph against the instruction and initial facts. Verify prerequisites,
 bindings, local endpoints, source outcomes and final receipts. Check that each motion template
-exits at its action pose and its caller declares the matching visual review before the next action. Preserve release_mode,
+exits at its action pose and its caller declares return_observe_v1 then the matching review. Preserve release_mode,
 lineage and completed effects. Rebind after changed observations. Unknown holding or placement forbids
 a physical retry. A sequence alone needs no extra check. Quote an independent condition for each visual router.
 """
