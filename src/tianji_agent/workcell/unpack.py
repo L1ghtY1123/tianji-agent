@@ -27,7 +27,7 @@ def vla_unpack_configuration():
         'output_position': 'unknown_until_current_visual_measurement'}
 
 
-UNPACK_DURATION_S = 75
+UNPACK_DURATION_S = 65
 
 
 def valid_timed_unpack(receipt, *, archived=False):
