@@ -18,7 +18,7 @@ Existing validated container correspondence and completed-transfer tracks can pr
 
 For both station A and the receiving bin, the release receipt binds the current item and destination to the measured arm endpoint and opening feedback. The root task becomes complete only after its required processing and final delivery.
 
-The 60-second policy receipt confirms that the policy has stopped and the arms are disabled. After the measured return to observation, Responses verifies wrapper removal and the identity of the black part in the before and after views. Only then is the pink input consumed and its child registered.
+The Agent requests a stop 75 seconds after first observing inference progress. It checks the stop receipt and verifies that both arms are disabled before returning. After the measured return to observation, Responses verifies wrapper removal and the identity of the black part in the before and after views. Only then is the pink input consumed and its child registered.
 
 The right-bin release is authorized by the planned target and completed from robot feedback. A fresh source survey after returning to observation determines whether another pink input remains.
 
