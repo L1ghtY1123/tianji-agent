@@ -113,9 +113,6 @@ def _completed_observation_work(completed, node, contract, status, work):
     effects = contract.get('planning_effects', {})
     invalidated = {name for name, fact in COMPUTATION_FACTS.items() if fact in effects and effects[fact] is not True}
     current = frozenset(pair for pair in completed if pair[0] != 'visual_condition' and pair[0] not in invalidated)
-    if skill == 'update_scene':
-        return frozenset(pair for pair in current if pair[0] != skill
-                         and pair[0] not in COMPUTATION_FACTS) | {work}
     if skill == 'bind_next_transfer':
         # This skill proves the preceding physical deliveries before it can select the next input.
         return frozenset({('bind_next_transfer', '')})
@@ -161,8 +158,6 @@ def _invocation_conflict(node, facts, completed, single_transfer):
         depth = ('observe_scene', 'return_motion') in completed
         if facts.get('task_verified') and not depth:
             return 'return_requires_action_depth'
-        if not depth and not facts.get('grasp_view_ready'):
-            return 'scene_update_requires_measurement'
     if skill == 'move_to_observe':
         if single_transfer and not (facts.get('release_verified') or facts.get('unpack_verified') or facts.get('task_verified')):
             return 'single_transfer_requires_initial_pickup_view'
@@ -173,9 +168,14 @@ def _invocation_conflict(node, facts, completed, single_transfer):
     return None
 
 
-def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=None,
-                          require_completion=False, required_final_facts=None, single_transfer=False,
-                          phase_task1_targets=(), product_delivery=None):
+def validate_capabilities(graph, catalog, *, task=None, initial_bindings=(), initial_facts=None,
+                          single_transfer=False, phase_task1_targets=()):
+    # Root obligations are properties of the authored task, never mutations of a skill contract.
+    require_completion = bool(task and task.supported)
+    product_delivery = bool(task.destination_ref) if task else None
+    owned = [s.task for s in graph.subgraphs if s.task is not None]
+    delivery_required = require_completion and product_delivery and not owned
+    visual_required = require_completion and any(t.visual_completion_conditions for t in (task, *owned))
     data = graph.model_dump()
     scopes = {scope['id']: scope for scope in [data, *data['subgraphs']]}
     all_nodes = {node['id']: node for scope in scopes.values() for node in scope['nodes']}
@@ -345,7 +345,7 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                                          if binding in replaced_bindings(contract.get('result_bindings', {}), derived)]}
                             for binding in sorted(missing)}})
                 contract = catalog[node['skill']]
-                contract = argument_contract(contract, node['arguments'])
+                contract = argument_contract(contract, node['arguments'], motion_survey_update=motion_survey_update)
                 if initial_facts is not None and (missing_any := missing_alternatives(contract, state)):
                     issue = 'planning_requires_any:' + identifier + ':' + ','.join(missing_any)
                     issues.append(issue)
@@ -353,6 +353,14 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                         'symbolic_path': list(path), 'requires_any': missing_any})
                     continue
                 required = required_facts(contract, state)
+                next_input = work == ('observe_scene', 'next_input')
+                if delivery_required and (next_input or node['skill'] == 'check_remaining_inputs'
+                        or node['skill'] == 'verify_task_completion' and task.scope == 'ids'):
+                    required['release_verified'] = True
+                if require_completion and next_input and task.scope in {'all', 'count'}:
+                    required['more_inputs'] = True
+                if visual_required and node['skill'] == 'verify_task_completion':
+                    required['initial_capture'] = False
                 conflicts = [key for key, expected in required.items()
                              if state.get(key, False) != expected]
                 if initial_facts is not None and conflicts:
@@ -367,8 +375,6 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                     # This path cannot establish effects. Other reachable paths can still be checked.
                     continue
                 effects = contract.get('planning_effects', {})
-                if motion_survey_update:
-                    effects = {**effects, 'observation_map_ready': False}
                 if node['skill'] == 'verify_unpack' and delivery is not None:
                     effects = {**effects, 'needs_place': delivery}
                 produced = set(contract.get('result_bindings', {}))
@@ -397,6 +403,18 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
                             changed['pending_task1_review'] = True
                         elif node['skill'] == 'verify_placement':
                             changed.pop('pending_task1_review', None)
+                        # Every publication on a successful path must serve a compatible motion.
+                        if require_completion and node['skill'] == 'update_scene':
+                            if 'pending_scene' in state:
+                                issues.append('collision_scene_not_consumed:' + state['pending_scene'][0])
+                            changed['pending_scene'] = (identifier, work[1])
+                        elif 'pending_scene' in state:
+                            request, purpose = state['pending_scene']
+                            consumers = ('plan_grasp',) if purpose == 'pickup' else ('move_to_observe', 'prepare_unpack')
+                            if node['skill'] in consumers:
+                                changed.pop('pending_scene')
+                            elif node['skill'] == 'observe_scene' or contract.get('invalidates_observation'):
+                                issues.append('collision_scene_not_consumed:' + request)
                         # A successful command leaves an obligation across subgraph boundaries.
                         for fact in contract.get('expected_effects', ()):
                             key = 'pending_effect:' + fact
@@ -461,11 +479,13 @@ def validate_capabilities(graph, catalog, *, initial_bindings=(), initial_facts=
         issues.append('graph_no_possible_completion')
     for state in successful:
         if require_completion:
+            if 'pending_scene' in state:
+                issues.append('collision_scene_not_consumed:' + state['pending_scene'][0])
             issues.extend('effect_missing_verification:' + key.split(':', 1)[1]
                           for key in state if key.startswith('pending_effect:'))
-        for fact, expected in (required_final_facts or {}).items():
-            if state.get(fact) is not expected:
-                issues.append('completion_fact_not_established:' + fact)
+            for fact in ('observation_pose_ready', 'task_verified'):
+                if state.get(fact) is not True:
+                    issues.append('completion_fact_not_established:' + fact)
     if single_transfer:
         for scope in (data, *data['subgraphs']):
             for node in scope['nodes']:

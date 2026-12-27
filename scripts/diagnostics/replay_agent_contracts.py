@@ -10,7 +10,8 @@ from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
-from tianji_agent.memory.contracts import GeometryMeasurement, valid_product_creation
+from tianji_agent.memory.contracts import GeometryMeasurement
+from tianji_agent.workcell.unpack import valid_product_creation
 from tianji_agent.memory.measurements import CollisionMeasurementRequired, GeometryState, collision_models
 from tianji_agent.memory.references import bound_identity_coverage_source
 from tianji_agent.orchestration.visual_contracts import check_request

@@ -16,14 +16,14 @@ from ..robot.transfer_receipts import valid_release_receipt
 from ..robot.errors import joint_feedback_matches
 from ..task_graph.evidence_versions import digest
 
-from ..workcell.named_positions import TABLE_POSITION as DESTINATION_ID
+from ..workcell.named_positions import TABLE_NAME, TABLE_POSITION as DESTINATION_ID, position_settings
 
 
 def configured_destination(observation, region, *, identifier=DESTINATION_ID, support_id=None):
     """Bind operator XY intent to a currently measured support height."""
     from ..perception.geometry.measured_regions import region_contains_xy
     from ..perception.geometry.table_region import measured_table_region
-    from ..workcell.named_positions import TABLE_NAME, named_position_polygon
+    from ..workcell.named_positions import named_position_polygon
 
     center = np.asarray(region["center_world_xy_m"], dtype=float)
     if center.shape != (2,) or not np.isfinite(center).all():
@@ -39,6 +39,9 @@ def configured_destination(observation, region, *, identifier=DESTINATION_ID, su
         measured = measured_table_region(observation, table_id)['placement_reference']
         if region_contains_xy(support_points, measured['region_polygon_world_xy_m']).all():
             supports.append((table_id, measured))
+    if not supports and (not observation.get('demo_tables', {}).get('tables')
+                         or support_id in observation['demo_tables'].get('measurement_errors', {})):
+        raise ValueError('measured_table_region_requires_identified_rgbd_support:' + identifier)
     if len(supports) != 1:
         raise ValueError('configured_region_requires_unique_measured_table:' + identifier)
     support_id, measured = supports[0]
@@ -81,8 +84,17 @@ class RobotOperations:
             region = configured_region()
         self.region = copy.deepcopy(region)
 
+    def bind_table_position(self, context):
+        """Materialize A only when a source or destination uses its current support."""
+        observation = context['observation']
+        region = configured_destination(observation, position_settings(context['planning_settings'], TABLE_NAME),
+                                        support_id=self.task_bindings.get('support_id'))
+        observation['objects'] = [o for o in observation['objects'] if o['id'] != DESTINATION_ID] + [region]
+        self.planning_regions[DESTINATION_ID] = copy.deepcopy(region)
+        return region
+
     def require_grasp_view(self, context, observation=None):
-        capture = observation if observation is not None else context.get('unpacked_grasp_capture', context.get('observation'))
+        capture = observation if observation is not None else context.get('observation')
         current = self.simulation.joint_feedback(self.state['generation'])
         if (not capture or not capture.get('observation_id')
                 or capture.get('generation') != self.state.get('generation')
@@ -93,12 +105,6 @@ class RobotOperations:
             live = current.get('arms', {}).get(arm, {}).get('joints_rad')
             if not joint_feedback_matches(live, measured):
                 raise ValueError('grasp_view_changed')
-        product_capture = context.get('unpacked_grasp_capture')
-        if product_capture is not None and (
-                self.state.get('target_id') != context.get('unpacked_grasp_target_id')
-                or product_capture.get('observation_id') != context.get('post_unpack_capture', {}).get('observation_id')
-                or capture['observation_id'] != product_capture.get('observation_id')):
-            raise ValueError('grasp_view_changed')
 
     @staticmethod
     def grasp_sampling_limit(context):
@@ -112,21 +118,26 @@ class RobotOperations:
                 (context.get('_observation_analysis') or {}).get('key'),
                 self.memory.geometry.revision, digest(context['planning_settings']))
 
+    def grasp_filter_input(self, context):
+        return (self.grasp_generation_input(context), self.state['arm'], self.state['destination_id'],
+                context['generated_grasps']['sampling_round'], digest(self.transfer_settings(context)))
+
     @staticmethod
     def _grasp_generation_result(generated):
         return {key: generated[key] for key in ('target_id', 'observation_id', 'tcp_frame',
                 'sampling_round', 'raw_candidate_count', 'candidate_count', 'candidate_preparation')}
 
     async def filter_bound_grasps(self, context, observation):
-        binding = self.motion_plan_binding(context, observation=observation)
+        binding = self.grasp_filter_input(context)
         generated = context['generated_grasps']
-        if (generated['target_id'] != binding.target_id or generated['observation_id'] != observation['observation_id']
+        if (generated['target_id'] != self.state['target_id'] or generated['observation_id'] != observation['observation_id']
                 or generated['generation'] != observation['generation']):
             raise AlgorithmError('stale generated grasp pool', code='planning_stale_evaluation')
         grasps = await self.call_algorithm(self.algorithms.filter_grasp_poses,
-            generated, binding.arm, self.transfer_settings(context), observation=observation)
+            generated, self.state['arm'], self.transfer_settings(context), observation=observation)
         self.check_generation()
-        binding.require_current(self.motion_plan_binding(context))
+        if binding != self.grasp_filter_input(context):
+            raise AlgorithmError('grasp filter inputs changed', code='planning_stale_evaluation')
         context['grasp_sampling_input'] = {'binding': binding, 'input': grasp_input_identity(grasps)}
         return grasps
 
@@ -137,10 +148,13 @@ class RobotOperations:
         scene = self.memory.collision.scene
         settings = self.transfer_settings(context)
         sampling_round = grasps['sampling_round']
+        motion = self.motion_plan_binding(context, observation=snapshot)
 
         def check_current():
             self.check_generation()
-            sampling_input['binding'].require_current(self.motion_plan_binding(context))
+            motion.require_current(self.motion_plan_binding(context))
+            if sampling_input['binding'] != self.grasp_filter_input(context):
+                raise AlgorithmError('grasp filter inputs changed', code='planning_stale_evaluation')
         check_current()
         if sampling_input['input'] != grasp_input_identity(grasps):
             raise AlgorithmError('grasp_pool_changed_or_already_spent', code='planning_stale_evaluation')

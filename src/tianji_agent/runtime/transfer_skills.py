@@ -27,30 +27,6 @@ def finish_handoff(controller, context):
     controller.state['facts']['transfer_pending'] = False
 
 
-def accept_transfer_scene(controller, context, inputs):
-    """Apply the verified binding to the transfer, independent of how its geometry was obtained."""
-    from .memory import freeze_scene_observation
-
-    observation = inputs['observation']
-    context['scene_observation'] = freeze_scene_observation(observation)
-    bound = inputs['target_id'] is not None
-    invalidate_placement(controller, context)
-    context.pop('plan', None)
-    facts = controller.state['facts']
-    facts.update(scene_available=True, scene_ready=bound, views_ready=bound, grasp_plan_ready=False,
-                 observation_map_ready=not bound and not observation.get('return_motion'))
-    if context.get('grasps_observation_id') != observation['observation_id']:
-        for key in ('generated_grasps', 'grasps', 'grasp_sampling_input'):
-            context.pop(key, None)
-        facts.update(grasp_candidates_generated=False, grasps_ready=False)
-    arm = controller.task_progress.bound_arm() if controller.task_progress else None
-    facts.update(arms_evaluated=False, arm_selected=arm is not None)
-    controller.state.update(arm=arm, planning_attempts=[])
-    if bound:
-        context['view_evidence'] = inputs['view_evidence']
-        finish_handoff(controller, context)
-
-
 async def identify_target(controller, context, *, target_id):
     invalidate_placement(controller, context, zone=True)
     controller.task_progress.check_transfer('identify_target', target_id, None)
@@ -84,6 +60,7 @@ async def identify_target(controller, context, *, target_id):
         raise DiagnosticError('grasp_view_changed', {'target_id': target_id, 'observation_id': capture['observation_id'],
             'reason': reason, 'failure_source': 'tianji_base' if reason in {
                 'robot_feedback_error', 'command_state_unavailable', 'robot_not_idle'} else 'task'})
+    controller._check_handoff(context, measured['observation_id'])
     controller._require_pickup_surface(measured, target_id)
     # A shared staging transfer uses the root source; a later owned pickup can require its new location.
     task = controller.active_object_task or controller.task_spec
@@ -99,11 +76,10 @@ async def identify_target(controller, context, *, target_id):
     controller.update_objects_labels(observation)
     controller.state["target_id"] = target
     context['view_evidence'] = source_view_evidence(observation, source)
-    if context.get('observation_purpose') == 'scene':
-        context['view_evidence'].update(views_ready=False, geometry_analysis_pending=True)
     controller.state['facts']['views_ready'] = context['view_evidence']['views_ready']
     controller.state['facts']['scene_ready'] = False
     context["initial_points_world"] = np.asarray(source["points_world_m"]).copy()
+    finish_handoff(controller, context)
     return {"target_id": target}
 
 
@@ -118,7 +94,9 @@ async def identify_destination(controller, context, *, destination_id, destinati
     identifier = destination_id
     observation = context['observation']
     entity = observation.get('scene_entities', {}).get(identifier, {})
-    if entity.get('kind') == 'table':
+    if identifier == TABLE_POSITION:
+        destination = controller.bind_table_position(context)
+    elif entity.get('kind') == 'table':
         destination = measured_table_region(observation, identifier)
         identifier = destination['id']
     else:
@@ -235,11 +213,10 @@ async def choose_arm(controller, context, *, arm):
 
 def _grasp_pool(controller, context):
     controller.require_grasp_view(context)
-    if not controller.state['facts'].get('views_ready'):
-        raise ValueError('current_target_geometry_required')
-
     observation = context['observation']
     target = controller.state['target_id']
+    if not source_view_evidence(observation, observed_object(observation, target))['views_ready']:
+        raise ValueError('current_target_geometry_required')
     analysis = (context.get('_observation_analysis') or {}).get('key')
     if analysis and context.get('capture_epochs', {}).get(observation['observation_id']) != controller.observation_epoch:
         raise ValueError('grasp_view_changed')
@@ -274,7 +251,7 @@ async def generate_grasps(controller, context):
         planning_settings=context['planning_settings'],
         sampling_round=generated['sampling_round'] + 1 if same_pool else 1, report_progress=True)
     controller.check_generation()
-    if (target != controller.state['target_id'] or generated.get('target_id') != target
+    if (generation_input != controller.grasp_generation_input(context) or generated.get('target_id') != target
             or generated['observation_id'] != context['observation']['observation_id']
             or generated['generation'] != context['observation']['generation']):
         raise AlgorithmError('stale generated grasp pool', code='planning_stale_evaluation')
@@ -289,9 +266,8 @@ async def filter_grasp_poses(controller, context):
     if analysis and context.get('_grasp_generation_input') is not None and not same_pool:
         raise AlgorithmError('grasp generation inputs changed', code='planning_stale_evaluation')
     previous = context.get('grasp_sampling_input') or {}
-    if (same_pool and context.get('grasps') is not None and previous.get('binding') is not None
-            and not controller.memory.collision.refresh_required
-            and previous['binding'] == controller.motion_plan_binding(context, observation=observation)):
+    if (same_pool and context.get('grasps') is not None
+            and previous.get('binding') == controller.grasp_filter_input(context)):
         controller.emit('grasp_computation_reused', '复用同一候选池的姿态筛选结果',
                   {'skill': 'filter_grasp_poses', 'target_id': target, 'observation_id': observation['observation_id']})
         return context['grasps']
@@ -304,7 +280,6 @@ async def filter_grasp_poses(controller, context):
 async def plan_grasp(controller, context):
     await controller.verify_scene(context)
     snapshot = context['observation']
-    controller.require_grasp_view(context)
     controller.require_grasp_view(context, snapshot)
     capture_id = context.get('observation_pose_capture_id')
     if not capture_id or any(frame.get('observation_id') != capture_id

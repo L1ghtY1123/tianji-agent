@@ -18,7 +18,6 @@
         "grasp_view_ready": true,
         "observation_map_ready": true,
         "scene_ready": false,
-        "views_ready": false,
         "scene_available": true,
         "observation_motion_scene_ready": true
       },
@@ -264,7 +263,7 @@
     },
     "transfer_from_observation_v1": {
       "call_when": "已有本次抓取测量且输入和目的地已知。禁止使用桌面 A 点。批次传 $selected。子图完成放置上撤、核对释放。成功出口仍待调用方执行 verify_placement。",
-      "description": "Transfer one specific input, $selected or $product. Measure the destination, lock one arm, verify the lifted grasp and plan placement. Verify release after retreat and stay there. The caller must run verify_placement next to confirm the same ID and destination.",
+      "description": "Transfer one specific input, $selected or $product. Measure the destination, request placement poses, lock one arm and filter grasps. Publish the pickup scene immediately before planning, verify the lift and plan placement on that scene. Verify release after retreat and stay there. The caller must run verify_placement next to confirm the same ID and destination.",
       "arguments": {
         "anyOf": [
           {
@@ -377,12 +376,6 @@
           },
           {
             "type": "skill",
-            "id": "map_selected",
-            "skill": "update_scene",
-            "arguments": {"bind_target": true}
-          },
-          {
-            "type": "skill",
             "id": "zone",
             "skill": "perceive_placement_zone",
             "arguments": {}
@@ -406,6 +399,12 @@
             "id": "filter_poses",
             "skill": "filter_grasp_poses",
             "arguments": {}
+          },
+          {
+            "type": "skill",
+            "id": "map_selected",
+            "skill": "update_scene",
+            "arguments": {"bind_target": true}
           },
           {
             "type": "skill",
@@ -484,16 +483,6 @@
             "outcomes": [
               "success"
             ],
-            "target": "map_selected",
-            "max_traversals": 1
-          },
-          {
-            "sources": [
-              "map_selected"
-            ],
-            "outcomes": [
-              "success"
-            ],
             "target": "zone",
             "max_traversals": 1
           },
@@ -530,6 +519,16 @@
           {
             "sources": [
               "filter_poses"
+            ],
+            "outcomes": [
+              "success"
+            ],
+            "target": "map_selected",
+            "max_traversals": 1
+          },
+          {
+            "sources": [
+              "map_selected"
             ],
             "outcomes": [
               "success"
@@ -668,100 +667,6 @@
           {
             "sources": [
               "ground"
-            ],
-            "outcomes": [
-              "success"
-            ],
-            "target": "success",
-            "max_traversals": 1
-          }
-        ]
-      },
-      "dependencies": []
-    },
-    "next_input_map_v1": {
-      "call_when": "仅在验收和清点确认有下一件、且下一步明确需要未绑定碰撞图时使用。仅选件用 observe_scene(next_input)。",
-      "description": "Measure the next input and explicitly publish an unbound collision scene. Reuse eligible evidence, reacquire after motion and retain the accepted delivery. An empty census needs neither step.",
-      "arguments": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "additionalProperties": false
-      },
-      "requires": {},
-      "expected_effects": ["current_measurement", "collision_scene", "scene_updated"],
-      "planning_effects": {
-        "observed": true,
-        "grasp_view_ready": true,
-        "observation_map_ready": true,
-        "scene_ready": false,
-        "views_ready": false,
-        "scene_available": true
-      },
-      "failure": "Stop the task with the originating skill and its execution evidence.",
-      "unknown": "Stop the task with the unconfirmed result.",
-      "body": {
-        "id": "body",
-        "input_id": null,
-        "task": null,
-        "nodes": [
-          {
-            "type": "skill",
-            "id": "step_0_observe_scene",
-            "skill": "observe_scene",
-            "arguments": {
-              "capture_mode": "reuse_current",
-              "analysis_scope": "next_input"
-            }
-          },
-          {
-            "type": "skill",
-            "id": "update_scene",
-            "skill": "update_scene",
-            "arguments": {"bind_target": false}
-          },
-          {
-            "type": "end",
-            "id": "success",
-            "status": "success",
-            "reason": "Scope success"
-          },
-          {
-            "type": "end",
-            "id": "failure",
-            "status": "failure",
-            "reason": "Scope failure"
-          },
-          {
-            "type": "end",
-            "id": "unknown",
-            "status": "unknown",
-            "reason": "Scope unknown"
-          }
-        ],
-        "entry": "step_0_observe_scene",
-        "on_failure": {
-          "target": "failure",
-          "max_traversals": 1
-        },
-        "on_unknown": {
-          "target": "unknown",
-          "max_traversals": 1
-        },
-        "edges": [
-          {
-            "sources": [
-              "step_0_observe_scene"
-            ],
-            "outcomes": [
-              "success"
-            ],
-            "target": "update_scene",
-            "max_traversals": 1
-          },
-          {
-            "sources": [
-              "update_scene"
             ],
             "outcomes": [
               "success"

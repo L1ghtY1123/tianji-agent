@@ -1,7 +1,6 @@
 """Measured/hypothetical robot geometry through the pinned cuRoboV2-Fast service."""
 import base64
 import io
-from functools import lru_cache
 
 import numpy as np
 from PIL import Image
@@ -61,10 +60,3 @@ class RobotGeometryClient:
                     raise ValueError('robot_mask_resolution_mismatch')
                 item['robot_mask'] = mask
         return result
-
-
-@lru_cache(maxsize=1)
-def robot_geometry_client():
-    return RobotGeometryClient()
-
-

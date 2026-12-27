@@ -203,15 +203,18 @@ COLLISION SCENE
 Use update_scene for the single collision scene. Never supply a map type, camera or scene token.
 - Selection and source checks require current measurements, without a collision map.
   Use observe_scene alone for these steps. Publish an unbound scene for actual empty-hand
-  planning only. A missing or invalid obstacle measurement prevents publication.
-- For a named pickup use update_scene(bind_target=true) after identify_target and destination
-  binding. It requires a current measured target and can bind an existing layer without re-fusion.
+  planning only. Each publication must serve a matching planning step on the success path.
+- For ordinary pickup prepare the destination, poses, arm and filtered grasps first. Call
+  update_scene(bind_target=true) just before plan_grasp. Keep task1's fixed internal order.
+  Binding a current measured target can reuse an existing layer without re-fusion.
 - Every update requires a Responses survey of the current synchronized triplet. Reuse the same
   frame's initial binding, placement or unpack review, including its boxes and physical IDs.
   Do not schedule another visual call for a survey already answered on this frame.
 - After observe_scene(return_motion), update_scene(bind_target=false) publishes the action-bound
   survey for empty-hand motion. This does not select the next item or authorize a pickup.
-- Retain valid unseen obstacles for avoidance only. Reacquire a missing target or destination.
+- Use each active ID's last successful geometry for avoidance, even when moved or hidden.
+  Only confirmed removal or consumption retires it. A required ID with no model blocks publication.
+  Reacquire missing pickup or support measurements before manipulating an object.
   Skip updates already serving the same action. An empty census alone needs no update.
 - The bound scene and verified attachment carry through placement. Do not rebuild while holding.
   Old paths cannot be reused after a change in scene, target, destination, arm, settings or start.
@@ -220,7 +223,8 @@ GRASP AND RELEASE EVIDENCE
 Responses handles visual conditions and reviews. Only verify_grasp may use Decisions below 300 counts.
 Use Responses for structured scene work or a group of questions. A raw frame need not have pixel IDs.
 A resolved negative proposition satisfies the information request but contradicts a positive task goal.
-For transfers, bind IDs and scene before perceive_placement_zone. Start object poses there (except task1).
+Bind IDs and current measurements before perceive_placement_zone. Start object poses there (except task1).
+Preparation uses measurements only. Only planning and execution need the matching scene.
 choose_arm, grasp generation, filtering and plan_grasp do not wait for poses. plan_grasp covers only
 approach, grasp and lift. verify_grasp uses Base after lift and asks Decisions only below 300 counts.
 It must confirm the same object and attach before plan_place collects poses and plans loaded motion.

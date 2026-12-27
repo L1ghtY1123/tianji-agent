@@ -313,13 +313,19 @@ class Subgraph(StrictModel):
         return self
 
 
+# Non-actuating calls eligible for input reconstruction. Order comes from the actual graph.
+PICKUP_PREPARATION = frozenset({
+    'identify_target', 'identify_destination', 'perceive_placement_zone', 'choose_arm',
+    'generate_grasps', 'filter_grasp_poses', 'update_scene', 'plan_grasp',
+})
+
+
 # Each entry lists the skills that may originate this fault. The caller must
 # also cover failures in the fixed recovery's own preparation steps.
 RECOVERY_TRIGGERS = {
     'observation': {
-        'observe_scene', 'ground_task', 'select_target', 'check_remaining_inputs', 'identify_target',
-        'identify_destination', 'update_scene', 'perceive_placement_zone', 'choose_arm', 'generate_grasps',
-        'filter_grasp_poses', 'plan_grasp', 'verify_task_completion', 'verify_placement', 'verify_unpack',
+        *PICKUP_PREPARATION, 'observe_scene', 'ground_task', 'select_target', 'check_remaining_inputs',
+        'verify_task_completion', 'verify_placement', 'verify_unpack',
     },
     'planning': {'filter_grasp_poses', 'plan_grasp'},
     'empty_grasp': {'verify_grasp'},

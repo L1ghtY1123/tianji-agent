@@ -103,7 +103,7 @@ def missing_alternatives(contract, facts):
     return [] if any(facts.get(key) is True for key in alternatives) else alternatives
 
 
-def argument_contract(contract, arguments):
+def argument_contract(contract, arguments, *, motion_survey_update=False):
     """Resolve defaults without rewriting the supplied graph or its arguments."""
     schema = contract.get('arguments', contract.get('argument_schema', {}))
     values = {key: value['default'] for key, value in schema.get('properties', {}).items() if 'default' in value}
@@ -115,6 +115,8 @@ def argument_contract(contract, arguments):
                 contract = {**contract, 'requires_any': rule['requires_any']}
             requires.update(rule['requires'])
             effects.update(rule['effects'])
+    if motion_survey_update:
+        effects['observation_map_ready'] = False
     return {**contract, 'requires': requires, 'planning_effects': effects}
 
 
@@ -285,15 +287,19 @@ class Registry:
         self.validate_selection(name, facts, values)
         return await self.handlers[name](context, **values)
 
-    def validate_selection(self, skill, facts, arguments=None):
-        """Validate the next program skill without selecting a replacement."""
+    def resolved_contract(self, skill, arguments, *, motion_survey_update=False):
         if skill not in self.contracts:
             raise SkillSelectionError("unknown_skill", skill)
-        unmet = {}
         contract = self.contracts[skill].model_dump()
-        if arguments is not None:
-            contract = argument_contract(contract | {
-                'arguments': self.argument_models.get(skill, NoArguments).model_json_schema()}, arguments)
+        if arguments is None:
+            return contract
+        contract['arguments'] = self.argument_models.get(skill, NoArguments).model_json_schema()
+        return argument_contract(contract, arguments, motion_survey_update=motion_survey_update)
+
+    def validate_selection(self, skill, facts, arguments=None):
+        """Validate the next program skill without selecting a replacement."""
+        contract = self.resolved_contract(skill, arguments)
+        unmet = {}
         for fact, expected in required_facts(contract, facts).items():
             actual = bool(facts.get(fact, False))
             if actual != expected:

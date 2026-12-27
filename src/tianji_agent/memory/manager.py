@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from .contracts import CollisionLifecycle, ObjectOperation, ObjectRetirement, ProductRegistration
 from .database import ObjectDatabase
-from .deliveries import completed_deliveries, delivery_support
+from .deliveries import confirmed_deliveries, delivery_support
 from .measurements import GeometryState, collision_models, measurement_reference, observation_update, table_reference
 from .references import bound_identity_coverage_source
 from .objects import ObjectMemory, restored_object_record
@@ -71,17 +71,12 @@ class MemoryManager:
         return {key: row for key, row in self.objects.entities().items() if row['status'] == 'active'}
 
     def reference(self, entities=None):
-        if entities is not None:
-            return self._database.reference(entities)
-        entities = self.active_entities()
-        settled = completed_deliveries(entities)
-        return {**self._database.reference(entities), 'delivery_ids': sorted(settled),
-                'completed_box_regions': [r for r in settled.values() if r.get('source') != 'bound_surface_release']}
+        return self._database.reference(self.active_entities() if entities is None else entities)
 
-    def record_delivery_observation(self, capture, assignment, *, inventory, delivery_ids, expected_revision):
-        if (assignment.get('purpose') not in {'compile_task', 'initial_scene', 'locate_and_assign_instances', 'scene_identity_and_roles', 'verify_unpacking'}
-                or (assignment.get('observation_id'), assignment.get('generation')) != (capture['observation_id'], capture['generation'])
-                or not assignment.get('request_hash')):
+    def record_delivery_observation(self, capture, assignment, *, inventory, delivery_ids, expected_revision,
+                                    source, identity_source):
+        if ((assignment.get('observation_id'), assignment.get('generation')) != (capture['observation_id'], capture['generation'])
+                or not assignment.get('request_hash') or not source or not identity_source):
             raise ValueError('delivery_identity_frame_mismatch')
         matches, removed = {}, set()
         with self._database.transaction():
@@ -106,7 +101,7 @@ class MemoryManager:
                     continue
                 camera = '3' if '3' in boxes else next(iter(boxes))
                 cameras.update(boxes)
-                proposal = {'source': 'responses_scene_assignment', 'observation_id': frame,
+                proposal = {'source': identity_source, 'observation_id': frame,
                     'generation': capture['generation'], 'boxes': boxes, 'group_id': group['group']}
                 changes = dict(reference_camera_id=camera, reference_observation_id=frame,
                     bbox=boxes[camera], identity_source=proposal['source'], registration_basis=proposal['source'],
@@ -119,11 +114,11 @@ class MemoryManager:
                                {**proposal, 'entity_id': identifier, 'request_hash': assignment['request_hash']}))
             departures = assignment.get('departures', ())
             if departures:
-                delivered = completed_deliveries(entities)
+                delivered = confirmed_deliveries(entities)
                 seen = {g['history']: g for g in assignment['groups']}
                 for row in departures:
                     key, camera = row['entity_id'], row['camera_id']
-                    if key not in delivery_ids:
+                    if key not in delivered:
                         # The same verified review can be consumed again by the next graph step.
                         prior = self.objects.record(key).retirement
                         if prior and prior.observation_id == frame and prior.request_hash == assignment['request_hash']:
@@ -142,7 +137,7 @@ class MemoryManager:
                             or not any(p in proposals and proposals[p].camera_id == camera
                                        for p in seen.get(site, {}).get('proposals', ()))):
                         raise ValueError('departure_evidence_unconfirmed')
-                    proof = ObjectRetirement(entity_id=key, reason='removed', source='openai_responses',
+                    proof = ObjectRetirement(entity_id=key, reason='removed', source=source,
                         observation_id=frame, request_hash=assignment['request_hash'], action_id=receipt['release_feedback_id'])
                     evidence = {**proof.model_dump(), **row, 'capture_time_s': capture['time'],
                                 'generation': capture['generation'], 'delivery_site_id': site,

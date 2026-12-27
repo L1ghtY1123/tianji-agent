@@ -13,9 +13,9 @@ from ..planning.carrying import selected_grasp_pose
 from ..planning.place.release_pose import sphere_array
 from ..planning.place.object_goals import task1_release_candidates, object_pose, support_plane, transform_spheres
 from ..planning.place.relations import _vertices
-from ..planning.place.containers import bind_bin_placement, container_release_reference
+from ..planning.place.containers import bind_bin_placement
 from .grounding import _check_capture
-from ..memory.contracts import valid_product_creation
+from ..workcell.unpack import valid_product_creation
 from ..perception.geometry.observation_geometry import observed_object
 from ..perception.geometry.measured_regions import measured_object_region
 from ..perception.geometry.table_region import measured_table_region
@@ -135,18 +135,24 @@ def declared_destination_binding(controller, observation, target, destination_id
         'current_pose_or_completion_claimed': False}
 
 
-def placement_measurement(observation, scene, zone, target, destination, task, goal, clearance):
+def placement_measurement(observation, zone, target, destination, task, goal, clearance, open_fingers):
     obj = observed_object(observation, target)
     pose = object_pose(observation, obj)
     local = (_vertices(observation, target) - pose[:3, 3]) @ pose[:3, :3]
     normal, offset = support_plane(observation, destination, zone)
-    layers = scene['collision_layer_bounds']['layers']
+    # Only this committed exposure can guide proposals. Retained obstacles stay with the planner.
+    bounds = {}
+    for item in observation['objects']:
+        if item['kind'] == 'marker' or item['id'] == target:
+            continue
+        vertices = _vertices(observation, item['id'])
+        bounds[item['id']] = [vertices.min(axis=0).tolist(), vertices.max(axis=0).tolist()]
     measurement = {
-        'observation_id': observation['observation_id'], 'scene_token': scene['scene_token'],
+        'observation_id': observation['observation_id'],
         'instruction': task['instruction'], 'target_id': target, 'destination_id': destination['id'],
         'transfer': zone['current_transfer'], 'placement_goal': goal, 'generation': observation['generation'],
         'collision_clearance_m': clearance,
-        'open_fingers': open_finger_dimensions(),
+        'open_fingers': open_fingers,
         'request': zone['explicit_placement_pose'], 'release_mode': zone['intent']['release_mode'],
         'geometry': 'CAD' if obj.get('cad') else 'OBB',
         'asset': (obj.get('cad') or {}).get('asset_id'),
@@ -156,11 +162,9 @@ def placement_measurement(observation, scene, zone, target, destination, task, g
         'measurement_uncertainty_m': obj.get('uncertainty_m'),
         'support_plane_world_n_dot_p_plus_d': [*normal.tolist(), float(offset)],
         'support_polygon_world_xy_m': zone['polygon_world_xy_m'], 'floor_z_m': zone['floor_z_m'],
-        'collision_bounds_world_m': {name: [layer['minimum_world_m'], layer['maximum_world_m']]
-            for name, layer in layers.items() if layer.get('enabled') and 'minimum_world_m' in layer}}
+        'measured_bounds_world_m': bounds}
     if zone['intent']['release_mode'] == 'container_release':
-        rim = container_release_reference(destination, scene, observation)
-        measurement['open_container_rim_z_m'] = rim['rim_z_m']
+        measurement['open_container_rim_z_m'] = destination['placement_reference']['rim_z_m']
     return measurement
 
 
@@ -239,11 +243,9 @@ async def retry_placement(controller, context, evidence):
 
     zone = context['placement_zone']
     capture, measurement, masks = context['pose_inputs']
-    record = controller.task_progress.records[controller.state['target_id']]
     if (not all(evaluate(controller, context, ['holding_target', 'destination_bound', 'release_region']).values())
             or measurement['target_id'] != controller.state['target_id']
-            or any(zone[k] != measurement[k] for k in ('scene_token', 'observation_id', 'generation', 'destination_id'))
-            or zone['semantic_evidence']['placement_inputs'] != placement_inputs(controller, record, zone)):
+            or any(zone[k] != measurement[k] for k in ('observation_id', 'generation', 'destination_id'))):
         raise ValueError('placement_scene_changed')
     holding = context['holding']
     grasp = selected_grasp_pose(holding, attached=True)
@@ -309,20 +311,17 @@ async def perceive_for_controller(controller, context):
         if rule['relation'] == 'same_position':
             zone['explicit_placement_pose'].update(point_kind='same_position',
                 center_world_xy_m=rule['historical_reference']['center_world_m'][:2])
-    scene = controller.memory.collision.scene
-    if (scene.get('target_id') != target or scene.get('observation_id') != zone['observation_id']
-            or scene.get('generation') != zone['generation'] or controller.memory.collision.refresh_required):
-        raise ValueError('placement_scene_changed')
-    zone.update(scene_token=scene['scene_token'], policy=TASK1_POLICY if task1 else OBJECT_POLICY)
-    grounding = {'source': zone['policy'], 'binding': confirmed, 'model_called': not task1}
+    zone['policy'] = TASK1_POLICY if task1 else OBJECT_POLICY
+    grounding = {'source': zone['policy'], 'binding': confirmed, 'model_called': not task1,
+                 'placement_inputs': placement_inputs(controller, record, zone)}
     if task1:
         zone['release_candidates'] = task1_release_candidates(observation, target, destination, zone)
     else:
         capture = context['latest_capture']
         _check_capture(controller, context, capture, controller.run_id)
-        grounding['placement_inputs'] = placement_inputs(controller, record, zone)
-        measurement = placement_measurement(observation, scene, zone, target, destination, local,
-            record.get('placement_goal'), context['planning_settings']['trajectory_collision_clearance_m'])
+        measurement = placement_measurement(observation, zone, target, destination, local,
+            record.get('placement_goal'), context['planning_settings']['trajectory_collision_clearance_m'],
+            open_finger_dimensions(controller.simulation.geometry.query))
         masks = {key: view.get('identity_masks', view.get('instance_masks', {}))
                  for key, view in observation['views'].items()}
         zone['T_world_object_at_pick'] = object_pose(observation, observed_object(observation, target)).tolist()
@@ -352,7 +351,7 @@ def height_variants(poses):
 
 
 async def resolve_placement(controller, context):
-    # The plan must consume the exact request started for this target, destination and scene.
+    # Resolve the original target and support before binding candidates to a motion plan.
     from .skill_effects import evaluate
 
     zone = context['placement_zone']
@@ -362,9 +361,7 @@ async def resolve_placement(controller, context):
         result, candidates = await pending
         wait_s = monotonic() - start
         controller.check_generation()
-        record = controller.task_progress.records[controller.state['target_id']]
         if (zone is not context.get('placement_zone') or controller.memory.collision.refresh_required
-                or zone['semantic_evidence']['placement_inputs'] != placement_inputs(controller, record, zone)
                 or not evaluate(controller, context, ['release_region'])['release_region']):
             raise ValueError('placement_scene_changed')
         grounding = dict(zone['semantic_evidence'], request_hash=result['request_hash'],

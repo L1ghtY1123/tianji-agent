@@ -153,7 +153,7 @@ async def prepare_recovery_view(recovery, *, target_id, reason, require_pose):
                 and not c.memory.collision.refresh_required and not near_observation_goal(state, {peer: goals[peer]})):
             from ..robot.collision import grasp_obstruction
 
-            obstruction = await c.call_algorithm(grasp_obstruction, state['arms'], active,
+            obstruction = await c.call_algorithm(grasp_obstruction, c.simulation.geometry.query, state['arms'], active,
                 ctx['grasps']['candidates'], goals[peer], ctx['planning_settings']['trajectory_collision_clearance_m'])
     if ready or (not require_pose and not obstruction and observation_grippers_open(state)):
         return {'status': 'success', 'moved': False, 'viewpoint': 'current',

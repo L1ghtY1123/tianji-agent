@@ -19,6 +19,7 @@ from ..perception.geometry.object_obb import current_object_obb, require_publish
 from ..robot.frames import TCP_FRAMES, TOOL_PROFILE, graspgen_tcp_binding, rigid_matrix
 from .settings import PlanningSettings
 from ..robot.errors import BUFFER_PLAYBACK_PERIOD_S, JOINT_FEEDBACK_TOLERANCE_DEG, joint_drift_within_limit, joint_feedback_matches
+from ..robot.interfaces import RobotGeometry
 from ..robot.joint_limits import first_violation
 from .trajectories import RawTrajectory, build_execution_phases, execution_phase
 
@@ -145,12 +146,13 @@ def determinate_grasp_failure(failure):
 
 
 class Algorithms:
-    def __init__(self, *, curobov2fast_request=None, graspgen_client=None, perception=None, workspace=None,
-                 cad_grasp_library=None):
+    def __init__(self, *, geometry: RobotGeometry, curobov2fast_request=None, graspgen_client=None,
+                 perception=None, workspace=None, cad_grasp_library=None):
         from graspgen_service.client import GraspGenClient
 
         from ..perception.pipeline import Perception
         from .workspace import WorkspaceAtlas
+        self.geometry = geometry
         self.curobov2fast = CuRoboV2FastClient()
         self.graspgen = graspgen_client or GraspGenClient(
             service_url('graspgen'), opener=opener('graspgen'))
@@ -727,7 +729,7 @@ class Algorithms:
 
         validated = []
         winner = None
-        obstacles = measured_finger_obstacles(snapshot, target_id, arm,
+        obstacles = measured_finger_obstacles(self.geometry.query, snapshot, target_id, arm,
             [c['nominal_T_world_tcp'] for c in candidates])
         batch_count = math.ceil(len(candidates) / batch_limit)
         for batch_index, offset in enumerate(range(0, len(candidates), batch_limit), 1):

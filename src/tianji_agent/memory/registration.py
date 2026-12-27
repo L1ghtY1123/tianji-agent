@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import numpy as np
 
-from .deliveries import completed_deliveries, last_delivery, unconfirmed_deliveries
+from .deliveries import confirmed_deliveries, last_delivery, unconfirmed_deliveries
 from .objects import restored_object_record
 
 
@@ -35,7 +35,7 @@ class ObjectRegistrar:
                 for row in self._database.entities(world_key=self.world_key) if row.get('status', 'active') == 'active'}
 
     def commit_grounding(self, capture, grounding, *, expected_revision, inventory=(),
-                         searched_ids=None, reselected=()):
+                         searched_ids=None):
         """Caller fences robot command/generation/cancellation; SQLite fences memory revision."""
         observation = grounding.observation
         if (observation.observation_id != capture['observation_id']
@@ -76,9 +76,9 @@ class ObjectRegistrar:
         proposals = {p.proposal_id: p for p in inventory}
         with self._database.transaction():
             stored = self.entities()
-            settled = completed_deliveries(stored)
+            delivered = confirmed_deliveries(stored)
             surveyed = {i: row for i, row in stored.items() if searched_ids is None or i in searched_ids}
-            unconfirmed = unconfirmed_deliveries(capture, grounding, surveyed, set(owners) | settled.keys())
+            unconfirmed = unconfirmed_deliveries(capture, grounding, surveyed, set(owners) | delivered.keys())
             prior = self._database.grounding_ids(selected)
             if (unconfirmed or not selected or set(prior) != selected) and self._database.revision != expected_revision:
                 raise ValueError('grounding_database_revision_changed')
@@ -144,14 +144,8 @@ class ObjectRegistrar:
                         'position_changed': match.evidence['position_changed']})
                 if measurement:
                     item['last_position_measurement'] = measurement
-                if identifier in reselected:
-                    if not measurement:
-                        raise ValueError('reselected_delivery_requires_new_measurement')
-                    # Preserve the transfer log and archived receipt. Neither authorizes the new pickup.
-                    item.update(container_entry=None, surface_release=None, transport_status=None,
-                                current_region=None, confirmed_observation_id=None)
                 delivery = last_delivery(item)
-                if (delivery and identifier not in settled and delivery[0]['observation_id'] != observation.observation_id
+                if (delivery and identifier not in delivered and delivery[0]['observation_id'] != observation.observation_id
                         and item.get('confirmed_observation_id') != observation.observation_id):
                     item.update(current_region=None, confirmed_observation_id=None)
                 if identifier is None:

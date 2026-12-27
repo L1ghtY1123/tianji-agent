@@ -22,7 +22,7 @@ from ..memory.references import bound_identity_coverage_source
 from ..memory.manager import MemoryManager
 from ..perception.geometry.observation_geometry import observed_object
 from ..perception.geometry.object_surface import require_grasp_surface
-from ..robot_skills.operations import DESTINATION_ID, RobotOperations, configured_destination
+from ..robot_skills.operations import DESTINATION_ID, RobotOperations
 from ..robot_skills.processing import ProcessingSkills
 from ..robot_skills.unpack import VLAUnpack
 from .runner import Runner, public_summary
@@ -75,7 +75,7 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
         self.memory = MemoryManager.open(self.instance_directory, run_id, on_invalidated=self._invalidate_scene_facts)
 
     def _invalidate_scene_facts(self):
-        self.state['facts'].update(scene_available=False, scene_ready=False, views_ready=False,
+        self.state['facts'].update(scene_available=False, scene_ready=False,
                                    observation_map_ready=False, observation_motion_scene_ready=False,
                                    grasp_plan_ready=False, place_plan_ready=False)
 
@@ -195,7 +195,7 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
         product_transfer = bool(context.get('pending_unpack_product')) and not next_input
         skip_role_binding = (product_transfer or bool(context.get('recovery_observation', {}).get('target_id')) or release_frame and (context.get('single_transfer') or checkpoint == 'post_place')
             or retained_transfer_roles(context['initial_plan'], context.get('grounded_refs'), self.task_progress))
-        return release_frame, next_input, skip_role_binding
+        return next_input, skip_role_binding
 
     def _has_current_scene_measurement(self, context, frame):
         from .observation_inputs import analysis_key
@@ -205,7 +205,7 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
         if (not previous.get('key') or previous.get('failure') or measured.get('return_motion')
                 or measured.get('observation_id') != frame):
             return False
-        _, _, scene_only = self._scene_analysis_scope(context, frame, 'initial')
+        _, scene_only = self._scene_analysis_scope(context, frame, 'initial')
         return previous['key'] == analysis_key(context, frame, 'initial', scene_only, self.memory.objects, self.memory.geometry.revision)
 
     def _scene_capture_rejection(self, context, capture):
@@ -312,12 +312,6 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
                 returned.pop('source_presence', None)
             returned['next_capture_id'] = result['observation_id']
         context.pop('fine_capture', None)
-        product_capture = context.get('unpacked_grasp_capture')
-        if product_capture and product_capture['observation_id'] != result['observation_id']:
-            # Drop only a stale sensing constraint; the product's verified RGB
-            # references and lineage stay available to the new identity judgment.
-            context.pop('unpacked_grasp_capture', None)
-            context.pop('unpacked_grasp_target_id', None)
         usage = {'observation_id': result['observation_id'], 'capture_mode': mode,
                  'reused': reason is None, 'previous_observation_id': identifier,
                  'reason': reason or 'current_capture_versions_and_feedback_match',
@@ -330,13 +324,8 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
         return result
 
     async def _step(self, name, context, arguments, *, trigger):
-        from ..robot_skills.return_pose import observation_motion_scene_ready
-
         self.check_generation()
         self.check_log()
-        self.state['facts']['observation_motion_scene_ready'] = bool(
-            self.state['facts'].get('scene_available')
-            and observation_motion_scene_ready(context, collision=self.memory.collision.collision_snapshot()))
         self.begin_step(name)
         template_id = (self.state.get('active_policy_node') or {}).get('template_id')
         self.state['current_step'].update(arguments=arguments or {}, template_id=template_id, trigger=trigger)
@@ -354,7 +343,7 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
             before.update(evaluate(self, context, ('recovery_bound',)))
             facts = {**facts, 'recovery_bound': before['recovery_bound']}
         inputs, input_error = context, None
-        if name == 'update_scene' and all(before.values()):
+        if 'scene_update_input' in before and all(before.values()):
             try:
                 inputs = self._scene_inputs(context, bind_target=(arguments or {}).get('bind_target', False))
             except (ValueError, RuntimeError) as error:
@@ -401,10 +390,11 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
                 self.check_generation()
             if name == 'update_scene':
                 if status == 'success':
-                    from .transfer_skills import accept_transfer_scene
+                    from .memory import freeze_scene_observation
+
                     self.archive_scene(result, scene_evidence, snapshot)
                     self.state['scene_evidence'] = scene_evidence
-                    accept_transfer_scene(self, context, inputs)
+                    context['scene_observation'] = freeze_scene_observation(context['observation'])
                 else:
                     self.memory.collision.invalidate()
         except (Exception, asyncio.CancelledError) as error:
@@ -435,9 +425,6 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
             raise
         finally:
             context.pop('capture_authority', None)
-            self.state['facts']['observation_motion_scene_ready'] = bool(
-                self.state['facts'].get('scene_available')
-                and observation_motion_scene_ready(context, collision=self.memory.collision.collision_snapshot()))
             if not unmet and contract.invalidates_observation:
                 # A new raw result photograph is not an ID-associated objects
                 # observation. Successful provides below may explicitly restore it.
@@ -451,10 +438,10 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
             self.state['facts']['task_verified'] = True
         for fact in effects:
             self.state['facts'][fact] = status == 'success'
-        if status == 'success' and name in {'observe_scene', 'clear_obstructing_arm'}:
-            self.state['facts'].update(contract.planning_effects)
-            if (arguments or {}).get('analysis_scope') == 'return_motion':
-                self.state['facts'].update(objects_ready=False, grasp_view_ready=False, views_ready=False)
+        if status == 'success' and name in {'observe_scene', 'update_scene', 'clear_obstructing_arm', 'move_to_observe'}:
+            survey = name == 'update_scene' and bool(context['observation'].get('return_motion'))
+            declared = self.registry.resolved_contract(name, arguments or {}, motion_survey_update=survey)
+            self.state['facts'].update(declared['planning_effects'])
         if status in {'failure', 'unknown'}:
             for fact, value in self.registry.contracts[name].failure_effects.items():
                 if value is None:
@@ -533,11 +520,10 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
         from ..robot.errors import BaseFeedbackError
         if capture['session_id'] != initial['session_id']:
             raise BaseFeedbackError('initial_capture_session_changed')
-        from ..planning.observation_motion import observation_view
+        from ..planning.observation_motion import capture_pose_evidence, observation_view
         feedback = await asyncio.to_thread(self.simulation.joint_feedback, self.state['generation'], refresh=True)
-        from ..planning.observation_motion import collision_mapping_scope
-        self._check_mapping_frame(context, capture)
-        collision_mapping_scope(capture, feedback)
+        self._check_capture_frame(context, capture)
+        capture_pose_evidence(capture, feedback)
         if (capture['generation'], capture['session_id']) != (feedback['generation'], feedback['session_id']):
             raise BaseFeedbackError('initial_capture_session_changed')
         goals = observation_poses(context['planning_settings'])
@@ -620,7 +606,7 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
         from .observation_inputs import analysis_key
 
         capture = await self.capture_observation(context, capture=capture)
-        release_frame, next_input, skip_role_binding = self._scene_analysis_scope(
+        next_input, skip_role_binding = self._scene_analysis_scope(
             context, capture['observation_id'], checkpoint)
         travel = purpose == 'return_motion'
         if travel:
@@ -660,21 +646,7 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
             # Motion sensing cannot grant target selection or claim the next work item.
             self.sync_memory(context)
             return observation
-        # A configured work area is an explicit prior, not a visually invented marker.
-        plan = context['initial_plan']
-        referenced = {row.ref for row in plan.destination_regions if row.source == 'configured'}
-        for spec in (plan.task, *(scope.task for scope in plan.graph.subgraphs if scope.task is not None)):
-            referenced.update((spec.source_ref, spec.destination_ref, spec.work_area_ref, *spec.allowed_intermediate_refs,
-                               *(condition.reference_ref for condition in spec.placement_conditions)))
-        for identifier, configuration in self.compiler.configured_regions.items():
-            # Planning binds a configured region to a measured support before the transfer.
-            if release_frame or checkpoint == 'post_place' or identifier not in referenced:
-                continue
-            region = configured_destination(observation, configuration.get('region', self.region),
-                identifier=identifier, support_id=self.task_bindings.get('support_id'))
-            observation['objects'] = [obj for obj in observation['objects'] if obj['id'] != identifier]
-            observation['objects'].append(region)
-            self.planning_regions[identifier] = copy.deepcopy(region)
+        self.planning_regions.clear()
         context.update(observation=observation, objects_observation=copy.deepcopy(observation))
         self.sync_memory(context)
         context['_observation_analysis'] = {'key': current_key()}
@@ -800,26 +772,27 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
         frame = (context.get('post_place_capture') or {}).get('release_sample_id')
         return frame if frame and frame == returned.get('release_id') else None
 
-    def _check_mapping_frame(self, context, observation, target_id):
-        """Check the capture chain for the requested map."""
-
+    def _check_capture_frame(self, context, observation):
         frame = observation.get('observation_id')
         if (not frame or frame != (context.get('latest_capture') or {}).get('observation_id')
-                or frame != context['observation'].get('observation_id')
                 or observation.get('generation') != self.state['generation']
                 or context.get('capture_epochs', {}).get(frame) != self.observation_epoch):
             raise ValueError('collision_mapping_capture_stale')
-        returned = context.get('delivery_view') or {}
-        next_input = bool(returned.get('next_capture_id') == frame)
-        if target_id and (target_id != self.state.get('target_id') or not self.memory.has_measurement(context['observation'])):
+
+    def _check_mapping_frame(self, context, observation, target_id):
+        self._check_capture_frame(context, observation)
+        if (observation['observation_id'] != context['observation'].get('observation_id')
+                or not self.memory.has_measurement(context['observation'])):
+            raise ValueError('scene_requires_committed_responses_observation')
+        if target_id and target_id != self.state.get('target_id'):
             raise ValueError('collision_selection_target_changed')
-        if target_id and (returned or context.get('pending_transfer')) and (
-                not next_input or not returned.get('request_hash') or not self._delivery_view_ready(context)):
-            raise ValueError('collision_mapping_return_evidence_stale')
-        reference = self._delivery_reference_frame(context)
-        if next_input and (returned.get('epoch') != self.observation_epoch
-                           or returned.get('generation') != observation.get('generation')
-                           or not reference or reference == frame):
+
+    def _check_handoff(self, context, frame):
+        view = context.get('delivery_view') or {}
+        if not view and not context.get('pending_transfer'):
+            return
+        if (view.get('next_capture_id') != frame or not view.get('request_hash')
+                or not self._delivery_view_ready(context) or self._delivery_reference_frame(context) == frame):
             raise ValueError('collision_mapping_return_evidence_stale')
 
     def _delivery_view_ready(self, context):
@@ -1039,14 +1012,11 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
         measured = context['observation']
         target = self.state['target_id'] if bind_target else None
         self._check_mapping_frame(context, measured, target)
-        evidence = None
-        if bind_target:
-            evidence = source_view_evidence(measured, observed_object(measured, target))
-            if not evidence['views_ready']:
-                raise ValueError('current_target_geometry_required')
+        if bind_target and not source_view_evidence(measured, observed_object(measured, target))['views_ready']:
+            raise ValueError('current_target_geometry_required')
         observation = self.memory.scene_input(measured)
         require_resolved_identity(observation)
-        return {'observation': observation, 'target_id': target, 'view_evidence': evidence,
+        return {'observation': observation, 'target_id': target,
                 'planning_settings': context['planning_settings']}
 
     async def _move_to_observe(self, context, *, viewpoint):
@@ -1057,8 +1027,6 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
                 delivery.update(result['observation_view'])
                 delivery.pop('next_capture_id', None)
                 delivery.pop('source_presence', None)
-            context.pop('unpacked_grasp_capture', None)
-            context.pop('unpacked_grasp_target_id', None)
         return result
 
     async def _judge_grasp(self, capture, arm, lift_time):

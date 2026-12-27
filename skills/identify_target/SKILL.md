@@ -20,7 +20,7 @@ Bind the selected ID to a registered group in the current observation. Resolve i
 
 The executable parameters and effects are defined in the registered contract.
 
-交付后须有释放回执和肯定的视觉验放结果。按任务要求清点，再核对交接帧、代次和已提交的取件测量。此步无需碰撞场景。回位观测只授权空手运动，不能选件或绑定目标。
+交付后须有释放回执和肯定的视觉验放结果。按任务要求清点，再核对交接帧、代次和已提交的取件测量。目标和来源核对完成后结束上件的临时交接，永久回执保留。此步无需碰撞场景。回位观测只授权空手运动，不能选件或绑定目标。
 
 批次输入引用 $selected，产物引用 $product。只有成功才把目标永久 ID 绑定为 $current。原输入的指定来源留在原任务回执中，产物和补抓都要核对本帧的同一实体与当前支撑。
 

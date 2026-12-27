@@ -71,3 +71,30 @@ def valid_unpack_input(binding, target, generation, frame, *, archived=False):
                 and proof.get('release_feedback_id') == binding['table_release_feedback_id'])
     return (proof.get('source') == 'responses_visual_support' and proof.get('relation') == 'on'
             and proof.get('source_kind') == 'table' and bool(proof.get('source_id')))
+
+
+def valid_product_creation(evidence, input_id, process_id, *, archived=False):
+    if not isinstance(evidence, dict) or not input_id or not process_id:
+        return False
+    if (evidence.get('input_entity_id') != input_id or evidence.get('process_id') != process_id
+            or not evidence.get('action_id')):
+        return False
+    if archived and evidence.get('verification_source') == 'openai_decisions':
+        return bool(evidence.get('observation_id') and evidence.get('request_hash'))  # archived visual receipts
+    receipt = evidence.get('timed_receipt') or {}
+    source = evidence.get('verification_source')
+    if source == 'openai_responses':
+        if (evidence.get('verdict') != 'PASS' or not evidence.get('request_hash')
+                or not evidence.get('observation_id') or not evidence.get('before_observation_id')
+                or evidence['before_observation_id'] == evidence['observation_id']
+                or not evidence.get('product_group') or not evidence.get('boxes')):
+            return False
+    elif not (archived and source == 'tianji_base_vla'):
+        return False
+    if not (archived and 'observed_input' not in evidence and evidence.get('table_release_feedback_id')):
+        if not valid_unpack_input(evidence, input_id, evidence.get('generation'), evidence.get('before_observation_id'), archived=archived):
+            return False
+    return (evidence.get('processing_skill') == 'vla_unpack' and bool(evidence.get('owner_id'))
+            and type(evidence.get('generation')) is int
+            and evidence['action_id'] == receipt.get('run_id')
+            and process_id == 'process-' + str(receipt.get('run_id')) and valid_timed_unpack(receipt, archived=archived))

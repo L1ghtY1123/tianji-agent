@@ -6,7 +6,7 @@
 
 **预期效果**　本件已拆包，产物身份和加工谱系已绑定。仍需交付时建立 `needs_place`，保留产物和交付目的地的 ID 供补拍使用。仅拆包时清除此标志。
 
-同次 Responses 给出场景定位，供产物测量与回位复用。通过后由 MemoryManager 在同一事务中提交图像证据、消耗输入并登记产物。证据不足时不结算加工。
+同次 Responses 给出场景定位，供产物测量与回位复用。验收层先核对 VLA 回执与视觉结果。MemoryManager 核对输入、操作与产物的对应关系，在同一事务中提交证据、消耗输入并登记产物。证据不足时不结算加工。
 
 **成功返回**　`input_entity_id`、`process_id`、`product_id`、`output_entity_id`、`visual_evidence`。图变量 `$product` 取自 `product_id`。
 

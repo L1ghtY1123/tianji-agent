@@ -2,13 +2,14 @@
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from .support_geometry import current_table_surface
+
 
 def measured_table_region(observation, table_id):
     """Return a separate region; never replace the table or its collision model."""
     entity = observation.get('scene_entities', {}).get(table_id, {})
-    cache = observation.get('demo_tables', {})
-    measured = cache.get('tables', {}).get(table_id, {})
-    if (entity.get('kind') != 'table' or not cache.get('source_observation_id')
+    measured = current_table_surface(observation, table_id)
+    if (entity.get('kind') != 'table'
             or measured.get('source') != 'initial_objects_ransac_table'
             or measured.get('inlier_count', 0) < 100):
         raise ValueError('measured_table_region_requires_identified_rgbd_support:' + table_id)
@@ -29,7 +30,7 @@ def measured_table_region(observation, table_id):
         polygon = np.asarray(measured['surface_polygon_world_xy_m'], float)
     identifier = 'table-region:' + table_id
     position = [*pose[:2].tolist(), floor]
-    provenance = {'source': measured['source'], 'observation_id': measured.get('measurement_observation_id', cache['source_observation_id']),
+    provenance = {'source': measured['source'], 'observation_id': measured['measurement_observation_id'],
                   'support_entity_id': table_id, 'point_count': measured['inlier_count']}
     return {'id': identifier, 'kind': 'marker', 'color': 'unmarked',
         'roles': ['target_region'], 'visual_membership': 'excluded',
@@ -39,5 +40,5 @@ def measured_table_region(observation, table_id):
         'placement_reference': {'floor_z_m': floor, 'position_world_m': position.copy(),
             'region_polygon_world_xy_m': polygon.tolist(), 'region_id': 'region:' + identifier,
             'support_entity_id': table_id, 'source': 'measured_table_region',
-            'observation_id': observation['observation_id'], 'generation': observation.get('generation'),
+            'observation_id': measured['measurement_observation_id'], 'generation': measured['measurement_generation'],
             'measurement_sources': provenance.copy()}}

@@ -23,14 +23,9 @@ def registered_cad_bounds(cad, subject_id, capture):
 
 def current_table_surface(observation, support):
     table = observation.get('demo_tables', {}).get('tables', {}).get(support, {})
-    if table.get('surface_height_camera_id') != '3':
-        return {}
-    obs_id = observation['observation_id']
-    check = table.get('fixed_surface_check') or {}
-    if check.get('observation_id') == obs_id and check.get('generation', table.get('measurement_generation')) == observation['generation']:
-        return {**table, **check}
-    if (table.get('measurement_generation') == observation['generation']
-            and obs_id in (table.get('measurement_observation_id'), table.get('partial_observation_id'))):
+    if (table.get('surface_height_camera_id') == '3'
+            and table.get('measurement_generation') == observation['generation']
+            and table.get('measurement_observation_id') == observation['observation_id']):
         return table
     return {}
 

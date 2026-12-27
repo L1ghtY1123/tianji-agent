@@ -188,19 +188,6 @@ def task_source_proofs(context, identifier, task, entities, *, observed=None, in
     return status, list(checked.values())
 
 
-def pickup_table(evidence, identifier, entities):
-    """Select a measurement input only. Pickup authorization is checked against the completed survey."""
-    rows, ids = _bound_groups(evidence)
-    for group, target in ids.items():
-        if target != identifier:
-            continue
-        link = rows[group].get('support') or {}
-        support = ids.get(link.get('group'))
-        if link.get('relation') == 'on' and entities.get(support, {}).get('kind') == 'table':
-            return support
-    return None
-
-
 def check_task_source(controller, context, identifier, task, entities):
     observation = context['observation']
     if any(observation.get(k) != context['latest_capture'].get(k) for k in ('observation_id', 'generation')):
@@ -251,6 +238,9 @@ def check_task_source(controller, context, identifier, task, entities):
             task is None or task is not controller.active_object_task or identifier not in task.target_refs))):
         task = None
     expected = task.source_ref if task else None
+    from ..workcell.named_positions import TABLE_POSITION
+    if expected == TABLE_POSITION:
+        controller.bind_table_position(context)
     status, proofs = task_source_proofs(context, identifier, task, entities, observed=observed,
                                         initial_selection=initial_selection and not recovery and not earlier_pickup)
     primary = next((p for p in proofs if p['requested_source_id'] == expected and p['status'] == 'yes'), observed)

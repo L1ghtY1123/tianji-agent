@@ -17,7 +17,7 @@ VISUAL_GAPS = {
         'semantic_scene_identity_unresolved',
     },
     'object_geometry': {
-        'task_target_geometry_unknown', 'current_target_geometry_required', 'ranked_target_not_measured',
+        'task_target_geometry_unknown', 'current_target_geometry_required', 'reselected_delivery_requires_new_measurement', 'ranked_target_not_measured',
         'perception_depth_insufficient', 'local_object_depth_missing', 'grasp_view_has_insufficient_mask_points',
         'cad_pose_visible_depth_insufficient', 'obb_requires_measured_surface',
         'object_obb_layer_unavailable', 'object_requires_current_measured_obb', 'invalid_obb_dimensions',

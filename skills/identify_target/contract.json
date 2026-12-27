@@ -27,11 +27,12 @@
     "current_observation",
     "task_bindings"
   ],
-  "capability": "Bind $current to the selected ID on current measured evidence. Check its current Responses support. A processed child uses $product and its own current support, independent of the original source. Check dated selection and pickup event identity before acting. For non-CAD pickups require sufficient measured mask depth regardless of image cropping or camera angle. This check does not apply to unpack in place.",
+  "capability": "Bind $current to the selected ID on current measured evidence. Check its current Responses support. A processed child uses $product and its own current support, independent of the original source. Check dated selection, pickup identity and any previous handoff before acting. Close the temporary handoff after binding. For non-CAD pickups require sufficient measured mask depth regardless of image cropping or camera angle. This check does not apply to unpack in place.",
   "outputs": [
     "target_id"
   ],
   "errors": [
+    "collision_mapping_return_evidence_stale",
     "grasp_view_has_insufficient_mask_points",
     "transfer_first_target_conflict",
     "transfer_event_target_conflict",

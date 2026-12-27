@@ -64,7 +64,10 @@ def measured_mask_surface(group, table, observation, *, for_cad, depth_counts, r
     assumptions = ['visible_surface_only']
     raw = np.asarray(row['points'], dtype=np.float32)
     keep = np.isfinite(raw).all(axis=1)
-    if row['kind'] != 'bin':
+    if not table and not for_cad and row['kind'] == 'object':
+        # An OBB cannot include an unchecked support plane.
+        raise ValueError('instance_visible_depth_insufficient_above_support')
+    if table and row['kind'] != 'bin':
         on_table = table_surface_mask(raw, table, max(.002, table.get('uncertainty_m', .003)))
         if on_table.any():
             assumptions.append('table_plane_pixels_removed')

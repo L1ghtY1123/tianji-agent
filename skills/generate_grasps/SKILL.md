@@ -1,8 +1,8 @@
 # Generate Grasps（`generate_grasps`）
 
-**前置条件**　目标有当前测量，碰撞场景已核验并绑定本件。
+**前置条件**　本件有当前取件观测和指定相机的有效测量。
 
-**预期效果**　生成与本件、本帧对应的抓姿候选池。普通 GraspGen 首池耗尽后，获授权的 `planning` 恢复只在抓前帧和碰撞图仍有效时补采一次，`sampling_round` 从 1 变为 2。筛选与规划共用这次机会。仅换臂可复用原池。
+**预期效果**　生成与本件、本帧对应的抓姿候选池。普通 GraspGen 首池耗尽后，获授权的 `planning` 恢复只在抓前帧和本件测量仍有效时补采一次，`sampling_round` 从 1 变为 2。重试规划另需本件场景。筛选与规划共用这次机会。仅换臂可复用原池。
 
 **成功返回**　`target_id`、`observation_id`、`sampling_round`、`raw_candidate_count`、`candidate_count`、`tcp_frame`。
 

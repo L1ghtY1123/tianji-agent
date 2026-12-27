@@ -84,16 +84,18 @@ flowchart TD
 ```mermaid
 flowchart TD
     A["ground_task_v1"] --> G["ground_task"]
-    B["observe_map_v1 / next_input_map_v1"] --> C["observe_scene · 当前 / 下一件"]
-    C --> D["update_scene · 显式需要未绑定场景"]
+    B["observe_map_v1 · 需要首次空手运动"] --> C["observe_scene → update_scene"]
+    C --> D["调用方 move_to_observe"]
     E["single_arm_transfer_v1"] --> I["observe_scene"]
     I --> J["transfer_from_observation_v1"]
-    K["task1 · 已有观测且位于观测位"] --> L["identify_target → identify_destination"]
-    J --> L
-    L --> M["update_scene · bind_target=true"]
-    M --> N["perceive_placement_zone → choose_arm"]
-    N --> O["generate_grasps → filter_grasp_poses"]
-    O --> P["plan_grasp → execute_grasp → verify_grasp"]
+    J --> L["identify_target → identify_destination"]
+    L --> N["perceive_placement_zone → choose_arm<br/>generate_grasps → filter_grasp_poses"]
+    N --> M["update_scene · bind_target=true"]
+    M --> P["plan_grasp → execute_grasp → verify_grasp"]
+    K["task1 · 已在观测位且有当前观测"] --> K1["identify_target → identify_destination"]
+    K1 --> K2["update_scene · bind_target=true"]
+    K2 --> K3["perceive_placement_zone → choose_arm<br/>generate_grasps → filter_grasp_poses"]
+    K3 --> P
     P --> Q["plan_place → execute_place → verify_release"]
     Q --> R["原位返回 · 调用方立刻 verify_placement"]
     T["return_observe_v1"] --> U{"实测已回位？"}
@@ -102,7 +104,7 @@ flowchart TD
     W --> V
 ```
 
-图中并列的两条搬运链只共用步骤展示。`task1` 保持原模板、入口、参数和顺序。普通放置由 Responses 给出 4 个物体 6D 候选，每个沿世界 +Z 展开 8 个偏移。`task1` 直接用桌面 A 点与实测桌高加 105 至 140 mm 的 8 个指端候选，间隔 5 mm，保持抓取旋转，同批求解并优先低位。`verify_release` 核对开爪与上撤回执，仍须外层 `verify_placement` 证明同一件到同一目的地。
+普通搬运在筛选后、规划前发布场景。放置请求、选臂、抓姿生成和筛选仅依赖当前测量和各自输入。`task1` 保持原模板、入口、参数和顺序。普通放置由 Responses 给出 4 个物体 6D 候选，每个沿世界 +Z 展开 8 个偏移。`task1` 直接用桌面 A 点与实测桌高加 105 至 140 mm 的 8 个指端候选，间隔 5 mm，保持抓取旋转，同批求解并优先低位。`verify_release` 核对开爪与上撤回执，仍须外层 `verify_placement` 证明同一件到同一目的地。
 
 ### 拆包交接
 
@@ -174,9 +176,11 @@ flowchart TD
 
 **测量与去重。** 普通实例和桌面使用头部 3。只有 task1 从左盒取粉件用左腕 2 测 OBB 并供 GraspGen。指定视角深度至少 30 个有效点、覆盖率至少 50%，FoundationPose 至少 33 点。指定相机的测量不合格时不切换。OBB 和桌面按各自局部轴向外 20 mm 清理匿名体素，物体自身的尺寸保持实测值。实心 CAD 处理实体及距真实三角面 20 mm 内的带。敞口盒按壁和底清理，远离它们的独立物体仍占用空间。
 
+**采集与操作。** 首帧只核对采集来源、时序和实测关节。编排、身份分组和测量提交完成后，才能按运动需要发布。历史桌面只供避障。缺少本帧桌面测量时不能拿旧桌高放置或去除抓取点云中的桌面。
+
 **复用与失效。** [实体记忆](../../src/tianji_agent/memory/measurements.py)从已提交记录计算几何变化。支撑关系单独更新不改变测量版本。新曝光、位置变化、模型或有效清单变化要求重新核对。[空间记忆](../../src/tianji_agent/memory/spatial.py)检查世界、采集、控制代次、请求绑定、完整几何和版本。新建核对当前提交版本，复用或仅绑定保留原构建版本，同时记录本次已核对的版本。请求期间版本改变则拒收。`global` 重建，`select` 只给同一有效测量中可见的目标绑定，`reuse` 要求绑定也相同。已装载的运动计划还须通过目标、臂、目的地、参数和实测起点检查。历史数据库状态本身不能授权运动。
 
-**搬运交接。** 通过 `collision_scene` 和 `scene_updated` 双重核验后，搬运层才结束上件临时交接。抓取和放置独立规划，连续搬运共用同一份已绑定的场景。验握并挂载后带载规划临时移除本件原位副本。放置及上撤沿用已规划路径，完成后解除挂载。后续空手运动另核对动作后的证据。回放只将有成功回执的有效组装快照列为阶段，绑定、复用与阻断归到对应调用。
+**搬运交接。** `identify_target` 确认下一件时核对交接依据，结束临时交接。场景发布只验收版本、用途与覆盖，保留准备好的候选和执行臂。抓取和放置独立规划，连续搬运共用同一份已绑定的场景。验握并挂载后带载规划临时移除本件原位副本。放置及上撤沿用已规划路径，完成后解除挂载。后续空手运动另核对动作后的证据。回放只将有成功回执的有效组装快照列为阶段，绑定、复用与阻断归到对应调用。
 
 **服务端入口。** 独立算法仓库 `algorithms/curobov2fast/robot_service/src/curobov2fast_robot_service/` 下，`semantic_transport.py` 核验传输与静止采集，`hybrid_mapping.py` 组装模型，`workspace_mapping.py` 处理匿名层，`collision_mapping.py` 计算碰撞层边界与预览。Agent 不导入这些实现。
 
@@ -198,6 +202,8 @@ flowchart LR
     L -->|清单和来源| S
     C --> A["历史视觉参考"]
     H --> A
+    H -->|物理回执| X["PolicyTaskProgress · 阶段、完成与再选"]
+    S -->|已验证的覆盖与 ID| Y["空手运动 · 核对动作回执与反馈"]
 ```
 
 路径为 `data/state/instances/<run_id>/object-memory.sqlite3`。每个实验从 1 分配永久 ID。参见 [MemoryManager](../../src/tianji_agent/memory/manager.py)、[ObjectDatabase](../../src/tianji_agent/memory/database.py)、[测量投影](../../src/tianji_agent/memory/measurements.py)和[实体契约](../../src/tianji_agent/memory/contracts.py)。
@@ -272,7 +278,6 @@ flowchart LR
 | `task1` | `scene_observed`、`no_pending_release` | `opening_bound`、`retreat_completed` | `target_at_destination` → `verify_placement` |
 | `transfer_from_observation_v1` | `scene_observed`、`no_pending_release` | `opening_bound`、`retreat_completed` | `target_at_destination` → `verify_placement` |
 | `ground_task_v1` | `compiled_task`、`rgb_triplet` | `roles_bound` | — |
-| `next_input_map_v1` | `roles_bound`、`no_held_target` | `current_measurement`、`collision_scene`、`scene_updated` | — |
 | `single_arm_transfer_v1` | `roles_bound`、`no_held_target` | `opening_bound`、`retreat_completed` | `target_at_destination` → `verify_placement` |
 | `unpack_v1` | `no_held_target`、`unpack_input_bound` | `process_stopped` | `unpacked_product` → `verify_unpack` |
 
@@ -284,18 +289,18 @@ flowchart LR
 |---|---|---|---|
 | [`bind_next_transfer`](../../skills/bind_next_transfer/contract.json) | `roles_bound`、`no_held_target`、`no_pending_release` | `selection_known` | — |
 | [`check_remaining_inputs`](../../skills/check_remaining_inputs/contract.json) | `no_held_target`、`no_pending_release` | `remaining_known` | — |
-| [`choose_arm`](../../skills/choose_arm/contract.json) | `target_measured`、`destination_bound`、`collision_scene`、`release_region` | `arm_bound` | — |
+| [`choose_arm`](../../skills/choose_arm/contract.json) | `target_measured`、`destination_bound`、`scene_observed`、`release_region` | `arm_bound` | — |
 | [`clear_obstructing_arm`](../../skills/clear_obstructing_arm/contract.json) | `recovery_bound`、`no_held_target`、`collision_scene`、`return_map`、`arm_obstructed` | `arm_cleared` | — |
 | [`execute_grasp`](../../skills/execute_grasp/contract.json) | `target_measured`、`source_matched`、`no_held_target`、`arm_bound`、`collision_scene`、`grasp_path` | `lift_completed` | `holding_target` → `verify_grasp` |
 | [`execute_place`](../../skills/execute_place/contract.json) | `holding_target`、`destination_bound`、`collision_scene`、`place_path` | `gripper_open`、`retreat_completed` | `target_at_destination` → `verify_placement` |
-| [`filter_grasp_poses`](../../skills/filter_grasp_poses/contract.json) | `grasp_pool`、`arm_bound`、`collision_scene` | `filtered_pool` | — |
-| [`generate_grasps`](../../skills/generate_grasps/contract.json) | `target_measured`、`collision_scene` | `grasp_pool` | — |
+| [`filter_grasp_poses`](../../skills/filter_grasp_poses/contract.json) | `grasp_pool`、`arm_bound`、`scene_observed` | `filtered_pool` | — |
+| [`generate_grasps`](../../skills/generate_grasps/contract.json) | `target_measured`、`scene_observed` | `grasp_pool` | — |
 | [`ground_task`](../../skills/ground_task/contract.json) | `compiled_task`、`rgb_triplet` | `roles_bound` | — |
 | [`identify_destination`](../../skills/identify_destination/contract.json) | `target_measured` | `destination_bound` | — |
 | [`identify_target`](../../skills/identify_target/contract.json) | `scene_observed`、`no_pending_release` | `target_measured`、`source_matched` | — |
 | [`move_to_observe`](../../skills/move_to_observe/contract.json) | `no_held_target`、`collision_scene`、`return_map` | `observation_pose` | — |
 | [`observe_scene`](../../skills/observe_scene/contract.json) | `roles_bound`、`no_held_target` | `current_measurement` | — |
-| [`perceive_placement_zone`](../../skills/perceive_placement_zone/contract.json) | `target_measured`、`destination_bound`、`collision_scene`、`rgb_triplet`、`no_held_target` | `release_region` | — |
+| [`perceive_placement_zone`](../../skills/perceive_placement_zone/contract.json) | `target_measured`、`destination_bound`、`scene_observed`、`rgb_triplet`、`no_held_target` | `release_region` | — |
 | [`plan_grasp`](../../skills/plan_grasp/contract.json) | `target_measured`、`source_matched`、`arm_bound`、`filtered_pool`、`collision_scene` | `grasp_path` | — |
 | [`plan_place`](../../skills/plan_place/contract.json) | `holding_target`、`destination_bound`、`release_region`、`collision_scene` | `placement_candidates`、`place_path` | — |
 | [`prepare_unpack`](../../skills/prepare_unpack/contract.json) | `no_held_target`、`unpack_input_bound` | `pink_on_table`、`unpack_ready` | — |

@@ -3,7 +3,7 @@
   "preconditions": ["target_measured"],
   "expected_effects": ["destination_bound"],
   "call_when": "本次搬运有明确授权的目的地且目标已确认时，绑定该段目的地和释放方式。加工地与产物目的地分段绑定，原地拆包无需此步。",
-  "description": "绑定本次搬运的物体、目的地和释放方式。容器用 container_release，支撑面或配置区域用 surface_setdown。入盒在此绑定指定盒子 ID，放置阶段再用原生 CAD 位姿计算投放范围。桌面 A 点仅限 task1 子图将左盒粉件送到桌面。普通搬运禁止绑定 A 点。原盒沿用 ID，原位使用指定观测的实测几何。缺少历史位置时停止。缺少当前目的地几何时按 observation 路由补拍，先重新核实原件与来源，再按原参数绑定目的地。普通目的地只接受本帧头部测量，遮挡时历史障碍不提供当前定位。",
+  "description": "绑定本次搬运的物体、目的地和释放方式。容器用 container_release，支撑面或配置区域用 surface_setdown。入盒在此绑定指定盒子 ID，放置阶段再用原生 CAD 位姿计算投放范围。桌面 A 点仅限 task1 子图将左盒粉件送到桌面。普通搬运禁止绑定 A 点。原盒沿用 ID，原位使用指定观测的实测几何。缺少历史位置时停止。缺少当前目的地几何时按 observation 路由补拍，先重新核实原件与来源，再按原参数绑定目的地。普通目的地只接受本帧头部测量，遮挡时历史障碍不提供当前定位。A 点也须以当前实测桌面计算。",
   "inputs": [
     "placement_conditions",
     "destination_id",
@@ -48,7 +48,8 @@
     "station_a_requires_task1",
     "container_release_requires_container",
     "observed_instance_missing_or_ambiguous",
-    "container_requires_container_release"
+    "container_requires_container_release",
+    "measured_table_region_requires_identified_rgbd_support"
   ],
   "invalidates_observation": false,
   "planning_effects": {

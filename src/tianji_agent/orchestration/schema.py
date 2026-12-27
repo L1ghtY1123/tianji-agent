@@ -364,17 +364,15 @@ def argument_schema(contract):
         'type': 'object', 'properties': {}, 'additionalProperties': False}))
 
 
-def validate_graph(graph, catalog, *, initial_bindings=(),
-                   initial_facts=None, require_completion=False, required_final_facts=None, single_transfer=False,
-                   phase_task1_targets=(), product_delivery=None):
+def validate_graph(graph, catalog, *, task=None, initial_bindings=(), initial_facts=None,
+                   single_transfer=False, phase_task1_targets=()):
     """Validate the graph and skill contracts without generating or rewriting nodes."""
     from ..task_graph.validation import validate_capabilities
 
     graph = graph if isinstance(graph, Graph) else Graph.model_validate(graph)
-    validate_capabilities(graph, skill_catalog(catalog), initial_bindings=initial_bindings,
-                          initial_facts=initial_facts, require_completion=require_completion,
-                          required_final_facts=required_final_facts, single_transfer=single_transfer,
-                          phase_task1_targets=phase_task1_targets, product_delivery=product_delivery)
+    validate_capabilities(graph, skill_catalog(catalog), task=task, initial_bindings=initial_bindings,
+                          initial_facts=initial_facts, single_transfer=single_transfer,
+                          phase_task1_targets=phase_task1_targets)
     return graph
 
 

@@ -22,12 +22,14 @@ def bind_bin_placement(observation, destination):
     world_from_floor, xy, rim_height = interior
     boundary = xy @ world_from_floor[:3, :2].T + world_from_floor[:3, 3]
     normal = world_from_floor[:3, 2]
+    # The measured mesh includes the outer rim. Its highest vertex accounts for bin tilt.
+    rim_z = float(destination['cad']['shape_bounds']['maximum_world_m'][2])
     center = boundary.mean(axis=0)
     floor = float(center[2])
     destination['placement_reference'] = {
         'source': 'registered_cad_support_plane', 'support_entity_id': destination['id'],
         'region_id': 'region:' + destination['id'], 'observation_id': observation['observation_id'],
-        'generation': observation['generation'], 'floor_z_m': floor, 'fixed_xy': False,
+        'generation': observation['generation'], 'floor_z_m': floor, 'rim_z_m': rim_z, 'fixed_xy': False,
         'position_world_m': center.tolist(), 'region_polygon_world_xy_m': boundary[:, :2].tolist(),
         'plane': {'normal_world': normal.tolist(), 'point_world_m': center.tolist(),
                   'height_m': floor, 'offset_m': -float(normal @ center)},
@@ -98,7 +100,10 @@ def container_occupied_bounds(destination, scene, observation):
 
 def container_release_reference(destination, scene, observation):
     bounds = container_occupied_bounds(destination, scene, observation)
+    rim_z = destination['placement_reference']['rim_z_m']
+    if not np.isclose(bounds['maximum_world_m'][2], rim_z, rtol=0, atol=1.e-6):
+        raise ValueError('drop_requires_current_bin_occupancy')
     return {'release_mode': 'container_release',
-        'rim_z_m': float(bounds['maximum_world_m'][2]),
+        'rim_z_m': rim_z,
         'center_world_xy_m': ((np.asarray(bounds['minimum_world_m'][:2]) + bounds['maximum_world_m'][:2]) / 2).tolist(),
         'rim_provenance': deepcopy(bounds), 'scene_token': scene['scene_token']}

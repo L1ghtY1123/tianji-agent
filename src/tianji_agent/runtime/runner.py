@@ -1501,7 +1501,8 @@ class Runner:
         try:
             from ..robot_skills.return_pose import prepare_empty_hand_motion_scene
 
-            prepare_empty_hand_motion_scene(context, collision=self.memory.collision.collision_snapshot())
+            prepare_empty_hand_motion_scene(context,
+                collision=self.memory.collision.collision_snapshot(context['observation']))
             scene = self.memory.collision.scene
             feedback = self.simulation.joint_feedback(self.state['generation'])
             if feedback.get('active_commands'):

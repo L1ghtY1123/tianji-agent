@@ -2,7 +2,7 @@
   "id": "update_scene",
   "call_when": "即将用 cuRobo 规划抓放、空手回位、让位或拆包就位时使用。选件、清点、验收和已就位时启动 VLA 无需建图。",
   "description": "只为 cuRobo 避障规划准备场景。核对本帧同步三图、Responses 分组、请求哈希、代次和已提交版本。按永久 ID 取最近一次成功建立的 CAD、OBB 或桌面。未见、仅见残片、移动后未重测和跟踪丢失均保留原几何与测量时间。确认移除或消耗才退出。历史实体只供避障，绑定抓取目标另需本帧测量。只传本帧实测对应的掩码。从空 TSDF 融合本帧头部 3 去机器人深度，按模型去重后重算 ESDF。核对实际图层、来源与覆盖。不采图、不请求模型、不运动。",
-  "capability": "Publish one versioned collision scene or reuse the same measured frame. bind_target=true requires a current measured pickup target and same-frame source proof. Leave false for empty-hand travel. Select an input using observe_scene alone. Reuse validated geometry across support-only commits. Verify coverage and source versions before issuing the token. An action-bound return survey grants no pickup permission.",
+  "capability": "Publish one versioned collision scene or reuse the same measured frame. bind_target=true requires a current measured pickup target and same-frame source proof. Leave false for empty-hand travel. Select an input using observe_scene alone. Reuse validated geometry across support-only commits. Verify coverage and source versions before issuing the token. An action-bound return survey grants no pickup permission. Do not publish for arm selection, grasp filtering or pose generation.",
   "inputs": ["current_measurement", "responses_assignment", "committed_geometry", "mapping_settings", "selected_target_if_requested"],
   "preconditions": ["no_held_target", "scene_update_input"],
   "expected_effects": ["collision_scene", "scene_updated"],
@@ -20,7 +20,6 @@
     "collision_publication_instance_mismatch",
     "collision_publication_source_mismatch",
     "collision_mapping_capture_generation_changed",
-    "collision_mapping_return_evidence_stale",
     "collision_selection_source_changed",
     "collision_selection_target_changed",
     "semantic_scene_identity_unresolved",
@@ -39,7 +38,6 @@
   "repeatable": true,
   "planning_effects": {
     "scene_ready": false,
-    "views_ready": false,
     "observation_motion_scene_ready": true,
     "observation_map_ready": true,
     "grasp_plan_ready": false,
@@ -47,7 +45,6 @@
   },
   "failure_effects": {
     "scene_ready": false,
-    "views_ready": false,
     "observation_map_ready": false,
     "observation_motion_scene_ready": false,
     "grasp_plan_ready": false,
@@ -59,7 +56,6 @@
       "requires": {"target_selected": true, "grasp_view_ready": true, "source_support_current": true},
       "effects": {
         "scene_ready": true,
-        "views_ready": true,
         "observation_motion_scene_ready": false,
         "observation_map_ready": false
       }

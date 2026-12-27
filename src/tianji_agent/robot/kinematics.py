@@ -1,13 +1,12 @@
 """Application FK through cuRoboV2-Fast; never imports a physics engine."""
 import numpy as np
-from tianji_agent.algorithm_clients.curobov2fast.robot_geometry import robot_geometry_client
 
 from .frames import front_tcp_pose
 
 
-def link_poses(arms, links=None):
+def link_poses(query, arms, links=None):
     return {name: np.asarray(value) for name, value in
-            robot_geometry_client().query(arms, links=links)['link_poses'].items()}
+            query(arms, links=links)['link_poses'].items()}
 
 
 def zero_configuration(grippers=None):
@@ -15,6 +14,6 @@ def zero_configuration(grippers=None):
                   'gripper_position_rad': (grippers or {}).get(arm, 0.)} for arm in ('A', 'B')}
 
 
-def robot_tcp(arms, arm):
+def robot_tcp(query, arms, arm):
     tool = 'TCP_Link_L' if arm == 'A' else 'TCP_Link_R'
-    return front_tcp_pose(link_poses(arms, [tool])[tool], arm)
+    return front_tcp_pose(link_poses(query, arms, [tool])[tool], arm)

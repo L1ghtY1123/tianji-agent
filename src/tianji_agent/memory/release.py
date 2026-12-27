@@ -34,8 +34,7 @@ def release_memory_changes(entity, execution, attempt, result):
                 'observation_id': entry['observation_id'], 'release_feedback_id': feedback,
                 'source': entry['source'], 'receipt_id': entry['receipt_id'],
                 'placement_outcome': entry['placement_outcome'],
-                'verification_basis': entry['verification_basis'], 'placement_observation_id': observed_frame,
-                'terminal_delivery': result.get('terminal_delivery') is True},)}
+                'verification_basis': entry['verification_basis'], 'placement_observation_id': observed_frame},)}
     previous = entity.get('visual_release') or {}
     same_release = previous.get('action_id') == feedback
     release = deepcopy(previous) if same_release else {

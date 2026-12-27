@@ -3,8 +3,6 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
-from ..workcell.unpack import valid_timed_unpack, valid_unpack_input
-
 ObjectId = Annotated[str, StringConstraints(pattern=r'^[1-9][0-9]*$')]
 Vector3 = tuple[float, float, float]
 
@@ -21,47 +19,20 @@ class PositionMeasurement(MemoryData):
     source: str = Field(min_length=1)
 
 
-def valid_product_creation(evidence, input_id, process_id, *, archived=False):
-    if not isinstance(evidence, dict) or not input_id or not process_id:
-        return False
-    if (evidence.get('input_entity_id') != input_id or evidence.get('process_id') != process_id
-            or not evidence.get('action_id')):
-        return False
-    if archived and evidence.get('verification_source') == 'openai_decisions':
-        return bool(evidence.get('observation_id') and evidence.get('request_hash'))  # archived visual receipts
-    receipt = evidence.get('timed_receipt') or {}
-    source = evidence.get('verification_source')
-    if source == 'openai_responses':
-        if (evidence.get('verdict') != 'PASS' or not evidence.get('request_hash')
-                or not evidence.get('observation_id') or not evidence.get('before_observation_id')
-                or evidence['before_observation_id'] == evidence['observation_id']
-                or not evidence.get('product_group') or not evidence.get('boxes')):
-            return False
-    elif not (archived and source == 'tianji_base_vla'):
-        return False
-    if not (archived and 'observed_input' not in evidence and evidence.get('table_release_feedback_id')):
-        if not valid_unpack_input(evidence, input_id, evidence.get('generation'), evidence.get('before_observation_id'), archived=archived):
-            return False
-    return (evidence.get('processing_skill') == 'vla_unpack' and bool(evidence.get('owner_id'))
-            and type(evidence.get('generation')) is int
-            and evidence['action_id'] == receipt.get('run_id')
-            and process_id == 'process-' + str(receipt.get('run_id')) and valid_timed_unpack(receipt, archived=archived))
-
-
 class ObjectRetirement(MemoryData):
     entity_id: ObjectId
     reason: Literal['consumed', 'removed']
-    source: Literal['openai_responses', 'openai_decisions', 'operator', 'tianji_base_vla']
+    source: str = Field(min_length=1)
     observation_id: str | None = Field(default=None, min_length=1)
     request_hash: str | None = Field(default=None, min_length=1)
     action_id: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode='after')
     def bound_evidence(self):
-        if self.source == 'tianji_base_vla':
-            if self.reason != 'consumed' or not self.action_id:
-                raise ValueError('retirement_requires_processing_action')
-        elif not self.observation_id or not self.request_hash:
+        if self.reason == 'consumed' and not self.action_id:
+            raise ValueError('retirement_requires_processing_action')
+        if (self.reason == 'removed' or self.observation_id or self.request_hash) and not (
+                self.observation_id and self.request_hash):
             raise ValueError('retirement_requires_observation_evidence')
         return self
 
@@ -210,9 +181,9 @@ class CollisionLifecycle(MemoryData):
 
 
 class CollisionSnapshot(MemoryData):
-    """Detached collision evidence for a consumer; no memory service or raw RGBD."""
-    scene: dict[str, JsonValue]
-    observation: dict[str, JsonValue]
+    """Verified empty-hand coverage for the consumer's measurement."""
+    ready: bool
+    mapped_entity_ids: frozenset[ObjectId]
     refresh_required: bool
 
 

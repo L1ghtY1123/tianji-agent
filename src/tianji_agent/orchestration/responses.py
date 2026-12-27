@@ -47,8 +47,6 @@ def _validate_control_flow(result, catalog, initial_facts):
     validate_batch_policy(graph, task)
     # TaskSpec fixes obligations. Trace phase changes on the authored routes, never by node name or list order.
     phase_task1_targets = ()
-    contracts = deepcopy(catalog)
-    final_facts = {}
     if task.supported:
         task1_scopes = []
         for scope in (graph, *graph.subgraphs):
@@ -88,26 +86,7 @@ def _validate_control_flow(result, catalog, initial_facts):
                 (set(task.target_refs) if phase == 1 and task.scope == 'ids' else {'$selected'})
                 if phase in phases else set()
                 for phase in range(1, len(task.then_transfers) + 2))
-        delivery = bool(task.destination_ref and not owned)
-        final_facts['observation_pose_ready'] = True
-        if delivery and 'check_remaining_inputs' in contracts:
-            contracts['check_remaining_inputs']['requires']['release_verified'] = True
-        for rule in contracts.get('observe_scene', {}).get('argument_rules', []):
-            if rule['when_arguments'].get('analysis_scope') == 'next_input':
-                if delivery:
-                    rule['requires']['release_verified'] = True
-                if task.scope in {'all', 'count'}:
-                    rule['requires']['more_inputs'] = True
-        if 'verify_task_completion' in contracts:
-            requirements = contracts['verify_task_completion']['requires']
-            if delivery and task.scope == 'ids':
-                requirements['release_verified'] = True
-            if any(spec.visual_completion_conditions for spec in (task, *owned.values())):
-                requirements['initial_capture'] = False
-            final_facts['task_verified'] = True
-    validate_graph(graph, contracts, initial_facts=initial_facts, require_completion=task.supported,
-                   required_final_facts=final_facts, phase_task1_targets=phase_task1_targets,
-                   product_delivery=bool(task.destination_ref),
+    validate_graph(graph, catalog, task=task, initial_facts=initial_facts, phase_task1_targets=phase_task1_targets,
                    single_transfer=direct_single_transfer(task.model_dump()) and not (task.supported and task1_scopes))
     validate_processing_scopes(graph, task, catalog)
 

@@ -100,7 +100,7 @@ def screen_pad_opening(candidates, points, uncertainty_m):
 
 
 @lru_cache(maxsize=2)
-def open_finger_geometry(arm):
+def open_finger_geometry(query, arm):
     """Static Link3/4 solids in the fully open finger-front frame, from the installed URDF."""
     import trimesh
     from scipy.spatial.transform import Rotation
@@ -111,7 +111,7 @@ def open_finger_geometry(arm):
     driver = robot.find(f"joint[@name='grip{side}_finger_joint']/limit")
     names = [f'grip{side}_Link{i}_{pad}' for i in (3, 4) for pad in 'LR']
     mount = f'TCP_Link_{side}'
-    links = link_poses(zero_configuration({arm: float(driver.get('lower'))}), [mount, *names])
+    links = link_poses(query, zero_configuration({arm: float(driver.get('lower'))}), [mount, *names])
     to_front = np.linalg.inv(front_tcp_pose(links[mount], arm))
     solids = {}
     for name in names:
@@ -134,19 +134,19 @@ def open_finger_geometry(arm):
     return solids, radius
 
 
-def open_finger_dimensions():
+def open_finger_dimensions(query):
     """Cover either fully open gripper before the grasp and arm are selected."""
-    bounds = np.array([grid.bounds for arm in ('A', 'B') for grid, _, _ in open_finger_geometry(arm)[0].values()])
+    bounds = np.array([grid.bounds for arm in ('A', 'B') for grid, _, _ in open_finger_geometry(query, arm)[0].values()])
     spans = bounds[:, 1].max(axis=0) - bounds[:, 0].min(axis=0)
     return {'inner_gap_m': RAG_PAD_X[1] - RAG_PAD_X[0],
             'outer_span_m': float(spans[0]), 'width_m': float(spans[1]), 'length_m': float(spans[2])}
 
 
-def measured_finger_obstacles(observation, target_id, arm, poses):
+def measured_finger_obstacles(query, observation, target_id, arm, poses):
     from scipy.spatial import cKDTree
     from ...perception.geometry.cameras import deproject_view
 
-    _, radius = open_finger_geometry(arm)
+    _, radius = open_finger_geometry(query, arm)
     radius += OBSTACLE_SEARCH_PADDING_M
     centers = np.asarray(poses)[:, :3, 3]
     lower, upper = centers.min(axis=0) - radius, centers.max(axis=0) + radius
@@ -176,9 +176,9 @@ def measured_finger_obstacles(observation, target_id, arm, poses):
     return obstacles
 
 
-def open_finger_contact(pose, arm, obstacles):
+def open_finger_contact(query, pose, arm, obstacles):
     """Check only the grasp endpoint against independently measured non-target surfaces."""
-    solids, _ = open_finger_geometry(arm)
+    solids, _ = open_finger_geometry(query, arm)
     origin, rotation = pose[:3, 3], pose[:3, :3]
     centres = np.array([centre for _, centre, _ in solids.values()]) @ rotation.T + origin
     radii = [radius for _, _, radius in solids.values()]

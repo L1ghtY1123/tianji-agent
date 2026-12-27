@@ -77,7 +77,7 @@ def validate_resolution(resolution, inputs, *, require_same_feedback=True):
                 or type(index) is not int or not 0 <= index < len(zone['release_candidates'])
                 or policy != goal.get('source') or policy != ref['orientation_policy'] or policy != ref['height_source']
                 or ref.get('object_id') != inputs['target_id'] or goal.get('destination_id') != inputs['destination_id']
-                or ref.get('scene_token') != inputs['scene_token'] or ref['scene_token'] != zone['scene_token']
+                or ref.get('scene_token') != inputs['scene_token']
                 or ref.get('release_mode') != inputs['placement_request']['release_mode']
                 or ref['object_height_measurement'] != inputs['object_height_measurement']
                 or ref['minimum_support_clearance_m'] != required

@@ -3,6 +3,7 @@ import json
 import time
 from copy import deepcopy
 
+from ..memory.deliveries import confirmed_deliveries, delivery_support
 from ..memory.references import association_digest
 from ..memory.registration import identity_provenance
 from ..memory.head_relations import current_spatial_order
@@ -240,14 +241,8 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         return cached['summary']
     perception = controller.algorithms.perception
     memory = controller.memory.active_entities()
-    from ..memory.deliveries import completed_deliveries
-    settled = completed_deliveries(memory)
-    reopened = set()
-    if controller.task_progress.phase_history and not placement:
-        # Only the next required IDs may enter the registrar's measured re-selection path.
-        reopened = controller.task_progress.current_geometry_ids(memory) & settled.keys()
-        for identifier in reopened:
-            del settled[identifier]
+    deliveries = confirmed_deliveries(memory)
+    settled, reopened = controller.task_progress.delivery_candidates(deliveries, memory, reviewing=bool(placement))
     active = {key: row for key, row in memory.items() if key not in settled}
     if unpack_check is not None:
         # The staged input remains in the database until its visual verdict. Its before image identifies it.
@@ -264,10 +259,8 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         delivery_ids.add(reviewing)
         reference['placement_review'] = placement
     reference['delivery_ids'] = sorted(delivery_ids)
-    from ..memory.deliveries import delivery_support
-
-    reference['departure_sites'] = {key: delivery_support(receipt) for key, receipt in settled.items()
-                                    if delivery_support(receipt) in history}
+    reference['departure_sites'] = {key: site for key, receipt in deliveries.items()
+        if key in history and (site := delivery_support(receipt)) in history and not (placement and key == reviewing)}
     continuity = stationary_capture_reference(context.get('registered_capture'), capture)
     if continuity:
         reference['stationary_capture'] = continuity
@@ -514,15 +507,20 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             for identifier in reselected:
                 active[identifier] = memory[identifier]
                 settled.pop(identifier)
-        if delivery_ids and not shared_review:
+        if (delivery_ids or assignment.get('departures')) and not shared_review:
+            if assignment.get('purpose') not in {'compile_task', 'initial_scene', 'locate_and_assign_instances',
+                                                   'scene_identity_and_roles', 'verify_unpacking'}:
+                raise ValueError('delivery_identity_frame_mismatch')
             matches, removed = controller.memory.record_delivery_observation(capture, assignment,
+                source='openai_responses', identity_source='responses_scene_assignment',
                 inventory=initial_inventory if first_frame else current_inventory, delivery_ids=delivery_ids,
                 expected_revision=revision)
             revision = controller.memory.revision
             for identifier in removed:
                 history.pop(identifier)
-                settled.pop(identifier)
-                delivery_ids.remove(identifier)
+                settled.pop(identifier, None)
+                active.pop(identifier, None)
+                delivery_ids.discard(identifier)
             controller.emit('delivery_identity', '交付物体身份关联', {'observation_id': frame[1],
                 'generation': frame[0], 'request_hash': assignment['request_hash'], 'boxes_by_id': matches,
                 'unbound_ids': sorted(delivery_ids - matches.keys()), 'removed_ids': sorted(removed)})
@@ -618,6 +616,10 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                     'observation_id': frame[1], 'request_hash': assignment['request_hash']})
         existing_matches = {m.entity_id: m for m in result.history_matches if m.outcome == 'existing'}
         measured_groups = {g.group_id for g in result.groups if g.geometry_evidence['status'] == 'measured'}
+        if not for_motion:
+            for identifier in (reopened | reselected) & existing_matches.keys():
+                if existing_matches[identifier].group_id not in measured_groups:
+                    raise DiagnosticError('reselected_delivery_requires_new_measurement', {'target_id': identifier})
         product_match = existing_matches[product_id] if matching_product and not for_motion else None
         if recovery_id:
             context['recovery_identity'] = {'target_id': recovery_id, 'observation_id': frame[1],
@@ -628,7 +630,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             from ..perception.instances.observation_labels import boxed_mask_preview
             controller.record_annotation(*boxed_mask_preview(capture, result.observation, initial_inventory))
         registration = controller.memory.commit_grounding(capture, result, expected_revision=revision,
-            searched_ids=searched_ids, reselected=reselected | reopened,
+            searched_ids=searched_ids,
             inventory=initial_inventory if first_frame else ())
         if registration.get('searched_ids') is not None:
             registration['searched_ids'] = set(registration['searched_ids']) | set(registration['group_ids'].values())
@@ -679,9 +681,6 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
     entities = controller.memory.objects.entities()
     context['grounded_refs'] = refs
     grounded = _geometry_binding(capture, result, registration, entities, perception.segmentation_evidence)
-    if recovery_id and recovery_id == context.get('recovery_pickup_id') and context['recovery_identity']['confirmed']:
-        from .support import pickup_table
-        grounded['measure_table_id'] = pickup_table(grounded['visual_result']['evidence'], recovery_id, entities)
     context['grounded_observation'] = grounded
     context['identity_reference'] = {**controller.memory.reference(registration['entities']),
         'observation_id': capture['observation_id'], 'generation': capture['generation'], 'time': capture['time'],

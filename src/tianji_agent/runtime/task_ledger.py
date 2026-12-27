@@ -2,7 +2,7 @@
 from collections import Counter
 from copy import deepcopy
 
-from ..memory.contracts import valid_product_creation
+from ..workcell.unpack import valid_product_creation
 from ..task_graph.placement import ReleaseLedgerSnapshot
 from ..robot.transfer_receipts import valid_delivery_receipt
 from .progress import TaskProgress, confirmed_task_source
@@ -381,6 +381,23 @@ class PolicyTaskProgress(TaskProgress):
             if current in self.records and self._entity_goal_satisfied(current):
                 result.add(identifier)
         return result
+
+    def delivery_candidates(self, deliveries, registered_ids, *, reviewing):
+        """Only this task can retire a verified release from its pickup candidates."""
+        closed = {p['entity_id']: p['receipt_id'] for phase in self.phase_history for p in phase['placements']}
+        for identifier in self.completed_ids:
+            receipt = self.delivery_for(self.records[identifier])
+            if receipt:
+                closed[identifier] = receipt['receipt_id']
+        settled = {i: receipt for i, receipt in deliveries.items() if closed.get(i) == receipt['receipt_id']}
+        reopened = set()
+        if self.task_spec and self.task_spec.scope == 'ids':
+            needed = self.current_geometry_ids(registered_ids) & settled.keys()
+            for identifier in needed:
+                del settled[identifier]
+            if self.phase_history and not reviewing:
+                reopened = needed & set(self.task_spec.target_refs)
+        return settled, reopened
 
     def current_geometry_ids(self, registered_ids):
         """Select current CAD measurements needed by outstanding transfers and their bound regions."""

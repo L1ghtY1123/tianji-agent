@@ -145,14 +145,11 @@ def confirm_placement(runner, context, review):
         raise ValueError('delivery_receipt_binding_changed')
     box = receipt['source'] == 'bound_container_release'
     completed = runner.task_progress.records[target]['status'] == 'completed'
-    # A successful stage may still supply the live reference geometry of a later placement.
-    terminal = completed and not (runner.task_progress.task_spec.scope == 'ids'
-                                  and target in runner.task_progress.current_geometry_ids(()))
     field = 'container_entry' if box else 'surface_release'
     result = {**physical, 'execution_key': execution['sha256'], 'verification_scope': receipt['source'],
         'verification_basis': receipt['verification_basis'], 'visual_evidence': evidence,
         'verification_steps': {**evidence['verification_steps'], 'destination': receipt['verification_basis']},
-        field: receipt, 'terminal_delivery': terminal, 'placement_outcome': receipt['placement_outcome'], 'reason': None}
+        field: receipt, 'placement_outcome': receipt['placement_outcome'], 'reason': None}
     runner.memory.record_release(execution, attempt, result, review=review)
     context['place_verification'] = result
     product = context.get('pending_unpack_product') or {}

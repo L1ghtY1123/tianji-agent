@@ -130,12 +130,12 @@ def make_object_labels(observation, records, membership, *, holding=None, destin
                 if (observation.get('visual_discovery') and obj.get('bbox')
                         and camera == obj.get('reference_camera_id', '3')):
                     left, top, right, bottom = obj['bbox']
-                    cached_table = identifier in observation.get('demo_tables', {}).get('tables', {})
+                    measured_table = identifier in observation.get('demo_tables', {}).get('tables', {})
                     labels['items'].append({'id': identifier, 'camera_id': camera,
                         'name': name, 'role': role, 'status': 'unverified', **provenance,
                         'box_source': 'responses_reference_proposal',
-                        'geometry_status': 'cached_cuboid' if cached_table else 'missing',
-                        'label': text + (' · 已缓存桌面几何' if cached_table else ' · 缺少当前几何'),
+                        'geometry_status': 'measured' if measured_table else 'missing',
+                        'label': text + (' · 本帧实测桌面' if measured_table else ' · 缺少当前几何'),
                         'x': left, 'y': top,
                         'width': right - left, 'height': bottom - top})
                 continue

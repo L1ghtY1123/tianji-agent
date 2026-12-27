@@ -22,6 +22,7 @@ SCHEMA = _record({'status': _choice(['ready', 'unknown', 'infeasible']),
 RULES = """Rank exactly four CAD/OBB release poses. Output absolute object xyz_m in Link_Base
 (+X forward, +Y left, +Z up) and unit quaternion_xyzw from object to base. Never output TCP poses.
 Use rotated local_bounds_m to keep the object above the measured support plane by collision_clearance_m.
+measured_bounds_world_m lists this frame's other measured objects by ID. Missing regions are unknown.
 Allow room for the open fingers, approach and withdrawal. Honor the task and explicit request first.
 Prefer stable poses near the current yaw. Vary XY and rotation where permitted. The planner also tests
 world-Z offsets from 0 to +35 mm in 5 mm steps for each pose, lowest resulting object Z first.
@@ -58,7 +59,7 @@ def propose_object_poses(client, capture, *, measurement, masks):
     if any(c.get('historical_reference') for c in conditions):
         rules += (' historical_reference is a former site, never a current obstacle or support. '
                   'For same_position put the center of the rotated footprint at center_world_xy_m. '
-                  'Use the measured current support for Z and the current collision bounds for clearance.')
+                  'Use the measured current support for Z and measured_bounds_world_m for clearance.')
     content = [_text({**measurement, 'cameras': rgbd_context(capture)})]
     content.extend(capture_content(capture, modalities=('rgb',), masks=masks))
     payload = {'reasoning': {'effort': client.reasoning_effort},
@@ -89,5 +90,5 @@ def propose_object_poses(client, capture, *, measurement, masks):
         'trigger': '保持持物，按实际挂载重新生成放置位姿' if held else '抓取前生成本件物体的六维放置位姿',
         'needs': ['object_poses'], 'target_id': measurement['target_id'],
         'destination_id': measurement['destination_id'], 'object_geometry': measurement['geometry'],
-        'scene_token': measurement['scene_token'], 'geometry_frame': measurement['observation_id'],
+        'geometry_frame': measurement['observation_id'], 'generation': measurement['generation'],
         **({'verified_grasp': True, 'sphere_count': len(measurement['attachment_spheres_object_m'])} if held else {})})

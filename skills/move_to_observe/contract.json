@@ -19,7 +19,7 @@
   "provides": [
     "observation_pose_ready"
   ],
-  "capability": "After release or VLA stop, require the matching action-bound scene with workspace_environment enabled. Confirm both arms are stationary and disabled, each joint is within 1 degree of its configured angle, and both grippers are open. A review after motion requires a fresh triplet.",
+  "capability": "After release or VLA stop, require the matching action-bound scene with validated coverage of the required object IDs. Confirm both arms are stationary and disabled, each joint is within 1 degree of its configured angle, and both grippers are open. A review after motion requires a fresh triplet.",
   "outputs": [
     "viewpoint",
     "observation_view",

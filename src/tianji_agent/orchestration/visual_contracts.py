@@ -109,7 +109,8 @@ def check_request(endpoint, payload, capture, purpose, call):
         'low_opening': position_state(jaw.get('gripper_position_counts')) == 'fully_closed',
         'one_question': (len(payload.get('questions', ())) == 1 and len(needs) == 1
                          and payload['questions'][0].get('name') == needs[0]),
-        'measured_placement': bool(call.get('object_geometry') in ('CAD', 'OBB') and call.get('scene_token')
+        'measured_placement': bool(call.get('object_geometry') in ('CAD', 'OBB')
+                                   and call.get('generation') == capture.get('generation')
                                    and call.get('geometry_frame') == capture.get('observation_id')
                                    and (call.get('skill') != 'plan_place'
                                         or call.get('verified_grasp') and call.get('sphere_count', 0) > 0)),

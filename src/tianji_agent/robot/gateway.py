@@ -160,7 +160,7 @@ class RobotRuntime:
         from .collision import configuration_spheres
         state = self.robot_snapshot(include_tcp=False)
         joints_deg = {arm: np.rad2deg(state['arms'][arm]['joints_rad']).tolist() for arm in ('A', 'B')}
-        balls, links = configuration_spheres({'id': 'open_gripper_display',
+        balls, links = configuration_spheres(self.geometry.query, {'id': 'open_gripper_display',
             'joints_deg': joints_deg,
             'gripper_positions_rad': {'A': 0., 'B': 0.}})
         scene = self.gateway.viewer_configuration(joints_deg, {'A': 0., 'B': 0.})

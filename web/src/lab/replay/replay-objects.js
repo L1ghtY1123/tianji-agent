@@ -37,7 +37,7 @@ function visibilityText(record) {
   if (receipt?.verification_basis === 'visual' && current.geometry_reference)
     return '已验放，已重测交付后的位置';
   if (receipt?.verification_basis === 'visual') return '已核验本件与目的地的关系';
-  if (current.surface_release && current.transfers?.at(-1)?.terminal_delivery) return '已交付，之后的位置未测量';
+  if (receipt && receipt === current.surface_release) return '已交付，之后的位置未测量';
   if (current.box_release_feedback?.source === 'measured_open_at_container_goal'
       && current.box_release_feedback.post_release_metric_pose_measured === false) return '投盒后未检查可见性';
   const latest = record.history?.findLast(e => ['observe_scene','instance_rgbd_grounded','scene_visibility',

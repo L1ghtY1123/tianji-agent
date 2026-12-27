@@ -62,16 +62,16 @@ def create_app(simulation=None, algorithms=None, *, data_dir=None,
     algorithm_rpc.configure(endpoint_path)
     base_url = os.getenv('LUNA_BASE_URL', 'ws://127.0.0.1:8000')
     if simulation is None:
-        from tianji_agent.algorithm_clients.curobov2fast.robot_geometry import robot_geometry_client
+        from tianji_agent.algorithm_clients.curobov2fast.robot_geometry import RobotGeometryClient
         from .robot.base_client import BaseClient
         from .robot.gateway import RobotRuntime
         from .robot.vla import VlaClient
         gateway = BaseClient(base_url, public_url=os.getenv('LUNA_BASE_PUBLIC_URL', base_url))
-        simulation = RobotRuntime(gateway, robot_geometry_client(), VlaClient(gateway.endpoint))
+        simulation = RobotRuntime(gateway, RobotGeometryClient(), VlaClient(gateway.endpoint))
     if algorithms is None:
         from .planning.manipulation import ManipulationPlanner
         from .perception.workspace import WorkspacePerception
-        algorithms = ManipulationPlanner(perception=WorkspacePerception.from_environment())
+        algorithms = ManipulationPlanner(geometry=simulation.geometry, perception=WorkspacePerception.from_environment())
     run_directory = Path(data_dir) if data_dir is not None else ROOT / "data" / "state"
     settings_path = (run_directory.parent / "planning-settings.json" if data_dir is not None
                      else ROOT / "data/settings/planning.json")

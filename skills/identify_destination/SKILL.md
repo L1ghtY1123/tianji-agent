@@ -12,7 +12,7 @@
 
 **成功返回**　`destination_id`、`placement_preference`、`selection_scope`、`release_mode`。
 
-绑定本次搬运的物体、目的地和释放方式。容器用 container_release，支撑面或配置区域用 surface_setdown。入盒在此绑定指定盒子 ID，无需预先生成盒内区域。放置阶段再用原生 CAD 位姿计算投放范围。桌面 A 点仅限 task1 子图将左盒粉件送到桌面。普通搬运禁止绑定 A 点。
+绑定本次搬运的物体、目的地和释放方式。容器用 container_release，支撑面或配置区域用 surface_setdown。入盒在此绑定指定盒子 ID，无需预先生成盒内区域。放置阶段再用原生 CAD 位姿计算投放范围。桌面 A 点仅限 task1 子图将左盒粉件送到桌面。A 点使用本帧头部实测桌面，缺测时不能用历史高度代替。普通搬运禁止绑定 A 点。
 
 目的地可以是永久物体 ID 或配置区域 ID。恢复时以原参数重建绑定，禁止把新生成的区域引用当成待识别的物体。
 

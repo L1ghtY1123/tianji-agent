@@ -92,8 +92,7 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
                 return False
             if scene.get('return_motion'):
                 return not bind and value('return_survey')
-            return bool((name == 'current_measurement' or state['facts'].get('grasp_view_ready'))
-                        and (not bind or (value('target_measured') and value('source_matched'))))
+            return not bind or (value('target_measured') and value('source_matched'))
         if name == 'instance_measurement':
             world = scene.get('mapping_world') or {}
             return (current(scene) and controller.memory.has_measurement(scene) and 'objects' in scene
@@ -133,19 +132,15 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
                     or published.get('mapping_world') != scene.get('mapping_world')):
                 return False
             bind = state['current_step']['arguments'].get('bind_target')
-            travel = scene.get('return_motion')
-            if not travel:
-                return bool((not bind or value('target_measured') and value('source_matched'))
-                            and controller.memory.collision.instance_scene_ready(scene, target_id=target if bind else None))
-            from ..robot_skills.return_pose import observation_motion_scene_ready
-
-            return bool(not bind and value('collision_scene')
-                        and observation_motion_scene_ready(context, collision=controller.memory.collision.collision_snapshot()))
+            return bool((not bind or value('target_measured') and value('source_matched'))
+                        and controller.memory.collision.instance_scene_ready(scene, target_id=target if bind else None))
         if name == 'grasp_pool':
             pool = context.get('generated_grasps') or {}
-            return current(pool) and bound(pool)
+            return (current(pool) and bound(pool)
+                    and context.get('_grasp_generation_input') == controller.grasp_generation_input(context))
         if name == 'filtered_pool':
-            return 'candidates' in (context.get('grasps') or {}) and bool(context.get('grasp_sampling_input'))
+            return ('candidates' in (context.get('grasps') or {}) and value('grasp_pool')
+                    and (context.get('grasp_sampling_input') or {}).get('binding') == controller.grasp_filter_input(context))
         if name == 'grasp_path':
             plan = context.get('plan') or {}
             return bool(plan.get('input_binding') and plan.get('phases'))
@@ -170,19 +165,19 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
             if (not target or not zone.get('intent') or binding.get('target_id') != target
                     or binding.get('destination_id') != state.get('destination_id') or zone.get('generation') != generation):
                 return False
-            # Lifting changes the live camera epoch. The frozen pick frame and the verified attachment
-            # must still identify the same task, target and collision scene.
-            scene_binding = controller.memory.collision.motion_binding
-            if (not zone.get('scene_token') or zone['scene_token'] != scene_binding.get('scene_token')
-                    or zone.get('observation_id') != scene_binding.get('observation_id')
-                    or zone['observation_id'] != binding.get('current_identity_observation_id')
-                    or scene_binding.get('target_id') != target):
+            from .placement import placement_inputs
+
+            if (zone.get('observation_id') != binding.get('current_identity_observation_id')
+                    or evidence.get('placement_inputs') != placement_inputs(controller, record, zone)):
                 return False
             holding = context.get('holding')
             if holding:
+                # Only the motion stage requires a token and the verified attachment.
+                motion = controller.memory.collision.motion_binding
                 if (holding.get('owner_id') != controller.run_id or holding.get('instance_id') != target
-                        or holding.get('arm') != arm or any(holding.get(k) != zone[k]
-                            for k in ('generation', 'observation_id', 'scene_token'))):
+                        or holding.get('arm') != arm or not holding.get('scene_token')
+                        or motion.get('target_id') != target or motion.get('scene_token') != holding['scene_token']
+                        or any(not holding.get(k) == zone[k] == motion.get(k) for k in ('generation', 'observation_id'))):
                     return False
             elif not current(zone):
                 return False
@@ -213,7 +208,9 @@ def evaluate(controller, context, names, *, result=None, arguments=None):
             return (feedback.get('generation') == generation and feedback.get('session_id') == release.get('session_id')
                     and feedback.get('time', -1) >= release.get('time', 0))
         if name == 'return_map':
-            return state['facts'].get('observation_motion_scene_ready')
+            from ..robot_skills.return_pose import observation_motion_scene_ready
+
+            return observation_motion_scene_ready(context, collision=controller.memory.collision.collision_snapshot(scene))
         if name == 'observation_pose':
             return controller._observation_view_ready(context)
         if name == 'target_at_destination':

@@ -8,14 +8,16 @@ def delivery_support(receipt):
     return receipt['visual_evidence'].get('support_entity_id')
 
 
-def completed_deliveries(entities):
-    """Exclude terminal deliveries from pickup selection, irrespective of their collision geometry."""
+def confirmed_deliveries(entities):
+    """Return verified physical deliveries whose release has not been superseded by motion."""
     from ..robot.transfer_receipts import valid_delivery_receipt
 
     deliveries = {}
     for identifier, entity in entities.items():
         transfers = entity.get('transfers') or []
-        if not transfers or transfers[-1].get('terminal_delivery') is not True:
+        motion = entity.get('last_motion_receipt') or {}
+        if (not transfers or motion.get('kind') not in {'release_opened', 'release_commanded'}
+                or transfers[-1].get('release_motion_time_s') != motion.get('feedback_time_s')):
             continue
         transfer = transfers[-1]
         field = 'container_entry' if transfer['source'] == 'bound_container_release' else 'surface_release'

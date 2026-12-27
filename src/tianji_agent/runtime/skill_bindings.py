@@ -64,7 +64,7 @@ class VerifyReleaseArguments(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     release_mode: Literal['bound', 'surface_setdown', 'container_release'] = Field(default='bound', description=(
         'Declare the same mode as identify_destination and the executed transfer. surface_setdown '
-        'and container_release both require new geometry before subsequent mapped movement. '
+        'and container_release both require a verified release. A new pickup needs fresh measurement. '
         'bound resolves the current transfer binding.'))
 
 

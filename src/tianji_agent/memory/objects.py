@@ -1,7 +1,7 @@
 """Instance memory with typed updates and detached reads. No task or graph dependency."""
 from copy import deepcopy
 
-from .contracts import ObjectObservation, ObjectOperation, ObjectRecord, ObjectRetirement, valid_product_creation
+from .contracts import ObjectObservation, ObjectOperation, ObjectRecord, ObjectRetirement
 
 
 def restored_object_record(entity):
@@ -114,7 +114,12 @@ class ObjectMemory:
                 return
             raise ValueError('product_identity_already_bound')
         evidence = product.creation_evidence or {}
-        if not valid_product_creation(evidence, source.id, product.process_id) or product.processing_skill != 'vla_unpack':
+        if (not product.process_id or not product.processing_skill or not evidence.get('action_id')
+                or evidence.get('input_entity_id') != source.id or evidence.get('output_entity_id') != product.id
+                or evidence.get('process_id') != product.process_id or evidence.get('processing_skill') != product.processing_skill
+                or evidence.get('verdict') != 'PASS' or not evidence.get('verification_source')
+                or not product.reference_observation_id or evidence.get('observation_id') != product.reference_observation_id
+                or not product.identity_request_hash or evidence.get('request_hash') != product.identity_request_hash):
             raise ValueError('product_requires_confirmed_creation_evidence')
         if source.status != 'active' or source.output_entity_id:
             raise ValueError('processing_input_already_consumed')

@@ -39,6 +39,7 @@
     "unpack_input_unobservable",
     "unpack_input_not_on_table",
     "unpack_requires_current_table_evidence",
+    "unpack_requires_current_input_observation",
     "unpack_requires_current_input_map",
     "service_or_execution_failure"
   ],

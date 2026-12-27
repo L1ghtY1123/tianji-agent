@@ -10,7 +10,7 @@ from .gripper_geometry import configure_gripper_feedback
 from .kinematics import link_poses
 
 
-def configuration_spheres(configuration):
+def configuration_spheres(query, configuration):
     """Own calibrated robot collision spheres; no scene assets or simulator state."""
     if not isinstance(configuration, dict):
         raise TypeError('robot_configuration_requires_complete_robot_configuration')
@@ -27,12 +27,12 @@ def configuration_spheres(configuration):
     if (joints.shape != (2, 7) or grippers.shape != (2,)
             or not np.isfinite(joints).all() or not np.isfinite(grippers).all()):
         raise ValueError('robot_configuration_requires_finite_robot_configuration')
-    spheres, links = _configuration_spheres(tuple(joints.reshape(-1)), tuple(grippers), tuple(sorted(arms)))
+    spheres, links = _configuration_spheres(query, tuple(joints.reshape(-1)), tuple(grippers), tuple(sorted(arms)))
     return np.asarray(spheres), links
 
 
 @lru_cache(maxsize=16)
-def _configuration_spheres(joints_deg, grippers_rad, required_arms):
+def _configuration_spheres(query, joints_deg, grippers_rad, required_arms):
     root = PROJECT_ROOT
     urdf = root / 'assets/marvin_urdf/marvin_with_grippers.urdf'
     config = yaml.safe_load((root / 'config/robot/collision.yml').read_text(encoding='utf-8'))
@@ -40,7 +40,7 @@ def _configuration_spheres(joints_deg, grippers_rad, required_arms):
     kin = config['robot_cfg']['kinematics']
     arms = {arm: {'joints_rad': np.deg2rad(joints_deg[i * 7:(i + 1) * 7]).tolist(),
                   'gripper_position_rad': grippers_rad[i]} for i, arm in enumerate(('A', 'B'))}
-    poses = link_poses(arms, kin['collision_link_names'])
+    poses = link_poses(query, arms, kin['collision_link_names'])
     parents = {joint.find('child').get('link'): (joint.find('parent').get('link'), joint.get('name'))
                for joint in ET.parse(urdf).getroot().findall('joint')}
     excluded_joints = {'Joint1_L' if arm == 'A' else 'Joint1_R' for arm in ('A', 'B') if arm not in required_arms}
@@ -68,7 +68,7 @@ def _configuration_spheres(joints_deg, grippers_rad, required_arms):
     return tuple(spheres), tuple(links)
 
 
-def grasp_obstruction(arms, arm, candidates, peer_goal, clearance):
+def grasp_obstruction(query, arms, arm, candidates, peer_goal, clearance):
     """Diagnose endpoint interference only. A return still needs a full collision-checked path."""
     from scipy.spatial.distance import cdist
     from .kinematics import robot_tcp
@@ -78,8 +78,9 @@ def grasp_obstruction(arms, arm, candidates, peer_goal, clearance):
     joints = {a: np.rad2deg(arms[a]['joints_rad']).tolist() for a in ('A', 'B')}
     opened = {a: {'joints_rad': arms[a]['joints_rad'], 'gripper_position_rad': 0.} for a in joints}
     model = {'id': 'grasp_obstruction', 'gripper_positions_rad': dict.fromkeys(joints, 0.)}
-    current, links = configuration_spheres({**model, 'joints_deg': joints})
-    projected, _ = configuration_spheres({**model, 'joints_deg': {**joints, peer: np.rad2deg(peer_goal).tolist()}})
+    current, links = configuration_spheres(query, {**model, 'joints_deg': joints})
+    projected, _ = configuration_spheres(query,
+        {**model, 'joints_deg': {**joints, peer: np.rad2deg(peer_goal).tolist()}})
 
     def hand(link, suffix):
         return (link == 'TCP_Link_' + suffix or link.startswith('grip' + suffix + '_')
@@ -88,7 +89,7 @@ def grasp_obstruction(arms, arm, candidates, peer_goal, clearance):
     tool = current[[hand(link, side) for link in links]]
     peer_links = [i for i, link in enumerate(links) if hand(link, other) or
                   link.startswith('Link') and link.endswith('_' + other)]
-    tcp = robot_tcp(opened, arm)
+    tcp = robot_tcp(query, opened, arm)
     local = (tool[:, :3] - tcp[:3, 3]) @ tcp[:3, :3]
     radii = tool[:, 3, None] + current[peer_links, 3]
     clear = []

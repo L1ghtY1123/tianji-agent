@@ -1,6 +1,6 @@
 {
   "id": "choose_arm",
-  "preconditions": ["target_measured", "destination_bound", "collision_scene", "release_region"],
+  "preconditions": ["target_measured", "destination_bound", "scene_observed", "release_region"],
   "expected_effects": ["arm_bound"],
   "call_when": "来源和目的区域已测量且本段还未选臂。同段已锁臂就沿用。",
   "description": "同一条臂的离线工作空间必须覆盖取件点和目的区域内至少一个采样点。两臂都符合时，取件点与目的区域参考点的基座 Y 均值非负选左臂 A，否则选右臂 B。指定臂或已锁定的臂也须通过两端筛选。",
@@ -9,14 +9,13 @@
     "target_id",
     "destination_id",
     "current_observation",
-    "current_collision_scene",
     "placement_zone"
   ],
   "requires": {
     "target_selected": true,
     "destination_selected": true,
     "grasp_completed": false,
-    "scene_ready": true,
+    "observed": true,
     "placement_zone_ready": true
   },
   "provides": [

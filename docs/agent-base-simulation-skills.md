@@ -30,7 +30,7 @@ flowchart LR
 | Base / Robot Bridge | 接受带会话身份的请求，管理控制权、使能、下发和停止，检查控制器反馈和采集同步 | 执行 ID、是否接受、实际完成状态、关节与夹爪反馈、带标定的 RGBD |
 | 真机 / Simulation | 真机由设备驱动读写机械臂、夹爪和相机。Simulation 持有物理场景、模拟控制器、夹爪接触与相机渲染 | 两种模式都经 Base 向任务提供传感器结果 |
 
-普通搬运模板的执行顺序为观测 → 绑定目标和目的地 → 发布目标碰撞场景 → 确定放置区域和执行臂 → 生成并过滤抓姿 → 规划、抓取、验握 → 规划放置、开爪、上撤 → 核验释放 → 子图返回 → 当前位置验放。桌面空间条件用于生成目标位姿。批量任务由外层图判断是否继续并验收整项任务。调用方紧接 `verify_placement` 或 `verify_unpack`，视觉确认后才能登记交付或产物。模板在编译时展开，每个实际节点和分支都能在回放中查看。[应用组合入口](../src/tianji_agent/app.py) · [控制器](../src/tianji_agent/runtime/controller.py) · [子图模板](../config/task-graphs/subgraphs.json) · [主图编排规则](../src/tianji_agent/orchestration/graph_prompt.py)
+普通搬运模板的执行顺序为观测 → 绑定目标和目的地 → 确定放置区域和执行臂 → 生成并过滤抓姿 → 发布目标碰撞场景 → 规划、抓取、验握 → 规划放置、开爪、上撤 → 核验释放 → 子图返回 → 当前位置验放。桌面空间条件用于生成目标位姿。批量任务由外层图判断是否继续并验收整项任务。调用方紧接 `verify_placement` 或 `verify_unpack`，视觉确认后才能登记交付或产物。模板在编译时展开，每个实际节点和分支都能在回放中查看。[应用组合入口](../src/tianji_agent/app.py) · [控制器](../src/tianji_agent/runtime/controller.py) · [子图模板](../config/task-graphs/subgraphs.json) · [主图编排规则](../src/tianji_agent/orchestration/graph_prompt.py)
 
 ### 真机与 Simulation 怎样接入
 
@@ -173,7 +173,7 @@ GraspGen 返回 Robotiq 接触 TCP。Agent 还原点云原点后，把接触位�
 
 IK、单臂和双臂规划按 Marvin SDK 与 URDF 关节区间的交集分别设置上下限。对插值后的指令逐点检查 J6、J7 的耦合范围，越限轨迹禁止下发。
 
-绑定当前物体、目的地、同步三图、实测支撑面和碰撞场景后，`perceive_placement_zone` 调用 Responses。在抓姿生成前启动异步请求，根据全开手指尺寸、障碍和支撑条件生成 4 个 CAD 或 OBB 六维释放位姿。无解或证据不足时返回空列表。每个候选使用 Link_Base 下物体坐标系原点 XYZ（米）和四元数 xyzw。程序保持 XY 和旋转，沿世界 +Z 偏移 0、5、10、15、20、25、30、35 mm 得到 32 个候选。
+绑定当前物体、目的地、同步三图和本帧实测支撑面后，`perceive_placement_zone` 调用 Responses。在抓姿生成前启动异步请求，根据全开手指尺寸、同帧实测物体边界和支撑条件生成 4 个 CAD 或 OBB 六维释放位姿。无解或证据不足时返回空列表。每个候选使用 Link_Base 下物体坐标系原点 XYZ（米）和四元数 xyzw。程序保持 XY 和旋转，沿世界 +Z 偏移 0、5、10、15、20、25、30、35 mm 得到 32 个候选。
 
 当且仅当本段目标是粉色物体、来源是左侧盒子、目的地是桌面 A 点时，调用完整 `task1`，包括拆包前的中间搬运。指端 XY 取 A 点配置值，Z 取该点实测桌高加 105 至 140 mm，间隔 5 mm，8 个候选同批求解，低位优先。演示保持抓取时的指端旋转。挂载球和夹爪球使用规划配置的碰撞间距（默认 0 mm），不额外增加平面净距。到位开爪后上撤 150 mm，核对回执、回位验放，验放通过才登记交付。普通搬运不能绑定 A 点，也不能把用户指定的 A 点改成普通桌面。
 
@@ -241,7 +241,7 @@ A 点仅限 `task1` 使用。子图核验开爪和上撤，外层核对同件视
 
 工件和蓝盒沿用同一条位姿处理路径。先用相机外参把 FoundationPose 原生输出转换到世界坐标，黑件按模型坐标系换算离线抓姿和挂载球。盒底、盒沿和内腔边界由 CAD 模型和该位姿计算。盒内若有 CAD 未建模的衬垫，垫面可能高于模型内底。抓姿、放置和碰撞仍按各自的约束检查。[位姿绑定](../src/tianji_agent/cad/registration.py) · [内腔几何](../src/tianji_agent/cad/placement_region.py)
 
-`update_scene` 按当前测量更新同一碰撞场景。清点、选件和来源核对只需当前证据。确需空手运动时使用默认参数，搬运在目标和目的地核对后用 `bind_target=true` 绑定本次实测目标，连续抓放共用该场景。回位要核对当前三图的 Responses 和已提交的测量，绑定本件动作或授权恢复。拆包在停机后就地验收，需要搬运黑件时复用验收帧测量抓取几何。新 RGBD、数据库新记录、已发布碰撞图分别有自己的版本，计划使用其中已核对的组合。[更新碰撞场景](../skills/update_scene/SKILL.md) · [地图与来源绑定](../src/tianji_agent/scene/objects.py) · [地图失效与发布](../src/tianji_agent/memory/spatial.py) · [匿名层融合](../../tianji-algorithms/algorithms/curobov2fast/robot_service/src/curobov2fast_robot_service/workspace_mapping.py)
+`update_scene` 按当前测量更新同一碰撞场景。清点、选件和来源核对只需当前证据。确需空手运动时使用默认参数，普通搬运在筛选抓姿后、抓取规划前用 `bind_target=true` 绑定本次实测目标。task1 保持在绑定目的地后发布。连续抓放共用该场景。回位要核对当前三图的 Responses 和已提交的测量，绑定本件动作或授权恢复。拆包在停机后就地验收，需要搬运黑件时复用验收帧测量抓取几何。新 RGBD、数据库新记录、已发布碰撞图分别有自己的版本，计划使用其中已核对的组合。[更新碰撞场景](../skills/update_scene/SKILL.md) · [地图与来源绑定](../src/tianji_agent/scene/objects.py) · [地图失效与发布](../src/tianji_agent/memory/spatial.py) · [匿名层融合](../../tianji-algorithms/algorithms/curobov2fast/robot_service/src/curobov2fast_robot_service/workspace_mapping.py)
 
 ## 如何区分释放预检和轨迹规划失败
 
@@ -293,7 +293,6 @@ Base 对每条臂分别计算七个关节反馈角与目标角的最大绝对偏
 | `ground_task_v1` | `ground_task` 在当前观测上绑定任务角色和实例，输出可用的任务绑定。 |
 | `observe_map_v1` | 需要未绑定场景时复用有效采集或重新测量，再用 `update_scene` 准备空手避障。 |
 | `task1` | 从双爪全开的观测位开始，左盒粉件到桌面 A 点。上撤后核验开爪回执并返回。调用方的 `verify_placement` 确认 A 点交付，若接拆包再同帧核实本件直接在桌面上。 |
-| `next_input_map_v1` | 仅在明确需要测量和未绑定场景时调用。日常逐件流程用 `observe_scene(next_input)` 后选件，复用有效清点帧。 |
 | `return_observe_v1` | 程序检查观测位。已满足就跳过运动，否则用当前动作对应的 Responses 与几何测量独立发布场景后执行 `move_to_observe`。 |
 | `transfer_from_observation_v1` | 在已有观测上完成一次搬运。抓取抬升后验握，放置上撤后执行 `verify_release`。调用方紧接 `verify_placement`。 |
 | `single_arm_transfer_v1` | 先执行 `observe_scene(reuse_current)`，再调用 `transfer_from_observation_v1`，继承其释放和上撤回执。外层只需验放一次。没有独立的 `prepare` 节点。 |
@@ -333,13 +332,13 @@ Base 对每条臂分别计算七个关节反馈角与目标角的最大绝对偏
 | 实例身份 | 跨视角框或历史图像无法把当前实例唯一关联到任务角色或永久 ID | 掉落后桌上和盒内各有相似粉件，Responses 无法确定原件，返回 `recovery_target_not_identified` |
 | 物体几何 | 目标可见，但掩码内或支撑面之上的有效深度不足，各视角融合矛盾，或无法量出抓取视角的点云、有效外形或排序距离 | `grasp_view_has_insufficient_mask_points`。FoundationPose 的外层错误要查内因，只有有效深度不足走此恢复 |
 | 支撑及位置 | 来源视觉证据或支撑面、参照物、位置标记、盒内几何的实测证据不足 | `observed_support_unknown` 表示无法证明当前支撑。 |
-| 碰撞场景覆盖 | 执行当前步骤所需的物体层或回程障碍没有当前有效测量，无法发布符合覆盖要求的场景 | `collision_objects_incomplete`、`return_geometry_unconfirmed` |
+| 碰撞场景覆盖 | 必要实体从未建成，或发布结果缺少应有的有效覆盖。缺测且有可追溯的历史实体时按原 ID 装配 | `collision_objects_incomplete`、`return_geometry_unconfirmed` |
 | 整批清点 | 左盒未看全、清点数与已定位数不符、已知有件却无法定位下一件 | 定位到 0 件且盒底被遮挡时保持待确认。看全且已经清空时走正常结束边 |
 | 需要视觉的技能结果 | 加工后或任务末尾剩余的必需条件全是视觉 unknown，其余必需条件已满足 | 普通放置遮挡或身份不明时，Responses 在观测位再判断一次 |
 
 **边界与归属。** 相机断流、过期、不同步、标定或会话变化、缺少编码器新样本，由采集或 Base 返回原始故障。仿真相机短暂繁忙时，在本次采集时限内重取整组三图。最终失败后界面仅展示可用缓存预览，预览不进入算法。模型服务超时、显存不足、CAD 登记错误、数据格式或来源校验失败由对应服务报告。按出错技能区分抓取规划与放置规划。搬运途中不监测夹爪开度，普通任务的放置结果由后续视觉验收。纯放置规划错误、已确认被占用的目的地和设备错误均保留各自原因。
 
-**执行与返回。** 图内可重做的视觉步骤由固定恢复子图接管。确认回观测位且空爪后，在新帧上重新执行需要的视觉判断。已在观测位且已全开时只核实反馈。抓取前测量失效时，用同一目标重新建立依赖它的场景、选臂和候选，再将结果交回原调用点。已经选定下一件时，若重观测替换了选件帧，先在新帧上发布碰撞场景，再返回原图识别该件。地图已经对应当前帧时可直接复用。已完成拆包的产物定位失败时，保留计时回执和产物 ID，从观测位重测当前黑件。首次编排尚无有效图，或已用尽一次新观测仍然不确定时，保留已知状态和具体原因结束该次调用。身份、区域是否看全、余件与工人取走由 Responses 看当前三图和适用的历史参考。数值配准、深度检查、到位或回执核实直接读取对应证据。[错误码与条件](../src/tianji_agent/runtime/observation_failures.py) · [恢复调用和返回](../src/tianji_agent/runtime/recovery.py)
+**执行与返回。** 图内可重做的视觉步骤由固定恢复子图接管。确认回观测位且空爪后，在新帧上重新执行需要的视觉判断。已在观测位且已全开时只核实反馈。抓取前测量失效时，按原图已执行的准备步骤及参数重建同一件的输入，恢复到故障点。选件和重建候选无需提前发布场景。规划前必须核对本件的有效场景。已完成拆包的产物定位失败时，保留计时回执和产物 ID，从观测位重测当前黑件。首次编排尚无有效图，或已用尽一次新观测仍然不确定时，保留已知状态和具体原因结束该次调用。身份、区域是否看全、余件与工人取走由 Responses 看当前三图和适用的历史参考。数值配准、深度检查、到位或回执核实直接读取对应证据。[错误码与条件](../src/tianji_agent/runtime/observation_failures.py) · [恢复调用和返回](../src/tianji_agent/runtime/recovery.py)
 
 **统一回位顺序。** 空手时先核对当前观测、Responses 和回位避障场景。持物时禁止进入回位流程。双臂所有关节均在观测位 1° 内且静止时复用到位反馈。其余情况执行经碰撞检查的回位，收到 Base 到位回执后再处理开爪。
 
@@ -395,7 +394,7 @@ Base 对每条臂分别计算七个关节反馈角与目标角的最大绝对偏
 
 批量主图在首轮和每次确认仍有余件后，各做一次抓取几何测量。选定目标后，搬运子图 `transfer_from_observation_v1` 直接从 `identify_target` 开始。具名单件首次抓取及 拆包验收后首次测量黑件使用 `single_arm_transfer_v1`，在入口做所需的测量。编译时逐条检查分支、循环和共享子图入口；同一条路径已有同用途的测量、清点或相同目标与排除状态的碰撞图时，重复节点会在运行前报出所在路径。
 
-skill 仍独立核对帧 ID、动作代次、关节及夹爪反馈、物体变化、恢复和产物绑定。普通场景已成功测量且输入相同时，即使重复请求 `fresh` 也沿用已有结果。动作后的来源清点、加工后的新产物定位和失败恢复分别取得相应的新证据。回位避障核对本次释放或停机后的场景定位和测量。抓姿生成按目标、帧、测量版本和设置复用本轮候选。姿态筛选还核对执行臂、目的地、碰撞图和放置要求。图中对已有有效结果的重复生成、筛选、放置区域测量或轨迹规划，会在编译校验时指出重复节点。
+skill 仍独立核对帧 ID、动作代次、关节及夹爪反馈、物体变化、恢复和产物绑定。普通场景已成功测量且输入相同时，即使重复请求 `fresh` 也沿用已有结果。动作后的来源清点、加工后的新产物定位和失败恢复分别取得相应的新证据。回位避障核对本次释放或停机后的场景定位和测量。抓姿生成按目标、帧、测量版本和设置复用本轮候选。姿态筛选还核对执行臂、目的地、采样轮次与筛选设置。规划再校验场景令牌。图中对已有有效结果的重复生成、筛选、放置区域测量或轨迹规划，会在编译校验时指出重复节点。
 
 更新当前物体、视角和观测证据，可置 `objects_ready`、`grasp_view_ready`。遮挡保留历史时间。相同失败分析、身份未确认或必需 CAD 配准失败会在本节点留下诊断。同帧目标已经在碰撞场景中时可以直接绑定。任务需要重新定位抓取目标时，由独立的任务观测提供实例几何。统一由 `update_scene` 发布碰撞场景。 [契约](../skills/observe_scene/contract.json) · [技能说明](../skills/observe_scene/SKILL.md) · [controller](../src/tianji_agent/runtime/controller.py) · [grounding](../src/tianji_agent/runtime/grounding.py)
 
@@ -453,9 +452,9 @@ skill 仍独立核对帧 ID、动作代次、关节及夹爪反馈、物体变�
 
 **图参数**　`{}`
 
-**契约前提**　`target_selected=true`、`destination_selected=true`、`observed=true`、`scene_ready=true`、`grasp_held=false`
+**契约前提**　`target_selected=true`、`destination_selected=true`、`observed=true`、`grasp_held=false`
 
-普通搬运的 `perceive_placement_zone` 绑定目标、目的地、同步观测和场景后直接异步请求 Responses。输入包括相关 RGB 和掩码、实测 OBB 或配准 CAD、全开手指尺寸、支撑面、障碍和任务引用。抓取规划与执行不等待候选。抬升并确认持物后立即建立挂载，无需等待放置候选。`plan_place` 核对目标、目的地、观测、代次、场景、抓姿与实际挂载。
+普通搬运的 `perceive_placement_zone` 在目标、目的地、同步三图和本帧支撑测量齐备后异步请求 Responses。输入包括相关 RGB 和掩码、实测 OBB 或配准 CAD、全开手指尺寸、支撑面、同帧其他实测物体的边界和任务引用。抓取规划与执行不等待候选。抬升并确认持物后立即建立挂载，无需等待放置候选。`plan_place` 核对目标、目的地、观测、代次、场景、抓姿与实际挂载。
 
 Responses 在 `ready` 时返回 4 个物体在 Link_Base 下的绝对位姿，每个包含 `xyz_m` 和 `quaternion_xyzw`。证据不足或无解时返回空列表。普通任务收到结果后立即将每个物体候选沿世界 +Z 分别偏移 0、5、10、15、20、25、30、35 mm，保持原 XY 和旋转。4 个候选展开为 32 个，各自按 `T_world_object_release @ inv(T_world_object_pick) @ T_world_tcp_grasp` 反推指端并独立检查。通过预检的候选按物体原点实际世界 Z 升序排列，同高保留模型顺序。一次提交给 cuRobo BatchMotionPlanner，每行独立求解一个位姿，按顺序选首个可行解。仅入盒允许在盒口附近松爪，让物体落入盒内（drop）。以盒口为旋转后物体底面的高度参考，优先选择安全的低位，无需将夹爪深入盒底。验放仍须确认同一件物体位于指定盒内。实际张开的夹爪、容器深度、姿态、可达性和整段带载路径仍须通过数值校验。
 
@@ -467,7 +466,7 @@ Responses 在 `ready` 时返回 4 个物体在 Link_Base 下的绝对位姿，�
 
 **图参数**　`arm` `auto` / `A` / `B`（默认 `auto`）
 
-**契约前提**　`target_selected=true`、`destination_selected=true`、`grasp_completed=false`、`scene_ready=true`、`placement_zone_ready=true`
+**契约前提**　`target_selected=true`、`destination_selected=true`、`grasp_completed=false`、`observed=true`、`placement_zone_ready=true`
 
 同一条臂的离线工作空间必须覆盖取件点和目的区域内至少一个采样点。两臂都符合时，取件点与目的区域参考点的基座 Y 均值非负选左臂 A，否则选右臂 B。指定臂或已锁定的臂也须通过两端筛选。
 
@@ -483,7 +482,7 @@ Responses 在 `ready` 时返回 4 个物体在 Link_Base 下的绝对位姿，�
 
 **图参数**　`{}`
 
-**契约前提**　`target_selected=true`、`grasp_completed=false`、`views_ready=true`、`scene_ready=true`、`grasp_view_ready=true`
+**契约前提**　`target_selected=true`、`grasp_completed=false`、`observed=true`、`grasp_view_ready=true`
 
 从当前目标、抓取视角、已发布的目标图和冻结设置生成共同指端候选。CAD 路径读取对应库和登记姿态。未知物体路径进行 GraspGen 采样、TCP 换算、沿局部 +Z 伸入和指垫带开口检查。 抓姿生成后即可筛选并交给 cuRobo 抓取规划。
 
@@ -495,7 +494,7 @@ Responses 在 `ready` 时返回 4 个物体在 Link_Base 下的绝对位姿，�
 
 **图参数**　`{}`
 
-**契约前提**　`grasp_candidates_generated=true`、`target_selected=true`、`arm_selected=true`、`grasp_completed=false`、`views_ready=true`、`grasp_view_ready=true`、`scene_ready=true`
+**契约前提**　`grasp_candidates_generated=true`、`target_selected=true`、`arm_selected=true`、`grasp_completed=false`、`grasp_view_ready=true`、`observed=true`
 
 按执行臂核对已启用的三项姿态限制，再检查目标指垫开口或 CAD 闭合接触和桌面净距。
 
@@ -655,7 +654,7 @@ Responses 在相邻的顺序搬运阶段之间显式声明此节点。图参数 
 
 **图参数**　`unpack_v1` 的入口节点 `prepare` 调用技能 `prepare_unpack`。调用子图时须显式传入 `input_mode`（`observed` 或 `released`）。单独调用技能时参数默认值为 `released`。
 
-**契约前提**　双手未持物，本件没有待验收或已验收的加工。`observed` 复用当前已识别的粉件、桌面支撑和同帧碰撞场景。`released` 核实本件释放 ID、当前验放证据、采集、代次、请求哈希与当前关节。验放时 `placement` 与 `input_on_table` 必须同时为 `yes`。遮挡或身份不明只能在验放技能内按授权补验。准备阶段既不采图也不再调用 Responses。
+**契约前提**　双手未持物，本件没有待验收或已验收的加工。`observed` 复用当前已识别的粉件与桌面支撑证据。需要就位运动时才核对同帧避障场景。`released` 核实本件释放 ID、当前验放证据、采集、代次、请求哈希与当前关节。验放时 `placement` 与 `input_on_table` 必须同时为 `yes`。遮挡或身份不明只能在验放技能内按授权补验。准备阶段既不采图也不再调用 Responses。
 
 VLA 起始关节由配置指定。原地和搬运后拆包都从当前实测关节出发，由 cuRoboV2-Fast 联合规划双臂到 VLA 起始位。按同一时间轴检查两臂、环境碰撞和关节限制。Agent 一次提交两组等长点列，Base 按 `position_dispatch=sequential` 先下发 A，A 的提交调用返回后立即下发 B，双臂运动可重叠。启动策略前重新核对双臂每个关节偏差不超过 1°、没有活动命令且双臂下使能。
 

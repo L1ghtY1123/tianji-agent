@@ -124,9 +124,9 @@ class ProcessingSkills:
                 raise DiagnosticError('unpack_reference_frame_incomplete', {'observation_id': staged['observation_id']})
         else:
             frame = binding['observed_input']['observation_id']
-            if (context['observation'].get('observation_id') != frame
+            if (context['observation'].get('return_motion') or context['observation'].get('observation_id') != frame
                     or staged.get('observation_id') != frame or staged.get('generation') != self.state['generation']):
-                raise ValueError('unpack_requires_current_input_map')
+                raise ValueError('unpack_requires_current_input_observation')
             self.require_grasp_view(context, staged)
         if set(staged['views']) != {'1', '2', '3'} or any(v.get('rgb') is None for v in staged['views'].values()):
             raise DiagnosticError('unpack_reference_frame_incomplete', {'observation_id': staged['observation_id']})
@@ -177,7 +177,8 @@ class ProcessingSkills:
 
         scene = self.memory.collision.scene
         if released:
-            prepare_empty_hand_motion_scene(context, collision=self.memory.collision.collision_snapshot())
+            prepare_empty_hand_motion_scene(context,
+                collision=self.memory.collision.collision_snapshot(context['observation']))
             scene['return_after_place'] = True
         elif not self.memory.collision.instance_scene_ready(context['observation']):
             raise ValueError('unpack_requires_current_input_map')

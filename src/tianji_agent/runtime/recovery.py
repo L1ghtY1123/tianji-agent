@@ -1,7 +1,7 @@
 """Bounded algorithm recovery calls in the current graph, run and object ledger."""
 from copy import deepcopy
 
-from ..task_graph.graph import RECOVERY_TRIGGERS
+from ..task_graph.graph import PICKUP_PREPARATION, RECOVERY_TRIGGERS
 from ..task_graph.outcomes import GraphSkillResult
 from ..robot_skills.transfer_receipts import task1_endpoint
 from ..robot.transfer_receipts import placement_review_matches, valid_release_receipt
@@ -62,8 +62,7 @@ class TransferRecovery:
         self.stack = []
         self.spent = set()
         self.regrasped = set()
-        self.destination_args = {}
-        self.arm_args = {}
+        self.preparation = {}
         self.view_after_time = None
 
     async def raw(self, name, args):
@@ -78,7 +77,6 @@ class TransferRecovery:
                 'reason': 'recovery_completion_unconfirmed' if self.stack else 'node_effect_unconfirmed',
                 'details': result.evidence})
         if result.status == 'success':
-            target = self.controller.state.get('target_id')
             if (name == 'observe_scene' and args.get('analysis_scope') != 'return_motion'
                     and self.context.get('recovery_observation', {}).get('target_id')):
                 expected = self.context['recovery_observation']['target_id']
@@ -90,14 +88,15 @@ class TransferRecovery:
                     return GraphSkillResult(status='unknown', evidence={'skill': name, 'target_id': expected,
                         'reason': 'recovery_target_not_identified', 'error_code': 'recovery_target_not_identified',
                         'observation_id': capture['observation_id'], 'details': proof})
-            if name == 'identify_destination':
-                self.destination_args[target] = deepcopy(args)
-            elif name == 'choose_arm':
-                self.arm_args[target] = deepcopy(args)
         return result
 
     async def invoke(self, name, args):
         self.spent.clear()
+        # Only graph calls contribute. A nested recovery cannot overwrite the original inputs.
+        if name == 'identify_target':
+            self.preparation.clear()
+        if name in PICKUP_PREPARATION and (name != 'update_scene' or args.get('bind_target')):
+            self.preparation[name] = deepcopy(args)
         return await self.call(name, args)
 
     async def needed(self, name, args=None):
@@ -151,8 +150,7 @@ class TransferRecovery:
             checks['same_item_retry_available'] = bool(self.can_reacquire(target, after_release=after_release))
         resample = False
         if kind == 'planning':
-            checks['transfer_bound'] = bool(target and target == c.task_progress.current_id
-                                            and target in self.destination_args)
+            checks['transfer_bound'] = self.has_transfer(target)
             pool = ctx.get('generated_grasps') or {}
             limit = c.grasp_sampling_limit(ctx)
             code = result.evidence.get('error_code') or result.evidence.get('reason')
@@ -235,8 +233,8 @@ class TransferRecovery:
                 or prepared.get('target_id') != target or prepared.get('after_time') is None):
             raise DiagnosticError('recovery_view_unconfirmed', {'target_id': target})
         self.view_after_time = prepared['after_time']
-        if resample and prepared.get('viewpoint') == 'current' and self.can_reuse_grasp_inputs(target):
-            c.emit('recovery_view_ready', '复用抓前测量和碰撞图，重新采样抓姿',
+        if resample and prepared.get('viewpoint') == 'current' and self.can_reuse_grasp_inputs(target, until=name):
+            c.emit('recovery_view_ready', '复用抓前测量，重新采样抓姿',
                    {**prepared, 'observation_id': self.context['observation']['observation_id']})
             await self.needed('generate_grasps')
             filtered = await self.needed('filter_grasp_poses')
@@ -314,30 +312,32 @@ class TransferRecovery:
         if name == 'observe_scene':
             return result
         # A new survey invalidates the previous source and destination evidence.
-        if (name in {'identify_destination', 'perceive_placement_zone', 'choose_arm', 'generate_grasps',
-                     'filter_grasp_poses', 'plan_grasp'}
-                or name == 'update_scene' and args.get('bind_target')):
-            return await self.grasp_inputs(target, until=name, surveyed=True, failed_args=args)
+        if name in PICKUP_PREPARATION and name != 'identify_target' and (name != 'update_scene' or args.get('bind_target')):
+            return await self.grasp_inputs(target, until=name, surveyed=True)
         return await self.call(name, args)
 
-    def can_reuse_grasp_inputs(self, target):
+    def has_transfer(self, target):
+        return bool(target and target == self.controller.task_progress.current_id
+                    and self.preparation.get('identify_target', {}).get('target_id') == target
+                    and 'identify_destination' in self.preparation)
+
+    def can_reuse_grasp_inputs(self, target, *, until):
+        from .skill_effects import evaluate
+
         c, ctx = self.controller, self.context
         capture = ctx['latest_capture']
-        scene = c.memory.collision.motion_binding
-        zone = ctx['placement_zone']
-        return (c.memory.collision.instance_scene_ready(ctx['observation'], target_id=target)
-                and scene.get('generation') == capture['generation'] == zone['generation']
-                and scene.get('scene_token') == zone['scene_token']
+        if until == 'plan_grasp' and not c.memory.collision.instance_scene_ready(ctx['observation'], target_id=target):
+            return False
+        return (all(evaluate(c, ctx, ('scene_observed', 'release_region', 'source_matched')).values())
                 and bool((ctx.get('_observation_analysis') or {}).get('key'))
-                and scene.get('observation_id') == capture['observation_id'] == ctx['observation']['observation_id']
                 and ctx.get('_grasp_generation_input') == c.grasp_generation_input(ctx)
                 and c._scene_capture_rejection(ctx, capture) is None)
 
-    async def grasp_inputs(self, target, *, until, surveyed=False, failed_args=None, capture_mode='fresh'):
+    async def grasp_inputs(self, target, *, until, surveyed=False, capture_mode='fresh'):
         c, ctx = self.controller, self.context
-        destination = failed_args if until == 'identify_destination' else self.destination_args.get(target)
-        if not target or target != c.task_progress.current_id or (not destination and until != 'update_scene'):
-            raise DiagnosticError('recovery_binding_unavailable', {'target_id': target})
+        if (not target or target != c.task_progress.current_id or until not in self.preparation
+                or self.preparation.get('identify_target', {}).get('target_id') != target):
+            raise DiagnosticError('recovery_binding_unavailable', {'target_id': target, 'checkpoint': until})
         relocated = ctx.get('recovery_pickup_id')
         identity = ctx.get('recovery_identity') if surveyed and relocated else None
         current_grasp_view = c.state['facts'].get('grasp_view_ready')
@@ -353,15 +353,8 @@ class TransferRecovery:
                 ctx['recovery_identity'] = identity
         if not surveyed:
             await self.survey(target, self.stack[-1]['reason'], capture_mode=capture_mode)
-        for name, args in (
-            ('identify_target', {'target_id': target}), ('identify_destination', destination),
-            ('update_scene', {'bind_target': True}), ('perceive_placement_zone', {}),
-            ('choose_arm', self.arm_args.get(target, {})), ('generate_grasps', {}),
-            ('filter_grasp_poses', {}), ('plan_grasp', {}),
-        ):
-            if name == 'identify_destination' and destination is None:
-                continue  # A selected map may precede the graph's first destination binding.
-            result = await self.needed(name, failed_args if name == until and failed_args is not None else args)
+        for name, args in self.preparation.items():
+            result = await self.needed(name, args)
             if name == until:
                 return result
         raise ValueError('unknown_grasp_preparation_checkpoint')
@@ -377,9 +370,9 @@ class TransferRecovery:
     def can_reacquire(self, target, *, after_release):
         c, ctx = self.controller, self.context
         record = c.task_progress.records.get(target, {})
-        if (not record or target != c.task_progress.current_id or target in c.task_progress.completed_ids
+        if (not record or not self.has_transfer(target) or target in c.task_progress.completed_ids
                 or record.get('status') in {'completed', 'consumed'} or target in self.regrasped
-                or target not in self.destination_args):
+                or 'plan_grasp' not in self.preparation):
             return False
         if not after_release:
             proof = ctx.get('grasp_verification') or {}
@@ -438,5 +431,5 @@ class TransferRecovery:
         # The corrected release receives its own current-pose review and observation budget.
         await self.needed('plan_place')
         await self.needed('execute_place')
-        await self.needed('verify_release', {'release_mode': self.destination_args[target]['release_mode']})
+        await self.needed('verify_release', {'release_mode': self.preparation['identify_destination']['release_mode']})
         return await self.call(name, args)

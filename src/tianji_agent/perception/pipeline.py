@@ -545,7 +545,7 @@ class Perception:
         stage_started = time.monotonic()
         table, demo_tables = self._table_for_entities(capture, hint, entities, reference, detections)
         markers = []
-        if any(identifier.startswith('marker-') for identifier in entities):
+        if table and any(identifier.startswith('marker-') for identifier in entities):
             marker_capture = {**capture, "views": {"3": capture["views"]["3"]}}
             try:
                 markers = [marker for marker in detect_table_markers(marker_capture, table) if marker['id'] in entities]
@@ -601,7 +601,7 @@ class Perception:
                 change = _cad_surface_change(prior_geometry, instance['points_world_m']) if prior_cad else None
                 if change:
                     instance['local_geometry_change'] = change
-                if instance['kind'] == 'bin' and not for_cad:
+                if instance['kind'] == 'bin' and not for_cad and table:
                     floor = _visible_floor(instance, table)
                     if floor is not None:
                         instance['placement_reference'] = floor
@@ -645,6 +645,9 @@ class Perception:
         missing = unmeasured_instances(entities, objects, grounded, views)
         for key in missing.keys() & measurement_errors.keys():
             missing[key]['measurement_error'] = measurement_errors[key]
+        for key, reason in demo_tables.get('measurement_errors', {}).items():
+            missing[key] = {'reason': reason, 'required_camera_id': '3',
+                            'mask_cameras': sorted(c for c, view in views.items() if key in view['identity_masks'])}
         visual_result['missing_geometry_ids'] = list(missing)
         visual_result['missing_geometry'] = missing
 

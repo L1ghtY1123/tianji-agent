@@ -2,9 +2,9 @@
 import asyncio
 import copy
 
-from ..memory.contracts import ObjectRecord, ProductRegistration, valid_product_creation
+from ..memory.contracts import ObjectRecord, ProductRegistration
 from ..robot.errors import DiagnosticError
-from ..workcell.unpack import vla_processing_effect
+from ..workcell.unpack import valid_product_creation, vla_processing_effect
 from .grounding import prepare_grounding, review_followup
 
 
@@ -18,8 +18,7 @@ def unpack_product_proposal(input_id, action, visual, *, owner_id, source: Objec
         'processing_skill': action.get('processing_skill'), 'process_id': action.get('process_id'),
         'input_entity_id': input_id, 'owner_id': owner_id, 'action_id': action.get('action_id'),
         'generation': generation, **input_evidence,
-        'timed_receipt': {key: raw.get(key) for key in receipt_keys},
-        'relationship': 'product_inherits_input_task'}
+        'timed_receipt': {key: raw.get(key) for key in receipt_keys}}
     if (visual.get('generation') != generation or visual.get('input_entity_id') != input_id
             or visual.get('process_id') != action.get('process_id') or visual.get('owner_id') != owner_id
             or source.id != input_id or source.color != 'pink' or action.get('target_id') != input_id

@@ -16,36 +16,6 @@ from .instances.image_masks import mask_box
 TABLE_MEASUREMENT_UNCERTAINTY_M = .006
 
 
-def _measure_support_table(capture, identifier, entities, tables, masks):
-    """Fit a currently referenced support before computing the workspace surface."""
-    from .geometry.support_geometry import current_table_surface
-
-    prior = tables.get(identifier)
-    if not prior or current_table_surface({**capture, 'demo_tables': {'tables': tables}}, identifier):
-        return
-    frame, generation = capture['observation_id'], capture['generation']
-    entity = entities[identifier]
-    if prior.get('measurement_generation') != generation or entity.get('reference_observation_id') != frame:
-        return
-    camera = '3'
-    view = capture['views'][camera]
-    mask, robot = masks.get(identifier), view.get('robot_mask')
-    if (view.get('frame_id') != frame or view.get('robot_generation') != generation
-            or mask is None or robot is None or not np.any(mask)):
-        return
-    excluded = ~np.asarray(mask, dtype=bool) | np.asarray(robot, dtype=bool)
-    for other, pixels in masks.items():
-        if other != identifier:
-            excluded |= pixels
-    try:
-        fresh = fit_objects_table(view, mask_box(mask), excluded)
-    except (KeyError, ValueError, PerceptionError):
-        return
-    fresh.update(measurement_observation_id=frame, measurement_generation=generation,
-                 surface_height_camera_id=camera, capture_time_s=view['capture_time'])
-    tables[identifier] = fresh
-
-
 def anonymous_gripper_support(observation):
     """A head-depth support measurement for jaw motion, independent of collision-map ownership."""
     identity = {key: observation[key] for key in ('observation_id', 'generation')}
@@ -144,24 +114,17 @@ class WorkspacePerception(Perception):
         for detection in detections:
             if detection['camera_id'] == '3' and detection['kind'] != 'table':
                 excluded |= detection['mask']
-        tables = {}
+        tables, missing = {}, {}
         for identifier, entity in entities.items():
             if entity.get('kind') != 'table':
                 continue
             dated = reference.get('identity_references', {}).get(identifier, {})
             mask = dated.get('views', {}).get('3', {}).get('mask')
-            previous = (entity.get('geometry_reference') or {}).get('table')
-            measured = (identifier not in hint['grounded_observation']['head_fragments']
-                        and dated.get('observation_id') == frame and mask is not None
-                        and np.count_nonzero(mask & view['valid_depth']) >= 100)
-            usable = (previous and previous['surface_height_camera_id'] == '3'
-                      and previous['measurement_generation'] == capture['generation']
-                      and identifier not in hint['invalid_geometry_ids'])
-            if usable and (not measured or previous['measurement_observation_id'] == frame):
-                tables[identifier] = previous
+            if (identifier in hint['grounded_observation']['head_fragments']
+                    or dated.get('observation_id') != frame or mask is None
+                    or np.count_nonzero(mask & view['valid_depth']) < 100):
+                missing[identifier] = 'table_reference_mask_insufficient'
                 continue
-            if not measured:
-                raise PerceptionError('table_reference_mask_insufficient')
             seed = mask & ~excluded & view['valid_depth']
             ownership = self.table_robot_surface_classifier(capture, {'3': seed})
             if ownership.get('status') != 'measured' or '3' not in ownership.get('masks', {}):
@@ -170,18 +133,20 @@ class WorkspacePerception(Perception):
             try:
                 fitted = fit_objects_table(view, mask_box(mask), ~clean)
             except PerceptionError as error:
-                if not usable or str(error) not in {'demo_objects_table_unobservable', 'demo_objects_table_footprint_insufficient'}:
+                if str(error) not in {'demo_objects_table_unobservable', 'demo_objects_table_footprint_insufficient'}:
                     raise
-                tables[identifier] = previous
+                missing[identifier] = str(error)
                 continue
             fitted.update(measurement_observation_id=frame, capture_time_s=view['capture_time'],
                 measurement_generation=capture['generation'], surface_height_camera_id='3',
                 foreground_exclusion_source='current_sam3_masks')
             tables[identifier] = fitted
-        grounded = hint['grounded_observation']
-        if support := grounded.get('measure_table_id'):
-            _measure_support_table(capture, support, entities, tables, grounded['visual_masks']['3'])
-        primary_id = next(iter(tables))
+        # A missing surface is not a current support. Memory assembles its obstacle separately.
+        primary_id = next(iter(tables), None)
+        measurements = {'source_observation_id': frame, 'primary_table_id': primary_id,
+                        'tables': tables, 'measurement_errors': missing}
+        if primary_id is None:
+            return {}, measurements
         primary = tables[primary_id]
         model = primary['model']
         surface = {'position': [*model['pose'][:2], primary['surface_height_m']],
@@ -189,8 +154,7 @@ class WorkspacePerception(Perception):
                 'normal': primary['normal'], 'plane_offset_m': primary.get('plane_offset_m'),
                 'uncertainty_m': TABLE_MEASUREMENT_UNCERTAINTY_M, 'estimated': True, 'source': primary['source']}
 
-        return surface, {'source_observation_id': primary['measurement_observation_id'],
-                         'primary_table_id': primary_id, 'tables': tables}
+        return surface, measurements
 
     def observe(self, capture, *, instruction='', checkpoint=None, source_hint=None):
         hint = deepcopy(source_hint or {})
@@ -205,7 +169,7 @@ class WorkspacePerception(Perception):
         observation.update(object_memory_snapshot=deepcopy((reference or {}).get('object_memory_snapshot', {})),
                            demo_mapping=True)
         tables = observation['demo_tables']['tables']
-        if not tables:
+        if not tables and not observation['demo_tables'].get('measurement_errors'):
             observation['anonymous_gripper_support'] = anonymous_gripper_support(observation)
         if capture['observation_id'] == reference.get('observation_id'):
             observation['visual_reference']['initial_instance_boxes'] = {

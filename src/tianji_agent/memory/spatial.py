@@ -9,7 +9,6 @@ from .references import bound_identity_coverage_source
 class SpatialMemory:
     def __init__(self):
         self._scene: dict = {}
-        self._source_observation: dict = {}
         self._initialized = False
         self._refresh_required = False
         self._validated_capture_id: str | None = None
@@ -84,7 +83,7 @@ class SpatialMemory:
 
     def instance_scene_ready(self, observation, *, target_id=None):
         """Only a publication for this measured frame can supply a target or motion."""
-        if not observation or observation.get('return_motion') or not self._measurement_current(observation):
+        if not observation or not self._measurement_current(observation):
             return False
         scene = self._scene
         frame = observation.get('observation_id')
@@ -93,7 +92,8 @@ class SpatialMemory:
         if target_id is None:
             return scene.get('exclusion_state') == 'observation'
         record = scene.get('object_layers', {}).get('entities', {}).get(target_id, {})
-        return (scene.get('exclusion_state') == 'selected' and scene.get('target_id') == target_id
+        return (not observation.get('return_motion') and scene.get('exclusion_state') == 'selected'
+                and scene.get('target_id') == target_id
                 and record.get('status') == 'observed' and record.get('last_observation_id') == frame)
 
     def mapping_operation(self, observation, *, exclusion_state, target_id):
@@ -183,7 +183,11 @@ class SpatialMemory:
                         or record.get('last_generation') != reference['generation']):
                     stale.add(key)
         head = layers.get('workspace_environment', {})
-        workspace = (head.get('enabled') is True and head.get('kind') == 'voxel'
+        mapping = scene.get('mapping_diagnostics', {}).get('workspace_mapping', {})
+        workspace = (mapping.get('observation_id') == observation['observation_id']
+                     and mapping.get('camera_ids') == ['3'] and mapping.get('integrated') is True
+                     and mapping.get('historical_cells_retained') is False
+                     and head.get('enabled') is True and head.get('kind') == 'voxel'
                      and head.get('geometry_source') == 'workspace_tsdf_esdf'
                      and head.get('camera_ids') == ['3']
                      and head.get('observation_id') == observation['observation_id']
@@ -191,12 +195,13 @@ class SpatialMemory:
                      and head.get('capture_time_s') == observation['views']['3']['capture_time'])
         return {**coverage, 'missing_entity_ids': sorted(missing), 'stale_entity_ids': sorted(stale),
                 'workspace_environment_enabled': workspace,
+                'verified_entity_ids': sorted(set(expected.values()) - missing - stale),
                 'objects_complete': coverage.get('objects_complete') is True and workspace and not missing and not stale}
 
-    def collision_snapshot(self):
-        return CollisionSnapshot(scene=deepcopy(self._scene),
-            observation=deepcopy(self._source_observation),
-            refresh_required=self._refresh_required)
+    def collision_snapshot(self, observation):
+        ready = self.instance_scene_ready(observation)
+        return CollisionSnapshot(ready=ready, refresh_required=self.refresh_required,
+            mapped_entity_ids=self._scene['coverage']['verified_entity_ids'] if ready else ())
 
     def invalidate(self, identifiers=()):
         self._invalidated_ids.update(identifiers)
@@ -228,8 +233,6 @@ class SpatialMemory:
             return coverage
         self._scene = deepcopy(scene)
         self._scene.update(coverage=coverage, validated_database_revision=revision)
-        self._source_observation = {key: deepcopy(observation[key]) for key in
-                                    ('observation_id', 'generation', 'time') if key in observation}
         self._invalidated_ids.clear()
         self._refresh_required = False
         self._initialized = True

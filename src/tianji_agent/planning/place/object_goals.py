@@ -22,11 +22,14 @@ TASK1_MIN_HEIGHT_M = .105
 
 def support_plane(observation, destination, zone):
     ref = destination['placement_reference']
-    if 'plane' in ref:
-        normal, offset = ref['plane']['normal_world'], ref['plane']['offset_m']
-    elif ref['support_entity_id'] in observation.get('demo_tables', {}).get('tables', {}):
-        table = observation['demo_tables']['tables'][ref['support_entity_id']]
+    if ref.get('source') in {'measured_table_region', 'configured_xy_measured_support'}:
+        from ...perception.geometry.support_geometry import current_table_surface
+        table = current_table_surface(observation, ref['support_entity_id'])
+        if not table:
+            raise ValueError('placement_support_geometry_missing:' + ref['support_entity_id'])
         normal, offset = table['normal'], table['plane_offset_m']
+    elif 'plane' in ref:
+        normal, offset = ref['plane']['normal_world'], ref['plane']['offset_m']
     else:
         # Registered horizontal top surfaces expose a measured top height.
         if ref.get('source') != 'measured_object_surface':
@@ -96,8 +99,8 @@ def verified_pose(reference, grasp):
 def release_references(observation, target, destination, zone, scene):
     binding = zone['semantic_evidence']['binding']
     if (binding['target_id'] != target or binding['destination_id'] != destination['id']
-            or zone['destination_id'] != destination['id'] or zone['scene_token'] != scene['scene_token']
-            or any(zone[k] != observation[k] for k in ('observation_id', 'generation'))):
+            or zone['destination_id'] != destination['id'] or scene.get('target_id') != target
+            or any(not zone[k] == observation[k] == scene[k] for k in ('observation_id', 'generation'))):
         raise ValueError('release_binding_changed')
     policy = zone['policy']
     common = {'orientation_policy': policy, 'height_source': policy, 'position_source': policy,

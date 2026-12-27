@@ -40,10 +40,10 @@ def _collision_config(path, mtime_ns):
         return yaml.load(source, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
 
 
-def _tool_spheres(kin, arms, arm, links):
+def _tool_spheres(query, kin, arms, arm, links):
     """Express this hand's mounted collision geometry in its finger-front frame."""
     tool = 'TCP_Link_L' if arm == 'A' else 'TCP_Link_R'
-    poses = link_poses(arms, list(dict.fromkeys([tool, *links])))
+    poses = link_poses(query, arms, list(dict.fromkeys([tool, *links])))
     buffer = kin['collision_sphere_buffer']
     for link in links:
         padding = buffer.get(link, 0.) if isinstance(buffer, dict) else buffer
@@ -81,7 +81,7 @@ class ManipulationPlanner(Algorithms):
         if status['curobov2fast'].get('ready'):
             try:
                 for arm in ('A', 'B'):
-                    open_finger_geometry(arm)
+                    open_finger_geometry(self.geometry.query, arm)
                 status['open_grasp_geometry'] = {'ready': True}
             except (OSError, RuntimeError, ValueError) as error:
                 status['open_grasp_geometry'] = {'ready': False, 'error': str(error)}
@@ -100,7 +100,7 @@ class ManipulationPlanner(Algorithms):
         achieved = self._bound_tool_fk(endpoint, phases["grasp"]["positions_rad"][-1],
             [f"Joint{i}_{side}" for i in range(1, 8)], arm, scene)
         validation = {'accepted': True, 'reason': 'accepted'}
-        contact = open_finger_contact(achieved, arm, obstacles)
+        contact = open_finger_contact(self.geometry.query, achieved, arm, obstacles)
         if contact:
             validation.update(accepted=False, reason='non_target_at_open_finger', finger_contact=contact)
         elif candidate.get('cad_fingertip_check'):
@@ -234,8 +234,7 @@ class ManipulationPlanner(Algorithms):
         return {**generated, 'arm': arm, 'tcp_frame': TCP_FRAMES[arm], 'candidates': candidates,
                 'candidate_count': len(candidates), 'pose_filter': evidence, 'candidate_replay': replay}
 
-    @staticmethod
-    def gripper_release_spheres(observation, arm):
+    def gripper_release_spheres(self, observation, arm):
         """Fully open release geometry in the front frame. The opening sweep is checked separately."""
         from ..robot.gripper_geometry import configure_gripper_feedback
 
@@ -252,7 +251,7 @@ class ManipulationPlanner(Algorithms):
         arms = deepcopy(observation['arms'])
         arms[arm]['gripper_position_rad'] = 0.
         tool = "TCP_Link_L" if arm == "A" else "TCP_Link_R"
-        return list(_tool_spheres(kin, arms, arm, [tool, *links]))
+        return list(_tool_spheres(self.geometry.query, kin, arms, arm, [tool, *links]))
 
     def prepare_placement(self, observation, target_id, arm, scene, holding, destination_id, *,
                           placement_request, placement_zone, planning_settings=None, progress=None, cancelled=None):

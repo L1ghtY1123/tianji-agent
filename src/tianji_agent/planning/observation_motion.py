@@ -12,8 +12,8 @@ from ..workcell.configuration import load_observation_joints
 from ..robot.errors import JOINT_FEEDBACK_TOLERANCE_DEG, joint_feedback_matches
 
 
-def collision_mapping_scope(observation, feedback):
-    """Validate all synchronized exposures against the measured joints at publication."""
+def capture_pose_evidence(observation, feedback):
+    """Check exposure and live arm feedback against the synchronized capture."""
     from ..scene.objects import capture_joint_errors_deg, measured_arm_joints
 
     if not observation.get('observation_id') or observation.get('generation') != feedback.get('generation'):
@@ -28,10 +28,14 @@ def collision_mapping_scope(observation, feedback):
     errors = capture_joint_errors_deg(live, joints, sample='feedback')
     exposures = {camera: capture_joint_errors_deg(view.get('robot_joints_deg', {}), joints, degrees=True,
                                                    sample='camera_' + camera) for camera, view in views.items()}
+    return {**source, 'reference_source': 'capture_joint_feedback', 'reference_joints_rad': joints,
+            'capture_drift_limit_deg': JOINT_FEEDBACK_TOLERANCE_DEG, 'live_error_deg': errors, 'camera_error_deg': exposures}
+
+
+def collision_mapping_scope(observation, feedback):
     return ({'requested_scope': 'global', 'strategy_source': 'measured_observation_pose',
              'scope_reason': 'Build from synchronized exposures at the measured capture pose'},
-            {**source, 'reference_source': 'capture_joint_feedback', 'reference_joints_rad': joints,
-             'capture_drift_limit_deg': JOINT_FEEDBACK_TOLERANCE_DEG, 'live_error_deg': errors, 'camera_error_deg': exposures})
+            capture_pose_evidence(observation, feedback))
 
 
 def observation_view(feedback, epoch, *, capture_id=None, movement=None, goals=None):
