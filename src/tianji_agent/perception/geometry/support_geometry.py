@@ -1,7 +1,8 @@
 """Measured support planes and object geometry for motion planning."""
 import numpy as np
 
-from .object_obb import box_corners, current_object_obb
+from ...geometry.collision import box_corners
+from .object_obb import current_object_obb
 
 
 def registered_cad_bounds(cad, subject_id, capture):

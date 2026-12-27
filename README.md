@@ -38,7 +38,9 @@ Agent 可以独立启动。执行机器人任务时，按需启动对应的 Base
 
 ## 开发与验证
 
-机器人读写经 Base。Agent 按配置的 WebSocket 地址请求 cuRoboV2-Fast、SAM3、GraspGen 和 FoundationPose，不查询算法镜像或容器。CAD 库由 `LUNA_CAD_ROOT` 指定。扩展技能时，从 [技能契约](skills/) 和 [运行时注册](src/tianji_agent/runtime/controller.py) 核对参数、结果与回退条件。部署使用同一个工作台入口。前端可在 `web/` 执行 `pnpm build`。工程约定见 [AGENTS.md](AGENTS.md)。
+改动 Python 包边界后在仓库根目录运行 `python3 scripts/diagnostics/check_layers.py`。它静态检查包依赖环、任务账本和物理记忆的导入方向、感知协议泄漏及建图对任务进度的直接依赖。核对分工见[分层与数据流](docs/architecture/agent-control-and-evidence.md#仓库分层与提交边界)。
+
+机器人读写经 Base。Agent 按配置的 WebSocket 地址请求 cuRoboV2-Fast、SAM3、GraspGen 和 FoundationPose，不查询算法镜像或容器。CAD 库由 `LUNA_CAD_ROOT` 指定。扩展技能时，从 [技能契约](skills/) 和 [运行时注册](src/tianji_agent/runtime/skill_bindings.py) 核对参数、结果与回退条件。部署使用同一个工作台入口。前端可在 `web/` 执行 `pnpm build`。工程约定见 [AGENTS.md](AGENTS.md)。
 
 ### 从指令到主图
 

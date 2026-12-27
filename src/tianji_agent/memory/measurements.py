@@ -5,7 +5,6 @@ import numpy as np
 
 from .contracts import ObjectObservation, PositionMeasurement
 from .objects import restored_object_record
-from .references import bound_identity_coverage_source
 
 
 class GeometryState:
@@ -86,15 +85,14 @@ def observation_update(observation, existing):
         if identifier not in entities:
             entities[identifier] = deepcopy(entity)
     positions = {}
+    identity = observation['identity_binding']
     visible = set()
-    evidence = observation.get('visual_identity', {}).get('evidence', {})
-    if bound_identity_coverage_source(observation):
-        for group_id, identifier in evidence.get('committed_group_ids', {}).items():
-            proposal = (entities.get(identifier) or {}).get('current_identity_proposal') or {}
-            if (proposal.get('source') in {'confirmed_rgbd_group', 'responses_scene_assignment'} and proposal.get('group_id') == group_id
-                    and proposal.get('observation_id') == observation['observation_id']
-                    and proposal.get('generation') == observation['generation'] and proposal.get('boxes')):
-                visible.add(identifier)
+    for group_id, identifier in identity['group_ids'].items():
+        proposal = (entities.get(identifier) or {}).get('current_identity_proposal') or {}
+        if (proposal.get('source') in {'confirmed_rgbd_group', identity['source']} and proposal.get('group_id') == group_id
+                and proposal.get('observation_id') == observation['observation_id']
+                and proposal.get('generation') == observation['generation'] and proposal.get('boxes')):
+            visible.add(identifier)
     for key, table in observation.get('demo_tables', {}).get('tables', {}).items():
         if key in entities and table.get('measurement_observation_id') == observation['observation_id']:
             entities[key]['geometry_reference'] = table_reference(table)
@@ -125,7 +123,7 @@ def observation_update(observation, existing):
     return ObjectObservation(observation_id=observation['observation_id'],
         entities=tuple(restored_object_record(entity) for key, entity in entities.items()
                        if key.isascii() and key.isdecimal()),
-        visible_ids=tuple(sorted(visible)), positions=positions, searched_ids=evidence.get('searched_ids'))
+        visible_ids=tuple(sorted(visible)), positions=positions, searched_ids=identity['searched_ids'])
 
 
 def measured_position(obj):

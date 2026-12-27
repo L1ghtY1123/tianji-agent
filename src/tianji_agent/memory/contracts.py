@@ -1,4 +1,5 @@
 """Data accepted by object and spatial memory, independent of graph execution."""
+from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
@@ -112,6 +113,52 @@ class ObjectRecord(MemoryData):
             if not 0 <= x1 < x2 <= 1 or not 0 <= y1 < y2 <= 1:
                 raise ValueError('invalid_object_reference_box')
         return self
+
+
+@dataclass(frozen=True)
+class InstanceRegistration:
+    """One camera group before allocation of its permanent ID. Masks stay in memory."""
+    entity_id: str | None
+    boxes: dict
+    masks: dict
+    reference_camera: str
+    measurement: dict | None
+    position_changed: bool
+    attributes: dict
+    update_description: bool
+    initial_reference: dict
+    evidence: dict
+
+
+@dataclass(frozen=True)
+class RegistrationFrame:
+    observation_id: str
+    generation: int
+    source: str
+    request_hash: str
+    instances: dict[str, InstanceRegistration]
+    supports: dict[str, tuple[str, str]]
+    full_survey: bool
+
+
+@dataclass(frozen=True)
+class ObservedDeparture:
+    entity_id: str
+    camera_id: str
+    evidence: dict
+
+
+@dataclass(frozen=True)
+class DeliveryObservation:
+    observation_id: str
+    generation: int
+    request_hash: str
+    source: str
+    identity_source: str
+    sightings: dict[str, dict]
+    visible_cameras: dict[str, set[str]]
+    unbound: bool
+    departures: tuple[ObservedDeparture, ...]
 
 
 class ObjectObservation(MemoryData):

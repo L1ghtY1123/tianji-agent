@@ -99,7 +99,7 @@ flowchart TD
 | “这张图和这条路径还能用吗？” | `SpatialMemory` 记录已发布场景、`scene_token`、数据库版本、来源帧和失效层。`MotionPlanBinding` 绑定目标、目的地、执行臂、代次、观测 ID、场景及设置哈希 | 动作或数据库变更可能使观测、某个物体层或计划过期。执行节点重新核对绑定与实测起点。重新看到目标和重新发布可用于规划的图，是两个步骤 |
 | “以前哪类编排失败过，怎样复盘？” | `data/state/compilation-memory.sqlite3` 按技能契约和配置指纹保存编译与执行失败证据。每次实验另在 `data/experiments/<分类>/<开始时间>/` 保存事件、模型输入输出、观测、碰撞快照及可用的视频 | 编排记忆给下一次编译提供失败上下文。物体当前是否存在、是否持有或已交付，仍由本次实验的证据确定 |
 
-[实例登记与事务](../src/tianji_agent/memory/registration.py) · [对象数据库](../src/tianji_agent/memory/database.py) · [空间记忆](../src/tianji_agent/memory/spatial.py) · [任务账本](../src/tianji_agent/runtime/task_ledger.py) · [计划绑定](../src/tianji_agent/task_graph/manipulation.py) · [编排记忆](../src/tianji_agent/orchestration/compilation_memory.py)
+[实例登记与事务](../src/tianji_agent/memory/registration.py) · [对象数据库](../src/tianji_agent/memory/database.py) · [空间记忆](../src/tianji_agent/memory/spatial.py) · [任务账本](../src/tianji_agent/runtime/task_ledger/policy.py) · [计划绑定](../src/tianji_agent/task_graph/manipulation.py) · [编排记忆](../src/tianji_agent/orchestration/compilation_memory.py)
 
 <a id="instance-audit"></a>
 
@@ -153,7 +153,7 @@ flowchart TD
 
 已停止登记 `first_head_relations`、`last_head_relations` 及初始参考中的 `head_bounds`。旧库的 4 件普通搬运样本有 75 条历史，其中 11 条专门记录头图两两方位。在新版从右到左的实验中，同样是 4 个实例、3 帧、7 组实例掩膜，共 64 条历史，方位登记为零。旧实验仍可回看原始历史。选臂、生成抓姿和轨迹规划等技能也会在实例历史留下检查点，主要用于追溯，相同物理状态可以由历史序号引用。
 
-[实例字段定义](../src/tianji_agent/memory/contracts.py) · [当前方位核对](../src/tianji_agent/memory/head_relations.py) · 数据库回放（历史归档）
+[实例字段定义](../src/tianji_agent/memory/contracts.py) · [当前方位核对](../src/tianji_agent/perception/instances/head_relations.py) · 数据库回放（历史归档）
 
 <a id="planning"></a>
 
@@ -408,7 +408,7 @@ skill 仍独立核对帧 ID、动作代次、关节及夹爪反馈、物体变�
 
 读取当前观测中的角色排序、TaskSpec 的 ID/数量/顺序和任务账本，从可领取且可测量的候选中选择一件。已领取但尚未交付的物体会阻止继续领取。
 
-成功输出 `selected_id` 和 `observation_id`，绑定 `$selected`。`empty` 走声明的空分支。来源覆盖不足、余件看得到却不能定位，或原件身份未决，都不能据此结算清台。 [契约](../skills/select_target/contract.json) · [技能说明](../skills/select_target/SKILL.md) · [controller](../src/tianji_agent/runtime/controller.py) · [task_ledger](../src/tianji_agent/runtime/task_ledger.py)
+成功输出 `selected_id` 和 `observation_id`，绑定 `$selected`。`empty` 走声明的空分支。来源覆盖不足、余件看得到却不能定位，或原件身份未决，都不能据此结算清台。 [契约](../skills/select_target/contract.json) · [技能说明](../skills/select_target/SKILL.md) · [controller](../src/tianji_agent/runtime/controller.py) · [task_ledger](../src/tianji_agent/runtime/task_ledger/policy.py)
 
 <a id="skill-identify_target"></a>
 
@@ -622,7 +622,7 @@ cuRobo 原生规划的三段都保留挂载并检查碰撞。Agent 只对开爪�
 
 核对本次交付、已领取件和任务范围。明确 ID 或数量从账本核对。清空任务优先复用已验收的当前三图，得到来源区覆盖、是否有余件和可定位的下一件顺序。
 
-还有合格输入时返回 `success`，数量/名单已满足或已证明来源清空时返回 `empty`，其中带有已完成 ID。来源被遮挡、余件无法定位或上件尚未交付都会阻止成功结案。 [契约](../skills/check_remaining_inputs/contract.json) · [技能说明](../skills/check_remaining_inputs/SKILL.md) · [controller](../src/tianji_agent/runtime/controller.py) · [task_ledger](../src/tianji_agent/runtime/task_ledger.py)
+还有合格输入时返回 `success`，数量/名单已满足或已证明来源清空时返回 `empty`，其中带有已完成 ID。来源被遮挡、余件无法定位或上件尚未交付都会阻止成功结案。 [契约](../skills/check_remaining_inputs/contract.json) · [技能说明](../skills/check_remaining_inputs/SKILL.md) · [controller](../src/tianji_agent/runtime/controller.py) · [task_ledger](../src/tianji_agent/runtime/task_ledger/policy.py)
 
 <a id="skill-bind_next_transfer"></a>
 
@@ -630,7 +630,7 @@ cuRobo 原生规划的三段都保留挂载并检查碰撞。Agent 只对开爪�
 
 Responses 在相邻的顺序搬运阶段之间显式声明此节点。图参数 `phase` 从 2 起。任务角色已绑定，上一阶段空手、无待验释放或剩余输入。核对已完成的责任和本实验逐件放置证据。全量任务还须确认来源已空。按先前阶段事件序号或已绑定的固定选择器生成 `$selected`，归档命中证据。不能取证时停止。它不采集、不运动，显式子图负责本次重新观测和规划。 下一阶段可以在同一有效帧上沿用身份、框和支撑关系，清除上一阶段的选件角色与来源清点。由已确认的交付顺序绑定目标，当前抓取几何仍须测量。
 
-[契约](../skills/bind_next_transfer/contract.json) · [阶段结算与动作检查](../src/tianji_agent/runtime/task_ledger.py) · [事件查询](../src/tianji_agent/memory/relations.py)
+[契约](../skills/bind_next_transfer/contract.json) · [阶段结算与动作检查](../src/tianji_agent/runtime/task_ledger/policy.py) · [事件查询](../src/tianji_agent/memory/relations.py)
 
 <a id="skill-verify_task_completion"></a>
 
@@ -642,7 +642,7 @@ Responses 在相邻的顺序搬运阶段之间显式声明此节点。图参数 
 
 合并任务规格、原件与产物谱系、原始取件来源、执行臂、到位开爪回执、数量与顺序。根任务成功出口另核验观测位到位证据。优先复用同一验收帧已经回答的任务条件。 复用验收答案须匹配控制代次、观测 ID 和回执中的请求哈希。复用附加条件还须匹配动作轮次、问题原文和对应对象。
 
-输出 `task_verified`。指定件数按不同永久 ID 计，清台须有本轮来源全覆盖且零余件，原位计数分支需核对原句授权、初帧计数和未搬动条件。有欠项、姿态未确认或证据版本不符时保留未完成项。 [契约](../skills/verify_task_completion/contract.json) · [技能说明](../skills/verify_task_completion/SKILL.md) · [controller](../src/tianji_agent/runtime/controller.py) · [task_ledger](../src/tianji_agent/runtime/task_ledger.py)
+输出 `task_verified`。指定件数按不同永久 ID 计，清台须有本轮来源全覆盖且零余件，原位计数分支需核对原句授权、初帧计数和未搬动条件。有欠项、姿态未确认或证据版本不符时保留未完成项。 [契约](../skills/verify_task_completion/contract.json) · [技能说明](../skills/verify_task_completion/SKILL.md) · [controller](../src/tianji_agent/runtime/controller.py) · [task_ledger](../src/tianji_agent/runtime/task_ledger/policy.py)
 
 <a id="processing"></a>
 

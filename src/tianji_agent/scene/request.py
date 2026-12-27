@@ -41,7 +41,7 @@ def build_scene_request(snapshot, target, *, settings, exclusion_state):
         if obj['id'] in current_ids and obj.get('cad') is None:
             current_object_obb(snapshot, obj)
     lifecycle.update(database_revision=snapshot['database_revision'],
-                     request_hash=snapshot['visual_identity']['evidence']['request_hash'])
+                     request_hash=snapshot['identity_binding']['request_hash'])
     views = {}
     coverage_views = {}
     stationary_capture = snapshot.get("stationary_capture")

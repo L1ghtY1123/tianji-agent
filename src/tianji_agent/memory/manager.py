@@ -1,11 +1,12 @@
 """One experiment's physical facts and their versioned collision projection."""
 from copy import deepcopy
 
-from .contracts import CollisionLifecycle, ObjectOperation, ObjectRetirement, ProductRegistration
+from .contracts import (
+    CollisionLifecycle, DeliveryObservation, ObjectOperation, ProductRegistration, RegistrationFrame,
+)
 from .database import ObjectDatabase
-from .deliveries import confirmed_deliveries, delivery_support
+from .deliveries import delivery_events
 from .measurements import GeometryState, collision_models, measurement_reference, observation_update, table_reference
-from .references import bound_identity_coverage_source
 from .objects import ObjectMemory, restored_object_record
 from .registration import ObjectRegistrar
 from .relations import ObjectHistory
@@ -73,107 +74,40 @@ class MemoryManager:
     def reference(self, entities=None):
         return self._database.reference(self.active_entities() if entities is None else entities)
 
-    def record_delivery_observation(self, capture, assignment, *, inventory, delivery_ids, expected_revision,
-                                    source, identity_source):
-        if ((assignment.get('observation_id'), assignment.get('generation')) != (capture['observation_id'], capture['generation'])
-                or not assignment.get('request_hash') or not source or not identity_source):
+    def record_delivery_observation(self, capture, review: DeliveryObservation, *, expected_revision):
+        if ((review.observation_id, review.generation) != (capture['observation_id'], capture['generation'])
+                or not review.request_hash or not review.source or not review.identity_source):
             raise ValueError('delivery_identity_frame_mismatch')
-        matches, removed = {}, set()
         with self._database.transaction():
             if self._database.revision != expected_revision:
                 raise ValueError('grounding_database_revision_changed')
-            entities = self.active_entities()
-            events = []
-            cameras = set()
-            frame = capture['observation_id']
-            proposals = {row.proposal_id: row for row in inventory if row.bbox}
-            for group in assignment['groups']:
-                identifier = group['history']
-                if identifier not in delivery_ids:
-                    continue
-                boxes = {proposals[key].camera_id: list(proposals[key].bbox) for key in group['proposals'] if key in proposals}
-                if not boxes:
-                    continue
-                if not boxes.keys() <= capture['views'].keys():
-                    raise ValueError('delivery_identity_requires_current_camera_box')
-                matches[identifier] = boxes
-                if entities[identifier].get('reference_observation_id') == frame:
-                    continue
-                camera = '3' if '3' in boxes else next(iter(boxes))
-                cameras.update(boxes)
-                proposal = {'source': identity_source, 'observation_id': frame,
-                    'generation': capture['generation'], 'boxes': boxes, 'group_id': group['group']}
-                changes = dict(reference_camera_id=camera, reference_observation_id=frame,
-                    bbox=boxes[camera], identity_source=proposal['source'], registration_basis=proposal['source'],
-                    visibility='visible', observation_id=frame, identity_request_hash=assignment['request_hash'],
-                    current_identity_proposal=proposal)
-                if group.get('position_changed'):
-                    changes.update(geometry_reference=None, current_region=None, confirmed_observation_id=None,
-                                   observed_support=None, transport_status='position_unconfirmed')
-                events.append((identifier, 'delivery-identity:' + frame, 'delivery_identity_observed', changes,
-                               {**proposal, 'entity_id': identifier, 'request_hash': assignment['request_hash']}))
-            departures = assignment.get('departures', ())
-            if departures:
-                delivered = confirmed_deliveries(entities)
-                seen = {g['history']: g for g in assignment['groups']}
-                for row in departures:
-                    key, camera = row['entity_id'], row['camera_id']
-                    if key not in delivered:
-                        # The same verified review can be consumed again by the next graph step.
-                        prior = self.objects.record(key).retirement
-                        if prior and prior.observation_id == frame and prior.request_hash == assignment['request_hash']:
-                            continue
-                        raise ValueError('departure_requires_confirmed_delivery')
-                    receipt = delivered.get(key)
-                    if not receipt or key in removed or key in seen or 'NO_BIND' in seen:
-                        raise ValueError('departure_identity_conflict')
-                    site = delivery_support(receipt)
-                    review = receipt['placement_observation']
-                    if (row['event'] not in {'carried_out', 'conveyed_out'} or not row['visible_evidence'].strip()
-                            or row['site_fully_visible_and_clear'] is not True or row['outside_workspace'] is not True
-                            or set(capture['views']) != {'1', '2', '3'} or camera not in capture['views']
-                            or receipt['generation'] != capture['generation'] or review['session_id'] != capture['session_id']
-                            or review['observation_id'] == frame or review['frame_time'] >= capture['views'][camera]['capture_time']
-                            or not any(p in proposals and proposals[p].camera_id == camera
-                                       for p in seen.get(site, {}).get('proposals', ()))):
-                        raise ValueError('departure_evidence_unconfirmed')
-                    proof = ObjectRetirement(entity_id=key, reason='removed', source=source,
-                        observation_id=frame, request_hash=assignment['request_hash'], action_id=receipt['release_feedback_id'])
-                    evidence = {**proof.model_dump(), **row, 'capture_time_s': capture['time'],
-                                'generation': capture['generation'], 'delivery_site_id': site,
-                                'delivery_receipt_id': receipt['receipt_id']}
-                    events.append((key, 'departure:' + frame, 'confirmed_departure',
-                        {'status': 'removed', 'retirement': proof.model_dump(), 'visibility': 'unseen',
-                         'current_region': None, 'observed_support': None, 'geometry_reference': None,
-                         'last_visibility_evidence': evidence}, evidence))
-                    removed.add(key)
-                    cameras.update(capture['views'])
+            events, cameras, matches, removed = delivery_events(capture, review, self.objects)
             if events:
                 self._database.store_capture(capture, cameras)
                 self._database.record_many(events)
         return matches, removed
 
-    def record_missing_inputs(self, capture, inventory, source_state):
-        missing = inventory['missing_previous_ids']
+    def record_missing_inputs(self, capture, missing, request_hash, source_state):
         if not missing:
             return
         evidence = {'observation_id': capture['observation_id'], 'generation': capture['generation'],
-                    'capture_time': capture['time'], 'request_hash': inventory['request_hash'],
+                    'capture_time': capture['time'], 'request_hash': request_hash,
                     'reason': 'known_input_missing_from_source_survey', 'source_state': source_state}
         with self._database.transaction():
             self._database.store_capture(capture)
             self._database.record_many([(identifier, 'source-unseen:' + capture['observation_id'], 'source_input_unseen',
                 {'visibility': 'unseen', 'last_visibility_evidence': evidence}, evidence) for identifier in missing])
 
-    def commit_grounding(self, capture, grounding, **scope):
-        registration = self._registrar.commit_grounding(capture, grounding, **scope)
+    def commit_grounding(self, capture, frame: RegistrationFrame, *, expected_revision, searched_ids=None):
+        registration = self._registrar.commit_grounding(capture, frame, expected_revision=expected_revision,
+                                                        searched_ids=searched_ids)
         self.objects.observation_id = capture['observation_id']
         return registration
 
     def commit_observation(self, capture, observation, *, run_id, step):
         if any(observation.get(k) != capture.get(k) for k in ('observation_id', 'generation')):
             raise ValueError('observation_commit_capture_mismatch')
-        if not bound_identity_coverage_source(observation):
+        if self._measurement_key(observation) is None:
             raise ValueError('scene_responses_evidence_required')
         update = observation_update(observation, self.objects.entities())
         proposed = deepcopy(self.objects)
@@ -235,16 +169,19 @@ class MemoryManager:
             return self._database.register_product(registration.event_key, registration.attributes)
 
     def _measurement_key(self, observation):
-        evidence = observation['visual_identity']['evidence']
+        identity = observation.get('identity_binding') or {}
+        if (not identity.get('request_hash') or not identity.get('association_digest')
+                or identity['observation_id'] != observation['observation_id']
+                or identity['generation'] != observation['generation']):
+            return None
         return (self.geometry.revision, observation['generation'], observation['observation_id'],
-                evidence['request_hash'], evidence['association_digest'])
+                identity['request_hash'], identity['association_digest'])
 
     def has_measurement(self, observation):
-        return (bound_identity_coverage_source(observation)
-                and self._measurement == self._measurement_key(observation)
+        return (self._measurement is not None and self._measurement == self._measurement_key(observation)
                 and self.objects.observation_id == observation['observation_id'])
 
-    def scene_input(self, observation):
+    def scene_input(self, observation, *, missing_evidence=None):
         """Use one committed revision for all obstacles. Only this exposure supplies pixels."""
         self.synchronize()
         if not self.has_measurement(observation):
@@ -260,7 +197,7 @@ class MemoryManager:
         if current_tables.keys() - {key for key in active if records[key]['kind'] == 'table'}:
             raise ValueError('collision_observation_table_mismatch')
         models = collision_models(records, self.geometry, frame=frame, generation=observation['generation'],
-                                  missing_evidence=observation['visual_identity'].get('missing_geometry'))
+                                  missing_evidence=missing_evidence)
         for key, source in models['geometry_sources'].items():
             source['mask_cameras'] = sorted(k for k, v in observation['views'].items() if key in v['identity_masks'])
             stored = records[key].get('geometry_reference')

@@ -50,7 +50,7 @@ def visual_support(observation, identifier, entities):
     if (not request or request != assignment.get('request_hash')
             or any(value is None or assignment.get(key) != value for key, value in frame.items())):
         unknown('visual_evidence_missing_or_stale')
-    from ..memory.references import bound_identity_coverage_source
+    from ..perception.instances.bindings import bound_identity_coverage_source
 
     coverage = observation.get('visual_identity', {}).get('identity_coverage') or {}
     accepted = coverage.get('accepted_entity_ids', ())

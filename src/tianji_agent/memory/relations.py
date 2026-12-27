@@ -5,7 +5,7 @@ A position identifies a place in an old exposure, never a live collision object.
 """
 import numpy as np
 
-from .head_relations import horizontal_image_position
+from ..geometry.projection import horizontal_image_position
 
 
 def _axis_value(fact, axis, camera):

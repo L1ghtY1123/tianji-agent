@@ -1,7 +1,8 @@
 """Measured visible surfaces and placement references shared by pick and place."""
 from ...perception.geometry.measured_regions import measured_mask_points
 from ...perception.geometry.observation_geometry import observed_object
-from ...perception.geometry.object_obb import box_corners, current_object_obb, require_published_obb
+from ...perception.geometry.object_obb import current_object_obb
+from ...geometry.collision import box_corners, require_published_obb
 from copy import deepcopy
 
 import numpy as np

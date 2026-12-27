@@ -15,7 +15,6 @@ from copy import deepcopy
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from ..perception.geometry.object_obb import current_object_obb, require_published_obb
 from ..robot.frames import TCP_FRAMES, TOOL_PROFILE, graspgen_tcp_binding, rigid_matrix
 from .settings import PlanningSettings
 from ..robot.errors import BUFFER_PLAYBACK_PERIOD_S, JOINT_FEEDBACK_TOLERANCE_DEG, joint_drift_within_limit, joint_feedback_matches
@@ -239,18 +238,10 @@ class Algorithms:
 
     def select_observed_target(self, scene, snapshot, target_id):
         target = self._target(snapshot, target_id)
-        result = self.request('/perception/update', {
+        return self.request('/perception/update', {
             'operation': 'select', 'exclusion_state': 'selected', 'target_id': target_id,
             'scene_token': scene['scene_token'], 'generation': snapshot['generation'],
             'selected_surface_world_m': np.asarray(target['points_world_m']).tolist()})
-        if (result.get('ok') is not True or result.get('target_id') != target_id
-                or target_id not in result.get('collision_object_ids', ())
-                or any(result.get(key) != snapshot[key] for key in ('observation_id', 'generation'))):
-            raise AlgorithmError('Target selection does not match the measured collision scene')
-        selected = {**scene, **result}
-        if target.get('cad') is None:
-            require_published_obb(selected, current_object_obb(snapshot, target))
-        return selected
 
     def build_scene(self, snapshot, target_id, *, planning_settings=None, exclusion_state="selected"):
         from ..scene.request import build_scene_request
@@ -259,25 +250,10 @@ class Algorithms:
         settings = PlanningSettings.model_validate(planning_settings or {}).model_dump()
         payload = build_scene_request(snapshot, target, settings=settings, exclusion_state=exclusion_state)
         result = self.request("/perception/build", payload)
-        lifecycle = payload['mapping_lifecycle']
-        workspace = result.get('mapping_diagnostics', {}).get('workspace_mapping', {})
-        if (result.get('unlisted_depth_policy') != 'head_depth_anonymous_tsdf_esdf'
-                or result.get('declared_geometry_ids') != payload['declared_geometry_ids']
-                or workspace.get('camera_ids') != ['3'] or workspace.get('integrated') is not True
-                or workspace.get('observation_id') != snapshot['observation_id']):
-            raise AlgorithmError('planner_did_not_confirm_declared_geometry_policy')
-        if (workspace.get('historical_cells_retained') is not False
-                or workspace.get('depth_filter') != 'robot_and_registered_models'
-                or not workspace.get('head_depth_pixels', {}).get('valid_in_workspace')):
-            raise AlgorithmError('return_geometry_unconfirmed', code='return_geometry_unconfirmed',
-                details={'observation_id': snapshot['observation_id'], 'head_depth_pixels': workspace.get('head_depth_pixels')})
-        if (result.get('ok') is not True or result.get('target_id') != (target_id or '')
-                or result.get('exclusion_state') != exclusion_state
-                or any(result.get(k) != snapshot[k] for k in ('generation', 'observation_id', 'mapping_world'))
-                or any(result.get(k) != lifecycle[k] for k in ('database_revision', 'request_hash'))):
-            raise AlgorithmError('collision_publication_source_mismatch')
         result.pop('tsdf_surfaces', None)
-        return {**result, 'target_id': target_id}
+        if result.get('target_id') == '':
+            result['target_id'] = None
+        return result
 
     def generate_grasps(self, snapshot, target_id, *, candidate_count=GRASPGEN_CANDIDATE_COUNT,
                         progress=None, cancelled=None):

@@ -9,6 +9,7 @@ from ..task_graph.registry import NoArguments
 from ..workcell.named_positions import TABLE_POSITION
 from . import transfer_skills as transfer
 from .placement_review import verify_placement
+from .scene_publication import publish_scene
 from .recovery_view import clear_obstructing_arm
 from .unpack_review import verify_unpack
 
@@ -101,7 +102,7 @@ def register_skills(controller):
     bind('identify_target', TargetArguments, partial(transfer.identify_target, controller))
     bind('identify_destination', DestinationArguments, partial(transfer.identify_destination, controller))
     bind('choose_arm', ArmArguments, partial(transfer.choose_arm, controller))
-    bind('update_scene', UpdateSceneArguments, controller.publish_scene)
+    bind('update_scene', UpdateSceneArguments, partial(publish_scene, controller))
     bind('generate_grasps', NoArguments, partial(transfer.generate_grasps, controller))
     bind('filter_grasp_poses', NoArguments, partial(transfer.filter_grasp_poses, controller))
     bind('plan_grasp', NoArguments, partial(transfer.plan_grasp, controller))

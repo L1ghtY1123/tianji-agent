@@ -2,9 +2,9 @@
 from collections import Counter
 from copy import deepcopy
 
-from ..workcell.unpack import valid_product_creation
-from ..task_graph.placement import ReleaseLedgerSnapshot
-from ..robot.transfer_receipts import valid_delivery_receipt
+from ...workcell.unpack import valid_product_creation
+from ...task_graph.placement import ReleaseLedgerSnapshot
+from ...robot.transfer_receipts import valid_delivery_receipt
 from .progress import TaskProgress, confirmed_task_source
 
 
@@ -150,6 +150,12 @@ class PolicyTaskProgress(TaskProgress):
         self.input_ids.append(root)
         record['root_input_id'] = root
         self.ledger_revision += 1
+
+    def record_survey(self, entities, observation_id, visible_ids, searched_ids, membership):
+        """Update only task obligations after physical observation commit."""
+        self.register_entities(entities)
+        self.observe(visible_ids, observation_id, searched_ids=searched_ids)
+        self.assess_observed_membership({k: v for k, v in membership.items() if k in self.records})
 
     def assess_observed_membership(self, judgments):
         """Keep sensing proposals separate from the graph's task confirmation."""
@@ -330,7 +336,7 @@ class PolicyTaskProgress(TaskProgress):
             return (valid_product_creation(proof, record.get('input_entity_id'), record.get('process_id'))
                     and all(actual[name] >= count for name, count in Counter(task.processing).items()))
         if task.destination_ref:
-            from ..workcell.named_positions import IN_BOX
+            from ...workcell.named_positions import IN_BOX
             if not valid_delivery_receipt(entry, identifier, record.get('destination_id'), record.get('release_feedback_id')):
                 return False
             if task.placement_position == IN_BOX and entry['source'] != 'bound_container_release':

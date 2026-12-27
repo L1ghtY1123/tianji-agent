@@ -1,5 +1,4 @@
 """A gravity-aligned oriented box fitted to calibrated, identity-bound measured surfaces."""
-from itertools import product
 
 import numpy as np
 from scipy.spatial import ConvexHull, QhullError
@@ -83,31 +82,3 @@ def valid_obb_cameras(source, record):
     primary = record.get('camera_id')
     return (source == 'single_view_depth_obb' and primary in ('1', '2', '3')
             and record.get('camera_ids', [primary]) == [primary])
-
-
-def box_corners(pose, size):
-    transform = rigid_matrix(pose)
-    dimensions = np.asarray(size, dtype=float)
-    if dimensions.shape != (3,) or not np.isfinite(dimensions).all() or np.any(dimensions <= 0):
-        raise ValueError("object_extent_requires_three_positive_dimensions")
-    local = np.asarray(list(product((-.5, .5), repeat=3))) * dimensions
-    return local @ transform[:3, :3].T + transform[:3, 3]
-
-
-def require_published_obb(scene, box):
-    """Verify the collision layer associated with this measured box before reuse."""
-    bounds = scene.get('collision_layer_bounds') or {}
-    identifier = box['instance_id']
-    layer = (bounds.get('layers') or {}).get('semantic_instance::' + identifier) or {}
-    corners = box_corners(box['T_world_obb'], box['dimensions_m'])
-    if (not scene.get('scene_token') or bounds.get('scene_token') != scene['scene_token']
-            or any(scene.get(k) != box[k] or bounds.get(k) != box[k] or layer.get(k) != box[k]
-                   for k in ('observation_id', 'generation'))
-            or layer.get('instance_id') != identifier or layer.get('enabled') is not True
-            or layer.get('kind') != 'cuboid' or layer.get('source') != 'published_cuboid_bounds'
-            or layer.get('geometry_source') != box['source'] or layer.get('camera_ids') != box['camera_ids']):
-        raise ValueError('object_obb_layer_unavailable:' + identifier)
-    for key, edge in (('minimum_world_m', corners.min(0)), ('maximum_world_m', corners.max(0))):
-        published = np.asarray(layer.get(key), dtype=float)
-        if published.shape != (3,) or not np.allclose(published, edge, rtol=0, atol=1e-6):
-            raise ValueError('object_obb_layer_unavailable:' + identifier)

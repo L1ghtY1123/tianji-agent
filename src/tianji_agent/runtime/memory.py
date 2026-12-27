@@ -3,7 +3,16 @@ from copy import deepcopy
 
 from ..memory.contracts import GeometryMeasurement, GeometryObservation
 from ..memory.measurements import measured_position
+from ..perception.instances.bindings import measurement_identity
 from ..perception.geometry.observation_geometry import current_table_measurements
+
+
+def record_object_observation(memory, measurements, capture, observation, *, run_id, step):
+    observation['identity_binding'] = measurement_identity(observation)
+    measured = geometry_update(observation)
+    visible_ids = memory.commit_observation(capture, observation, run_id=run_id, step=step)
+    measurements.update(measured.measurements)
+    return visible_ids
 
 
 def geometry_update(observation):

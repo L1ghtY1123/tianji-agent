@@ -1,9 +1,9 @@
 """Published collision scene and its source, version and validity state."""
 from copy import deepcopy
 
-from ..scene.objects import matches_geometry
+from ..algorithm_clients.errors import AlgorithmError
+from ..geometry.collision import matches_geometry, require_published_obb
 from .contracts import CollisionSnapshot
-from .references import bound_identity_coverage_source
 
 
 class SpatialMemory:
@@ -74,7 +74,7 @@ class SpatialMemory:
         entities = scene.get('object_layers', {}).get('entities', {})
         return bool(self.motion_scene_ready(observation.get('generation'))
                     and scene.get('request_hash')
-                    and scene['request_hash'] == observation.get('visual_identity', {}).get('evidence', {}).get('request_hash')
+                    and scene['request_hash'] == observation.get('identity_binding', {}).get('request_hash')
                     and scene.get('mapping_world') == observation.get('mapping_world')
                     and scene.get('observation_id') == observation.get('observation_id')
                     and scene.get('mapping_strategy', {}).get('requested_scope') == 'global'
@@ -99,7 +99,7 @@ class SpatialMemory:
     def mapping_operation(self, observation, *, exclusion_state, target_id):
         """Choose the service operation from the bound measurement, never from a graph hint."""
         scene = self._scene
-        if not bound_identity_coverage_source(observation):
+        if not observation.get('identity_binding', {}).get('request_hash'):
             raise ValueError('scene_responses_evidence_required')
         world = observation.get('mapping_world')
         if not world or not all(world.get(key) for key in
@@ -143,7 +143,7 @@ class SpatialMemory:
         bounds = scene.get('collision_layer_bounds', {})
         if (any(bounds.get(key) != scene[key] for key in ('scene_token', 'observation_id', 'generation'))
                 or scene.get('database_revision') != source_revision
-                or scene.get('request_hash') != observation['visual_identity']['evidence']['request_hash']):
+                or scene.get('request_hash') != observation['identity_binding']['request_hash']):
             raise ValueError('collision_publication_source_mismatch')
         coverage = scene.get('coverage', {})
         layers = bounds.get('layers', {})
@@ -158,7 +158,7 @@ class SpatialMemory:
         expected = {'semantic_instance::' + key: key for key in required}
         expected.update({'semantic_table::' + key: key for key in tables})
         active = set(scene.get('collision_object_ids', ()))
-        if (set(scene.get('declared_geometry_ids', ())) != required
+        if (scene.get('declared_geometry_ids') != sorted(required)
                 or set(published['required_entity_ids']) != required
                 or set(published['retired_entity_ids']) != set(lifecycle['retired_entity_ids'])
                 or set(published['lost_entity_ids']) != set(lifecycle['lost_entity_ids'])
@@ -184,10 +184,17 @@ class SpatialMemory:
                     stale.add(key)
         head = layers.get('workspace_environment', {})
         mapping = scene.get('mapping_diagnostics', {}).get('workspace_mapping', {})
-        workspace = (mapping.get('observation_id') == observation['observation_id']
-                     and mapping.get('camera_ids') == ['3'] and mapping.get('integrated') is True
-                     and mapping.get('historical_cells_retained') is False
-                     and head.get('enabled') is True and head.get('kind') == 'voxel'
+        if (scene.get('unlisted_depth_policy') != 'head_depth_anonymous_tsdf_esdf'
+                or mapping.get('observation_id') != observation['observation_id']
+                or mapping.get('camera_ids') != ['3'] or mapping.get('integrated') is not True):
+            raise AlgorithmError('planner_did_not_confirm_declared_geometry_policy')
+        if (mapping.get('historical_cells_retained') is not False
+                or mapping.get('depth_filter') != 'robot_and_registered_models'
+                or mapping.get('esdf_update') != 'recompute_from_current_head_tsdf'
+                or not mapping.get('head_depth_pixels', {}).get('valid_in_workspace')):
+            raise AlgorithmError('return_geometry_unconfirmed', code='return_geometry_unconfirmed',
+                details={'observation_id': observation['observation_id'], 'head_depth_pixels': mapping.get('head_depth_pixels')})
+        workspace = (head.get('enabled') is True and head.get('kind') == 'voxel'
                      and head.get('geometry_source') == 'workspace_tsdf_esdf'
                      and head.get('camera_ids') == ['3']
                      and head.get('observation_id') == observation['observation_id']
@@ -212,7 +219,8 @@ class SpatialMemory:
         revision = observation['database_revision']
         if revision != self._database_revision:
             raise ValueError('collision_database_revision_changed')
-        if (scene.get('observation_id') != observation['observation_id']
+        if (scene.get('ok') is not True or 'target_id' not in scene
+                or scene.get('observation_id') != observation['observation_id']
                 or scene.get('generation') != observation['generation'] or not scene.get('scene_token')
                 or scene.get('mapping_world') != observation['mapping_world']
                 or scene.get('exclusion_state') != ('selected' if target_id else 'observation')
@@ -231,7 +239,12 @@ class SpatialMemory:
         coverage = self._verified_coverage(scene, observation, source_revision=source_revision)
         if not coverage['objects_complete']:
             return coverage
-        self._scene = deepcopy(scene)
+        if target_id:
+            target = next(obj for obj in observation['geometry_objects'] if obj['id'] == target_id)
+            if target.get('obb'):
+                require_published_obb(scene, target['obb'])
+        # A selection reply updates the binding and keeps the original sensor diagnostics.
+        self._scene = deepcopy(scene if source_token is None else {**self._scene, **scene})
         self._scene.update(coverage=coverage, validated_database_revision=revision)
         self._invalidated_ids.clear()
         self._refresh_required = False

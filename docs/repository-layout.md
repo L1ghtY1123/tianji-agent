@@ -55,14 +55,16 @@ Ubuntu 原有历史材料保存在 ~/.local/share/tianji-agent/archives/layout-2
 | `src/tianji_agent/orchestration/` | 任务路由、固化图绑定、Responses 在线编排和视觉判断。 |
 | `src/tianji_agent/perception/` | 串联相机观测、分割、测量与证据有效性。 |
 | `src/tianji_agent/perception/geometry/` | 深度投影、机器人剔除、物体表面、料盒和支撑平面。 |
-| `src/tianji_agent/perception/instances/` | 三相机候选、实例分组、视觉身份和掩膜标注。 |
+| `src/tianji_agent/perception/instances/` | 候选、分组、身份、观察顺序和测量归属。此处把 Responses 协议转换为物理登记输入。 |
+| `src/tianji_agent/geometry/` | 无状态的投影与碰撞图层几何核对，感知、规划与记忆共享。 |
 | `src/tianji_agent/planning/` | 编排抓放规划，处理轨迹、规划设置和可达性。 |
 | `src/tianji_agent/planning/grasp/` | 抓姿生成结果、角度限制和夹爪接触几何。 |
 | `src/tianji_agent/planning/place/` | 容器和桌面释放、支撑面、空间关系及目标姿态计算。 |
 | `src/tianji_agent/robot/` | 与 tianji_base 通信、关节反馈、夹爪与坐标系。 |
 | `src/tianji_agent/robot_skills/` | 执行观测、抓放、回位、拆包及验收。 |
-| `src/tianji_agent/runtime/` | 执行任务图、处理动作回执、调度失败恢复并维护本件任务进度。 |
-| `src/tianji_agent/scene/` | 构建、合并并传输避障碰撞场景。 |
+| `src/tianji_agent/runtime/` | 执行任务图、处理动作回执、调度恢复。场景发布与归档在 `scene_publication.py`。 |
+| `src/tianji_agent/runtime/task_ledger/` | 按当前任务记录责任、顺序、回执和阶段结算。 |
+| `src/tianji_agent/scene/` | 准备碰撞场景请求和传输数据。场景有效性由物理记忆中的空间记忆统一核验。 |
 | `src/tianji_agent/task_graph/` | 任务图结构、技能注册、前提和结果校验。 |
 | `src/tianji_agent/workcell/` | 读取工位、命名位置与拆包配置。 |
 

@@ -5,7 +5,7 @@ from itertools import product
 import numpy as np
 from scipy.spatial import ConvexHull
 
-from ...perception.geometry.object_obb import box_corners
+from ...geometry.collision import box_corners
 from ...perception.geometry.observation_geometry import observed_object
 from .zone import placement_frames
 from ...perception.geometry.support_geometry import _shape_vertices, registered_cad_bounds

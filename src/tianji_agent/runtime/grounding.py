@@ -4,9 +4,9 @@ import time
 from copy import deepcopy
 
 from ..memory.deliveries import confirmed_deliveries, delivery_support
-from ..memory.references import association_digest
-from ..memory.registration import identity_provenance
-from ..memory.head_relations import current_spatial_order
+from ..perception.instances.bindings import association_digest
+from ..perception.instances.registration import delivery_observation, identity_provenance, registration_frame
+from ..perception.instances.head_relations import current_spatial_order
 from ..perception.instances.identity import group_bound_surfaces
 from ..robot.contracts import RobotFeedbackUnavailable
 from ..robot_skills.observation import capture_reuse_rejection, stationary_capture_reference
@@ -511,10 +511,8 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             if assignment.get('purpose') not in {'compile_task', 'initial_scene', 'locate_and_assign_instances',
                                                    'scene_identity_and_roles', 'verify_unpacking'}:
                 raise ValueError('delivery_identity_frame_mismatch')
-            matches, removed = controller.memory.record_delivery_observation(capture, assignment,
-                source='openai_responses', identity_source='responses_scene_assignment',
-                inventory=initial_inventory if first_frame else current_inventory, delivery_ids=delivery_ids,
-                expected_revision=revision)
+            delivery = delivery_observation(assignment, initial_inventory if first_frame else current_inventory, delivery_ids)
+            matches, removed = controller.memory.record_delivery_observation(capture, delivery, expected_revision=revision)
             revision = controller.memory.revision
             for identifier in removed:
                 history.pop(identifier)
@@ -573,7 +571,8 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
                 evidence = collection_census(plan.task, assignment, target_refs, completed=delivered,
                     previous_refs={} if first_frame else grounded_refs)
             except DiagnosticError as error:
-                controller.memory.record_missing_inputs(capture, error.details, assignment['source_state'])
+                controller.memory.record_missing_inputs(capture, error.details['missing_previous_ids'],
+                    error.details['request_hash'], assignment['source_state'])
                 raise
             controller.emit('collection_census', '本地核对来源数量与物体分组', evidence)
         # A census needs visual evidence, not pickup depth, segmentation or a new target binding.
@@ -629,9 +628,12 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
         if controller.experiment is not None and capture['observation_id'] == origin['observation_id']:
             from ..perception.instances.observation_labels import boxed_mask_preview
             controller.record_annotation(*boxed_mask_preview(capture, result.observation, initial_inventory))
-        registration = controller.memory.commit_grounding(capture, result, expected_revision=revision,
-            searched_ids=searched_ids,
-            inventory=initial_inventory if first_frame else ())
+        identities = registration_frame(capture, result, initial_inventory if first_frame else ())
+        registration = controller.memory.commit_grounding(capture, identities, expected_revision=revision,
+                                                         searched_ids=searched_ids)
+        registration.update(unresolved_candidates=result.evidence['scene'].get('unresolved_groups', []),
+                            missing_tracks=result.evidence['scene'].get('missing_tracks', []),
+                            coverage=result.observation.coverage)
         if registration.get('searched_ids') is not None:
             registration['searched_ids'] = set(registration['searched_ids']) | set(registration['group_ids'].values())
         context['registered_capture'] = capture

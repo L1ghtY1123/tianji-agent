@@ -267,8 +267,6 @@ class ObjectDatabase:
                     for view_id, box in proposal.get('boxes', {}).items():
                         if view_id in views:
                             views[view_id]['bbox'] = list(box)
-                            views[view_id]['box_source'] = ('responses_instance_box' if proposal.get('source') == 'responses_scene_assignment'
-                                                            else 'confirmed_instance_mask_bounds')
                 for view in views.values():
                     view['scope_source'] = 'full_stored_camera_frame'
                 references[identifier]['views'] = views
@@ -346,6 +344,8 @@ class ObjectDatabase:
             raise ValueError('objects_creation_key_required')
         if not isinstance(entity, dict) or 'id' in entity or 'history' in entity:
             raise ValueError('objects_entity_attributes_required')
+        if entity.get('status') == 'consumed':
+            raise ValueError('consumption_requires_product_registration')
         state = ObjectRecord.model_validate({'id': '1', **entity}).model_dump(
             mode='json', exclude={'id'}, exclude_none=True)
         encoded = json.dumps(entity, ensure_ascii=False, sort_keys=True, allow_nan=False)
@@ -372,6 +372,8 @@ class ObjectDatabase:
             raise ValueError('objects_creation_key_required')
         if not isinstance(attributes, dict) or {'id', 'history'} & attributes.keys():
             raise ValueError('objects_entity_attributes_required')
+        if attributes.get('status', 'active') != 'active':
+            raise ValueError('processing_output_requires_active_instance')
         ObjectRecord.model_validate({'id': '1', **attributes})
         encoded = json.dumps(attributes, ensure_ascii=False, sort_keys=True, allow_nan=False)
         if attributes.get('creation_evidence', {}).get('localization') and reference_masks is None:
@@ -426,7 +428,7 @@ class ObjectDatabase:
             for entity_id, entity in memory.entities().items():
                 state = ObjectRecord.model_validate(entity).model_dump(mode='json', exclude={'id'})
                 events.append((entity_id, creation_key, 'processing_result', state, product.creation_evidence))
-            self._record_events(connection, events)
+            self._record_events(connection, events, consumed_input=source_id)
             return memory.entities()[identifier]
 
     def record_many(self, events):
@@ -445,7 +447,7 @@ class ObjectDatabase:
             payload['state'] = json.loads(anchor['payload_json'])['state']
         return payload
 
-    def _record_events(self, connection, events):
+    def _record_events(self, connection, events, *, consumed_input=None):
         for identifier, event_key, kind, state, evidence in events:
             if not isinstance(event_key, str) or not event_key.strip() or not isinstance(kind, str) or not kind.strip():
                 raise ValueError('objects_event_key_and_kind_required')
@@ -474,6 +476,8 @@ class ObjectDatabase:
                     or state.get('tracking_loss', previous.tracking_loss) != previous.tracking_loss):
                 raise ValueError('lost_instance_cannot_be_reactivated')
             updated = ObjectRecord.model_validate(previous.model_dump() | state)
+            if updated.status == 'consumed' and previous.status != 'consumed' and previous.id != consumed_input:
+                raise ValueError('consumption_requires_product_registration')
             if previous.status == 'removed' and (updated.status != 'removed' or updated.retirement != previous.retirement):
                 raise ValueError('removed_instance_cannot_be_reactivated')
             if previous.status == 'consumed' and (updated.status != 'consumed' or updated.retirement != previous.retirement

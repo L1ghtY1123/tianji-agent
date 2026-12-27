@@ -38,7 +38,7 @@ flowchart TD
 |---|---|---|
 | [图](../../src/tianji_agent/runtime/native_graph.py) | 选择后继，控制次数，追踪等待验证的效果 | 不从空队列推断完成，不直接操作设备 |
 | [技能](../../src/tianji_agent/task_graph/registry.py) | 每个名字对应一份契约、一种参数类型、一个处理入口 | 共享运行上下文，按契约消费事实。入口不按继承顺序逐个试运行 |
-| [任务进度](../../src/tianji_agent/runtime/task_ledger.py) | 当前任务的领取、交付、数量、顺序与验收责任 | 不把编排状态写进实体库 |
+| [任务进度](../../src/tianji_agent/runtime/task_ledger/policy.py) | 当前任务的领取、交付、数量、顺序与验收责任 | 不把编排状态写进实体库 |
 | [感知](../../src/tianji_agent/perception/) | 掩码、测量、坐标转换 | 身份与支撑由当帧视觉证据确定。拒绝用桌高猜归属 |
 | [记忆](../../src/tianji_agent/memory/manager.py) | 事务、版本、查询、实体状态与空间投影 | 不调用模型，不安排动作，不导入运行控制器 |
 | [场景](../../src/tianji_agent/scene/request.py)与[规划](../../src/tianji_agent/planning/services.py) | 分别构造请求和传输数据 | 服务端只消费请求，不回读 Agent 文件或实验库 |
@@ -318,3 +318,30 @@ flowchart LR
 ### 如何判断一个步骤是否真的完成
 
 同一次调用要能追到触发原因、图节点、前提证据、处理结果、即时效果和待验收项。例如 `execute_grasp` 完成抬升后，`holding_target` 仍待 `verify_grasp` 确认。`execute_place` 与 `verify_release` 不能替代视觉验放。`vla_unpack` 核实停机后，不能先登记产物再补验。终止任务用 `task_failure`，技能异常用带调用 ID 的 `skill_error`。
+
+## 仓库分层与提交边界
+
+| 入口 | 所有权 | 输出 |
+|---|---|---|
+| [感知适配](../../src/tianji_agent/perception/instances/registration.py) 与 [归属证据](../../src/tianji_agent/perception/instances/bindings.py) | 解释 Responses 身份分组、当前框、候选、支撑关系和请求来源 | 本帧实例登记、交付观测与测量绑定 |
+| [实例登记](../../src/tianji_agent/memory/registration.py) | 核对物理状态和库版本，在事务内分配永久 ID、写入测量和历史 | 已提交实体和分组对应的永久 ID |
+| [任务账本](../../src/tianji_agent/runtime/task_ledger/) | 读取身份、动作回执和任务范围，记录选择及完成责任 | 任务阶段、余件和完成判断 |
+| [场景发布技能](../../src/tianji_agent/runtime/scene_publication.py) | 固定输入、申请建图或选定目标、取得回包、归档 | 本次发布证据 |
+| [空间记忆](../../src/tianji_agent/memory/spatial.py) | 统一验证新建、目标绑定和复用的版本、场景令牌、图层与头部深度来源 | 场景可用性及已核验的实体 ID |
+| [共享几何](../../src/tianji_agent/geometry/) | 只计算投影、几何边界和位姿一致性 | 数值或核对结果 |
+
+完整观测独立提交物理记忆。没有任务账本时，合法观测仍可提交。回位测量只更新物理事实。普通观测在提交后按需更新任务账本。任务结算不改变碰撞清单。登记产物与消耗输入在同一事务内完成。普通写入无法通过只改状态移除加工输入。
+
+```mermaid
+flowchart LR
+    V[Responses 与三路观测] --> A[感知适配]
+    A --> M[物理记忆与 SQLite]
+    M -->|已提交身份与回执| L[任务账本]
+    M -->|同一版本的完整实体清单| U[update_scene]
+    H[当前头部深度] --> U
+    U --> C[cuRobo]
+    C -->|候选场景| S[空间记忆核验]
+    S -->|令牌和通过核验的覆盖| P[规划与执行]
+```
+
+在仓库根目录运行 `python3 scripts/diagnostics/check_layers.py`。检查器解析 Python 导入并报告包级循环及关键越层引用。运行时仍需核对每个物理回执和当前帧。

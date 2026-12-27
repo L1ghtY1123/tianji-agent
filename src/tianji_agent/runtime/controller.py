@@ -14,11 +14,11 @@ from ..orchestration.schema import (
     skill_catalog,
 )
 from ..orchestration.compilation_memory import CompilationMemory
-from ..planning.observation_motion import observation_poses, source_view_evidence
+from ..planning.observation_motion import observation_poses
 from ..workcell.named_positions import task1_phases
 from ..planning.timing import measured, timed_stage
 from ..task_graph.decisions import ChoiceRequest, GraphDecisionRequest, GraphDecisionResult, JudgmentRequest
-from ..memory.references import bound_identity_coverage_source
+from ..perception.instances.bindings import bound_identity_coverage_source
 from ..memory.manager import MemoryManager
 from ..perception.geometry.observation_geometry import observed_object
 from ..perception.geometry.object_surface import require_grasp_surface
@@ -37,6 +37,7 @@ from .native_graph import NativeGraphExecutor
 from .placement import discard_pose_request, invalidate_placement
 from .support import check_task_source
 from .task_ledger import PolicyTaskProgress
+from .scene_publication import finish_publication, publication_evidence, scene_inputs
 
 
 class PolicyController(RobotOperations, ProcessingSkills, Runner):
@@ -343,9 +344,10 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
             before.update(evaluate(self, context, ('recovery_bound',)))
             facts = {**facts, 'recovery_bound': before['recovery_bound']}
         inputs, input_error = context, None
-        if 'scene_update_input' in before and all(before.values()):
+        publication = 'scene_update_input' in before
+        if publication and all(before.values()):
             try:
-                inputs = self._scene_inputs(context, bind_target=(arguments or {}).get('bind_target', False))
+                inputs = scene_inputs(self, context, bind_target=(arguments or {}).get('bind_target', False))
             except (ValueError, RuntimeError) as error:
                 # Record a blocked input without hiding the original ID and measurement failure.
                 before['scene_update_input'] = False
@@ -369,10 +371,8 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
                 context['capture_authority'] = name
             result = await self.registry.execute(name, facts, inputs, arguments)
             termination = 'returned'
-            if name == 'update_scene':
-                self._check_mapping_frame(context, inputs['observation'], inputs['target_id'])
-                snapshot = result.pop('collision_snapshot', None)
-                scene_evidence = result.pop('scene_evidence', None)
+            if publication:
+                archive = publication_evidence(self, context, inputs, result)
             status = result_status(result)
             if status in {'success', 'empty'} and status not in contract.outcomes:
                 raise DiagnosticError('undeclared_skill_outcome', {'skill': name, 'status': status})
@@ -388,17 +388,13 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
                           'details': {'unconfirmed': unverified, 'execution_result': result}}
             if status not in {'failure', 'unknown'}:
                 self.check_generation()
-            if name == 'update_scene':
+            if publication:
                 if status == 'success':
-                    from .memory import freeze_scene_observation
-
-                    self.archive_scene(result, scene_evidence, snapshot)
-                    self.state['scene_evidence'] = scene_evidence
-                    context['scene_observation'] = freeze_scene_observation(context['observation'])
+                    finish_publication(self, context, result, archive)
                 else:
                     self.memory.collision.invalidate()
         except (Exception, asyncio.CancelledError) as error:
-            if name == 'update_scene' and before.get('no_held_target'):
+            if publication and before.get('no_held_target'):
                 self.memory.collision.invalidate()
             if name == 'observe_scene':
                 invalidate_placement(self, context, zone=True)
@@ -468,15 +464,6 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
         return result, {key: checked for key, checked in after.items() if key not in contract.verify_by}
 
     @measured('memory_checkpoint')
-    def record_object_observation(self, context, observation):
-        from .memory import geometry_update
-
-        measured = geometry_update(observation)
-        visible_ids = self.memory.commit_observation(context['latest_capture'], observation,
-                                                     run_id=self.run_id, step=self.state['current_step'])
-        self.geometry_measurements.update(measured.measurements)
-        return visible_ids
-
     async def _route_task(self):
         graphs = fixed_graphs()
         self.judgments.audit, done = self.visual_audit_sink()
@@ -779,14 +766,6 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
                 or context.get('capture_epochs', {}).get(frame) != self.observation_epoch):
             raise ValueError('collision_mapping_capture_stale')
 
-    def _check_mapping_frame(self, context, observation, target_id):
-        self._check_capture_frame(context, observation)
-        if (observation['observation_id'] != context['observation'].get('observation_id')
-                or not self.memory.has_measurement(context['observation'])):
-            raise ValueError('scene_requires_committed_responses_observation')
-        if target_id and target_id != self.state.get('target_id'):
-            raise ValueError('collision_selection_target_changed')
-
     def _check_handoff(self, context, frame):
         view = context.get('delivery_view') or {}
         if not view and not context.get('pending_transfer'):
@@ -1004,20 +983,6 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
             if order:
                 self._require_pickup_surface(measured, order[0])
         return measured
-
-    def _scene_inputs(self, context, *, bind_target):
-        """Resolve one snapshot for the entire call. The publisher receives no task or handoff state."""
-        from ..scene.request import require_resolved_identity
-
-        measured = context['observation']
-        target = self.state['target_id'] if bind_target else None
-        self._check_mapping_frame(context, measured, target)
-        if bind_target and not source_view_evidence(measured, observed_object(measured, target))['views_ready']:
-            raise ValueError('current_target_geometry_required')
-        observation = self.memory.scene_input(measured)
-        require_resolved_identity(observation)
-        return {'observation': observation, 'target_id': target,
-                'planning_settings': context['planning_settings']}
 
     async def _move_to_observe(self, context, *, viewpoint):
         result = {**await self.move_to_observe(context), 'viewpoint': viewpoint}
