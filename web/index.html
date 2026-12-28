@@ -85,7 +85,7 @@
         <section id="error-banner" class="error-banner" role="alert" hidden><div class="error-heading"><span id="error-message"></span><button id="dismiss-error" type="button" aria-label="关闭错误提示">×</button></div><details id="error-disclosure"><summary>查看详情</summary><pre id="error-details"></pre></details></section>
         <div class="trace-scroll">
           <section id="experiment-result" class="experiment-result" hidden><p id="experiment-status" role="status"></p><a id="experiment-replay" href="#replay">查看本次实验</a></section>
-          <div class="run-facts"><span>任务 <b id="task-value">—</b></span><span>源物体 <b id="target-value">—</b></span><span>物料盒 <b id="destination-value">—</b></span><span>机械臂 <b id="arm-value">—</b></span></div>
+          <div class="archive-facts"><span>任务 <b id="task-value">—</b></span><span>源物体 <b id="target-value">—</b></span><span>物料盒 <b id="destination-value">—</b></span><span>机械臂 <b id="arm-value">—</b></span></div>
           <section id="run-details" class="run-details" aria-label="当前任务步骤与错误" hidden>
             <strong id="run-step"></strong><p id="run-step-timing" hidden></p><p id="run-candidate" hidden></p>
             <p id="run-last-error" class="run-warning" hidden></p><div id="run-failure" class="run-failure" role="alert" hidden></div>
@@ -233,11 +233,11 @@
     <div id="replay-page-error" data-id="page-error" class="notice error" role="alert" hidden></div>
     <div id="replay-page-notice" data-id="page-notice" class="notice" role="status" hidden></div>
     <main class="replay-workspace">
-      <aside class="experiment-sidebar panel" aria-label="实验列表">
-        <div class="section-heading"><h2>实验室</h2><button id="replay-refresh-list" data-id="refresh-list" class="button">刷新</button></div>
+      <button class="button library-toggle" data-id="library-toggle" aria-expanded="false" aria-controls="replay-library">实验列表</button>
+      <aside id="replay-library" class="experiment-sidebar panel" aria-label="实验列表">
+        <div class="section-heading"><h2>实验记录</h2><button id="replay-refresh-list" data-id="refresh-list" class="button">刷新</button></div>
         <nav class="lab-folders" data-id="experiment-folders" aria-label="实验文件夹"></nav>
-        <label class="search-label" for="replay-experiment-search">搜索实验名、时间或指令</label>
-        <input id="replay-experiment-search" data-id="experiment-search" type="search" placeholder="筛选实验…" />
+        <input id="replay-experiment-search" data-id="experiment-search" type="search" aria-label="搜索实验名、时间或指令" placeholder="搜索实验名、时间或指令" />
         <p id="replay-experiment-count" data-id="experiment-count" class="muted" aria-live="polite">正在读取实验…</p>
         <details class="archive-batch"><summary>批量管理</summary><div class="experiment-selection">
           <label class="select-experiments"><input id="replay-select-all-experiments" data-id="select-all-experiments" type="checkbox" />全选筛选结果</label>
@@ -250,14 +250,21 @@
       <section class="replay-main">
         <div id="replay-empty-selection" data-id="empty-selection" class="panel empty-state"><h2>选择一条实验记录</h2><p>查看同步视频、实际执行顺序与原始数据。</p></div>
         <div id="replay-experiment-content" data-id="experiment-content" hidden>
-          <section class="experiment-summary panel">
-            <div class="section-heading"><h2 id="replay-experiment-title" data-id="experiment-title">实验</h2><span id="replay-retention-badge" data-id="retention-badge" class="badge"></span></div>
-            <details class="instruction-source"><summary>完整任务指令</summary><p id="replay-experiment-instruction" data-id="experiment-instruction"></p></details>
-            <p class="lab-storage-name" data-id="archive-path"></p>
-            <p id="replay-experiment-meta" data-id="experiment-meta" class="muted"></p>
-            <div id="replay-replay-metrics" data-id="replay-metrics" class="replay-metrics"></div>
+          <section class="experiment-summary">
+            <div class="archive-heading">
+              <h2 id="replay-experiment-title" data-id="experiment-title">实验</h2>
+              <span data-id="run-outcome"></span>
+              <span id="replay-retention-badge" data-id="retention-badge" hidden></span>
+            </div>
+            <div class="archive-facts">
+              <span id="replay-experiment-meta" data-id="experiment-meta"></span>
+              <strong data-id="run-time"></strong>
+              <span data-id="run-calls"></span>
+            </div>
+            <details class="instruction-source"><summary>任务指令</summary><p id="replay-experiment-instruction" data-id="experiment-instruction"></p></details>
             <div id="replay-experiment-errors" data-id="experiment-errors" class="inline-error" hidden></div>
-            <details class="archive-management"><summary>实验管理与下载</summary>
+            <details class="archive-management"><summary>管理与下载</summary>
+            <p class="lab-storage-name" data-id="archive-path"></p>
             <form id="replay-rename-form" data-id="rename-form" class="name-form"><label for="replay-experiment-name">实验中文名</label><input id="replay-experiment-name" data-id="experiment-name" maxlength="120" placeholder="未命名实验" /><label for="replay-save-folder">保存到</label><select id="replay-save-folder" data-id="save-folder"></select><button id="replay-save-experiment" data-id="save-experiment" class="button primary" type="submit">保存名称</button><button id="replay-discard-experiment" data-id="discard-experiment" class="button danger" type="button" hidden>删除实验</button></form>
             <div class="export-links"><a id="replay-review-export" data-id="review-export" class="button" download>下载审阅包</a><a id="replay-full-export" data-id="full-export" class="button" download>下载完整包</a><span class="muted">审阅包包含视频与结构化记录，完整包另含深度、掩码、点云和轨迹数组。</span></div>
             </details>
@@ -273,34 +280,41 @@
               <button id="replay-tab-attachment" data-id="tab-attachment" role="tab" aria-controls="replay-view-attachment" aria-selected="false" data-view="attachment" tabindex="-1">Attachment</button>
               <button id="replay-tab-data" data-id="tab-data" role="tab" aria-controls="replay-view-data" aria-selected="false" data-view="data" tabindex="-1">原始数据</button>
             </div>
-            <div id="replay-replay-timeline" data-id="replay-timeline" class="timeline">
-              <div class="timeline-actions"><button id="replay-play-pause" data-id="play-pause" class="button" disabled>播放</button><output id="replay-playback-time" data-id="playback-time" aria-label="当前任务时间">00:00:00.000</output><span class="muted">/</span><output id="replay-playback-duration" data-id="playback-duration">00:00:00.000</output><label class="speed-label">速度 <select id="replay-playback-speed" data-id="playback-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label></div>
-              <input id="replay-playback-seek" data-id="playback-seek" type="range" min="0" max="0" step="0.001" value="0" aria-label="任务时间轴（秒）" />
-              <p id="replay-video-status" data-id="video-status" class="muted" role="status"></p>
-            </div>
             <section id="replay-view-video" data-id="view-video" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-video">
-              <div class="video-grid">
-                <figure class="video-card" hidden><figcaption><strong>外部视角</strong><span id="replay-overview-time" data-id="overview-time" class="video-time">00:00:00.000</span></figcaption><div class="video-frame"><video id="replay-overview-video" data-id="overview-video" preload="auto" muted playsinline aria-label="外部视角录制视频"></video><p id="replay-overview-video-message" data-id="overview-video-message" class="video-message">尚未载入视频</p></div><p id="replay-overview-video-status" data-id="overview-video-status" class="muted"></p></figure>
-                <figure class="video-card" hidden><figcaption><strong>头部相机</strong><span id="replay-head-time" data-id="head-time" class="video-time">00:00:00.000</span></figcaption><div class="video-frame"><video id="replay-head-video" data-id="head-video" preload="auto" muted playsinline aria-label="头部相机录制视频"></video><p id="replay-head-video-message" data-id="head-video-message" class="video-message">尚未载入视频</p></div><p id="replay-head-video-status" data-id="head-video-status" class="muted"></p></figure>
-                <figure class="video-card" hidden><figcaption><strong>左腕相机</strong><span id="replay-left_wrist-time" data-id="left_wrist-time" class="video-time">00:00:00.000</span></figcaption><div class="video-frame"><video id="replay-left_wrist-video" data-id="left_wrist-video" preload="auto" muted playsinline aria-label="左腕相机录制视频"></video><p id="replay-left_wrist-video-message" data-id="left_wrist-video-message" class="video-message">尚未载入视频</p></div><p id="replay-left_wrist-video-status" data-id="left_wrist-video-status" class="muted"></p></figure>
-                <figure class="video-card" hidden><figcaption><strong>右腕相机</strong><span id="replay-right_wrist-time" data-id="right_wrist-time" class="video-time">00:00:00.000</span></figcaption><div class="video-frame"><video id="replay-right_wrist-video" data-id="right_wrist-video" preload="auto" muted playsinline aria-label="右腕相机录制视频"></video><p id="replay-right_wrist-video-message" data-id="right_wrist-video-message" class="video-message">尚未载入视频</p></div><p id="replay-right_wrist-video-status" data-id="right_wrist-video-status" class="muted"></p></figure>
-                <figure class="video-card"><figcaption><strong data-id="scene-video-title">主场景</strong><span id="replay-scene-time" data-id="scene-time" class="video-time">00:00:00.000</span></figcaption><div class="video-frame"><video id="replay-scene-video" data-id="scene-video" preload="auto" muted playsinline aria-label="主场景录制视频"></video><p id="replay-scene-video-message" data-id="scene-video-message" class="video-message">尚未载入视频</p></div><p id="replay-scene-video-status" data-id="scene-video-status" class="muted"></p></figure>
-                <figure class="video-card cameras-card"><figcaption><strong>三相机 · 左腕 / 头部 / 右腕</strong><span id="replay-cameras-time" data-id="cameras-time" class="video-time">00:00:00.000</span></figcaption><div class="video-frame"><video id="replay-cameras-video" data-id="cameras-video" preload="auto" muted playsinline aria-label="三相机水平拼接录制视频"></video><p id="replay-cameras-video-message" data-id="cameras-video-message" class="video-message">尚未载入视频</p></div><p id="replay-cameras-video-status" data-id="cameras-video-status" class="muted"></p></figure>
+              <div class="playback">
+                <div class="streams">
+                  <div class="video-grid">
+                    <figure class="video-card" hidden><figcaption><span>外部视角</span></figcaption><div class="video-frame"><video id="replay-overview-video" data-id="overview-video" preload="auto" muted playsinline aria-label="外部视角录制视频"></video><p id="replay-overview-video-message" data-id="overview-video-message" class="video-message">尚未载入视频</p></div></figure>
+                    <figure class="video-card" hidden><figcaption><span>头部相机</span></figcaption><div class="video-frame"><video id="replay-head-video" data-id="head-video" preload="auto" muted playsinline aria-label="头部相机录制视频"></video><p id="replay-head-video-message" data-id="head-video-message" class="video-message">尚未载入视频</p></div></figure>
+                    <figure class="video-card" hidden><figcaption><span>左腕相机</span></figcaption><div class="video-frame"><video id="replay-left_wrist-video" data-id="left_wrist-video" preload="auto" muted playsinline aria-label="左腕相机录制视频"></video><p id="replay-left_wrist-video-message" data-id="left_wrist-video-message" class="video-message">尚未载入视频</p></div></figure>
+                    <figure class="video-card" hidden><figcaption><span>右腕相机</span></figcaption><div class="video-frame"><video id="replay-right_wrist-video" data-id="right_wrist-video" preload="auto" muted playsinline aria-label="右腕相机录制视频"></video><p id="replay-right_wrist-video-message" data-id="right_wrist-video-message" class="video-message">尚未载入视频</p></div></figure>
+                    <figure class="video-card"><figcaption><span data-id="scene-video-title">主场景</span></figcaption><div class="video-frame"><video id="replay-scene-video" data-id="scene-video" preload="auto" muted playsinline aria-label="主场景录制视频"></video><p id="replay-scene-video-message" data-id="scene-video-message" class="video-message">尚未载入视频</p></div></figure>
+                    <figure class="video-card cameras-card"><figcaption><span>三相机 · 左腕 / 头部 / 右腕</span></figcaption><div class="video-frame"><video id="replay-cameras-video" data-id="cameras-video" preload="auto" muted playsinline aria-label="三相机水平拼接录制视频"></video><p id="replay-cameras-video-message" data-id="cameras-video-message" class="video-message">尚未载入视频</p></div></figure>
+                  </div>
+                  <div class="timeline">
+                    <input id="replay-playback-seek" data-id="playback-seek" type="range" min="0" max="0" step="0.001" value="0" aria-label="任务时间轴（秒）" />
+                    <div class="timeline-actions"><button id="replay-play-pause" data-id="play-pause" class="button" disabled>播放</button><span class="playback-label">录像</span><output id="replay-playback-time" data-id="playback-time" aria-label="当前任务时间">00:00:00.000</output><span class="muted">/</span><output id="replay-playback-duration" data-id="playback-duration">00:00:00.000</output><strong data-id="video-stage"></strong><label class="speed-label"><span>速度</span><select id="replay-playback-speed" data-id="playback-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label></div>
+                    <p data-id="video-status" class="inline-warning" role="status" hidden></p>
+                  </div>
+                </div>
+                <nav class="video-steps" data-id="video-steps" aria-label="执行步骤与观测"></nav>
               </div>
-              <div data-id="video-boxes"></div>
-              <p class="view-note muted">视频按任务时间轴播放。录制时间范围、缺帧与编码信息可在「原始数据」中的 video-metadata.json 查看。</p>
+              <details class="video-info"><summary>录像文件与时长</summary><div data-id="video-files"></div></details>
             </section>
             <section id="replay-view-observations" data-id="view-observations" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-observations" hidden>
-              <div class="section-heading"><h2>视觉证据</h2><span id="replay-observation-count" data-id="observation-count" class="badge">0 次请求</span></div>
-              <label class="search-label" for="replay-observation-select">选择观测时刻</label>
-              <div class="observation-controls"><select id="replay-observation-select" data-id="observation-select" disabled aria-label="选择模型使用的观测"></select><button id="replay-observation-seek" data-id="observation-seek" class="button" disabled>定位任务时间</button></div>
-              <div class="observation-controls request-selection">
-                <div data-id="evidence-providers" class="observation-controls" role="group" aria-label="视觉证据来源"></div>
-                <label for="replay-observation-model-call">模型请求</label><select id="replay-observation-model-call" data-id="observation-model-call"></select>
+              <div class="observation-layout">
+                <nav data-id="observation-list" class="observation-list" aria-label="按时刻查看观测与请求"></nav>
+                <article class="observation-detail">
+                  <div class="observation-heading">
+                    <h3 data-id="observation-title"></h3>
+                    <button data-id="observation-seek" class="text-action" disabled></button>
+                  </div>
+                  <p data-id="request-meta" class="muted"></p>
+                  <div id="replay-observation-meta" data-id="observation-meta" aria-live="polite"></div>
+                  <div data-id="grounding-images"></div>
+                  <div id="replay-observation-model-evidence" data-id="observation-model-evidence" class="node-evidence" aria-live="polite"></div>
+                </article>
               </div>
-              <div id="replay-observation-meta" data-id="observation-meta" aria-live="polite"></div>
-              <div data-id="grounding-images"></div>
-              <div id="replay-observation-model-evidence" data-id="observation-model-evidence" class="node-evidence" aria-live="polite"></div>
             </section>
             <section id="replay-view-timing" data-id="view-timing" class="tab-view replay-timing" role="tabpanel" aria-labelledby="replay-tab-timing" hidden></section>
             <section id="replay-view-graph" data-id="view-graph" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-graph" hidden>
@@ -329,8 +343,11 @@
               </details>
             </section>
             <section id="replay-view-visual" data-id="view-visual" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-visual" hidden>
-              <div class="section-heading"><h2>物体数据库</h2><div id="replay-objects-origin" data-id="objects-origin" class="objects-origin"></div></div>
-              <label class="search-label" for="replay-objects-snapshot">记录来源与时刻</label><select id="replay-objects-snapshot" data-id="objects-snapshot"></select>
+              <div class="memory-toolbar">
+                <label for="replay-objects-snapshot">查看时刻</label>
+                <select id="replay-objects-snapshot" data-id="objects-snapshot"></select>
+                <div data-id="objects-origin" class="objects-origin"></div>
+              </div>
               <div id="replay-objects-board" data-id="objects-board"></div>
             </section>
             <section id="replay-view-collision" data-id="view-collision" class="tab-view geometry-replay" role="tabpanel" aria-labelledby="replay-tab-collision" hidden>

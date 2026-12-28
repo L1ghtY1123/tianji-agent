@@ -1,4 +1,4 @@
-import { objectLabel, sourceLabel, stationLabel } from './replay-labels.js';
+import { displayEntityName, objectLabel, sourceLabel, stationLabel } from './replay-labels.js';
 import { modelCallInfo, modelResult } from './replay-story.js';
 import { appendModelGraph, modelDeclaration, renderPolicyGraph } from './replay-policy.js';
 import { renderTaskBindings } from '../../task/task-ledger.js';
@@ -330,7 +330,7 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
       return activeViewer;
     } catch (error) { if (operation === revision) message.textContent = `3D 证据不可用：${error.message}`; }
   }
-  async function show(runId, events, { values = [], displayedSurvey } = {}) {
+  async function show(runId, events, { values = [], displayedSurvey, labels } = {}) {
     clear();
     const operation = revision;
     const status = element('p', '正在读取节点证据…', 'muted');
@@ -347,7 +347,8 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
     const evidence = extractReplayEvidence([...values, ...loaded]);
     status.textContent = [evidence.images.length && `${evidence.images.length} 张输入图像`, evidence.segmentation.length && `${evidence.segmentation.length} 次 SAM3 查询`, evidence.candidates.length && `${evidence.candidates.length} 份候选结果`].filter(Boolean).join(' · ') || '此节点没有归档图片、分割或候选数据。';
     if (failures.length) container.append(element('p', `部分证据读取失败：${failures.join('；')}`, 'inline-warning'));
-    if (evidence.models.some(archive => archive.purpose === 'route_task')) status.remove();
+    const reviewing = container.dataset.id === 'observation-model-evidence';
+    if (evidence.models.length && (reviewing || evidence.models.some(archive => archive.purpose === 'route_task'))) status.remove();
     function appendModelInputs(model, provider, callImages) {
       const images = element('details', '', 'evidence-section');
       images.append(element('summary', `本次 ${provider} 输入 · ${callImages.length} 张`));
@@ -383,7 +384,9 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
       const info = modelCallInfo(archive);
       const result = modelResult(archive);
       const callImages = extractReplayEvidence(archive).images;
-      const model = section([info.type, info.purpose, result.cameraBoxes && result.cameraBoxes.length + ' 个物体框'].filter(Boolean).join(' · '), true);
+      const count = result.cameraBoxes && '三路合计 ' + result.cameraBoxes.length + ' 个框';
+      const title = reviewing ? count || '本次回答' : [info.type, info.purpose, count].filter(Boolean).join(' · ');
+      const model = section(title, true);
       if (info.type === 'Decisions') {
         const state = element('details');
         const texts = archive.request.input.flatMap(message => message.content ?? [])
@@ -423,22 +426,55 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
       if (result.cameraBoxes !== null) {
         const grid = element('div', '', 'evidence-images camera-box-grid');
         model.append(grid);
+        const key = new Map();
+        const legend = element('ul', '', 'box-key');
+        if (reviewing && result.cameraBoxes.length) {
+          for (const box of result.cameraBoxes) {
+            const id = String(box.history);
+            const matched = labels?.has(id);
+            const name = matched ? displayEntityName(id, labels) : box.quote || objectLabel(box.category);
+            const token = matched ? '#' + id : name;
+            if (!key.has(token)) {
+              const mark = matched ? token : '框' + (key.size + 1);
+              key.set(token, mark);
+              const item = element('li');
+              item.append(element('strong', mark), name);
+              legend.append(item);
+            }
+            box.mark = key.get(token);
+          }
+          if (result.cameraBoxes.some(box => box.mark.startsWith('#'))) legend.prepend(element('li', '模型关联的历史 ID', 'muted'));
+          else legend.prepend(element('li', '框对应的任务描述', 'muted'));
+          model.append(legend);
+        }
         for (const [camera, name] of [['3', '头部相机'], ['2', '左腕相机'], ['1', '右腕相机']]) {
           const boxes = result.cameraBoxes.filter(box => box.camera === camera);
           const input = callImages.find(image => image.frame === 'current' && image.cameraId === camera);
           const figure = element('figure');
           figure.append(element('figcaption', `${name} · ${boxes.length} 个框`));
           if (input) {
-            const view = element('div', '', 'camera-box-view');
+            const view = element(reviewing ? 'button' : 'div', '', 'camera-box-view');
+            if (reviewing) {
+              view.setAttribute('aria-label', '放大或还原' + name + '标注');
+              view.setAttribute('aria-pressed', 'false');
+              view.onclick = () => {
+                const large = figure.classList.toggle('enlarged');
+                view.setAttribute('aria-pressed', String(large));
+              };
+            }
             const image = element('img');
             image.alt = `${name} · ${info.type} 返回框`;
             image.src = fileUrl(runId, input.path);
             view.append(image);
-            for (const {category, bbox: [x, y, right, bottom]} of boxes) {
+            for (const {mark, category, bbox: [x, y, right, bottom]} of boxes) {
               const box = element('span', '', 'returned-camera-box');
               Object.assign(box.style, {left: `${100*x}%`, top: `${100*y}%`,
                 width: `${100*(right-x)}%`, height: `${100*(bottom-y)}%`});
-              box.append(element('small', category.split(' · ').map(objectLabel).join(' · ')));
+              const name = category.split(' · ').map(objectLabel).join(' · ');
+              box.title = name;
+              if (reviewing && y > 0.13 && (right - x < 0.16 || bottom - y < 0.14)) box.classList.add('small-target');
+              if (x > 0.75) box.classList.add('at-right');
+              box.append(element('small', mark ?? name));
               view.append(box);
             }
             figure.append(view);

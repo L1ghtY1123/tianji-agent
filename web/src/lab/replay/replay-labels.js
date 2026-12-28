@@ -19,6 +19,8 @@ export function archivedEntityLabels(events = []) {
 
 // Translate known catalogue and detector phrases only. Never rewrite free-form user descriptions.
 const entityNames = {
+  'black rectangular housing': '黑色壳体', 'blue rectangular bin': '蓝色料盒',
+  'table surface': '桌面', 'central white tabletop': '中间白色桌面',
   'pink wrapped object': '粉色包装物', 'pink object': '粉色物体', 'pink object at right': '右侧粉色物体',
   'second pink object': '第二件粉色物体', 'black mechanical part': '黑色机械件',
   'black hollow part': '黑色中空零件', 'black hollow workpiece': '黑色中空工件',
@@ -41,6 +43,21 @@ export function objectLabel(text) {
 export function displayEntityName(id, labels, fallback = '未命名物体') {
   const label = labels instanceof Map ? labels.get(id) : labels?.[id];
   return typeof label === 'string' && label.trim() ? objectLabel(label.trim().replace(/[。.]$/, '')) : fallback;
+}
+
+// A programmed release point is not a visually measured landing point.
+export function placementSummary(review, object) {
+  const target = object(review.target_id);
+  const relations = review.relations ?? [];
+  const tableGoal = review.destination_id === 'table-position-A';
+  const goal = tableGoal ? relations.find(r => r.relation === 'on' && r.value === true)
+    : relations.find(r => r.reference_id === review.destination_id);
+  const place = goal ? object(goal.reference_id) + (goal.relation === 'in' ? ' 内' : ' 上')
+    : tableGoal ? '桌面上' : object(review.destination_id);
+  if (review.status === 'yes' && goal?.value === true) return target + ' 已确认在' + place + '。';
+  if (review.status === 'yes') return target + ' 的放置验收通过。';
+  if (review.status === 'no') return target + ' 的放置验收未通过。';
+  return '暂时无法确认' + target + ' 是否在' + place + '。';
 }
 
 export function sourceLabel(scene) {

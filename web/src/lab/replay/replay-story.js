@@ -186,8 +186,9 @@ function observationSnapshotTitle(data, observation, measuredFrames) {
   return '场景测量';
 }
 
-export function objectsSnapshots(events = []) {
+export function objectsSnapshots(events = [], stages = []) {
   const snapshots = [];
+  const recovery = new Set(stages.filter(row => row.kind === 'recovery').map(row => row.id));
   const observations = new Map();
   const measuredFrames = new Set();
   for (const event of events) {
@@ -207,9 +208,10 @@ export function objectsSnapshots(events = []) {
     }
     const source = data.temporal_memory ?? data.task_progress;
     if (!source?.entities || typeof source.entities !== 'object') continue;
-    const title = event.kind === 'run_end' ? '任务结束' : data.checkpoint === 'observe_scene'
+    const checkpoint = event.kind === 'run_end' ? '任务结束' : data.checkpoint === 'observe_scene'
       ? observationSnapshotTitle(data, observation, measuredFrames)
       : SKILL_LABELS[data.checkpoint] ?? data.checkpoint ?? '时间记忆快照';
+    const title = recovery.has(invocation) && event.kind !== 'run_end' ? checkpoint + '（恢复）' : checkpoint;
     snapshots.push({event, progress: source, provenance: 'snapshot', title});
   }
   return snapshots;
@@ -253,7 +255,7 @@ function currentCameraBoxes(output, request = {}) {
   let detections = output.detections;
   if (Array.isArray(output.groups)) {
     detections = output.groups.flatMap(group => groupedBoxes(group.views, categories[group.category]?.phrase)
-      .map(row => ({...row, group: group.group})));
+      .map(row => ({...row, group: group.group, history:group.history})));
   }
   if (!Array.isArray(detections)) {
     const views = Object.entries(output);
@@ -334,6 +336,7 @@ export function modelResult(archive) {
     const boxes = inventory.flatMap(item => item.views ? groupedBoxes(item.views, item.description) : !item.bbox ? [] : [{
       camera: String(item.camera_id), bbox: item.bbox,
       category: [item.proposal_id, item.description ?? item.scene_quote].filter(Boolean).join(' · '),
+      quote: item.scene_quote,
     }]);
     if (boxes.length) result.cameraBoxes = currentCameraBoxes({detections: boxes}, inventory[0].views ? archive.request : undefined);
     else if (!inventory.length) result.cameraBoxes = [];

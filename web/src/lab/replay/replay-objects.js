@@ -1,15 +1,18 @@
-import { objectLabel, SKILL_LABELS } from './replay-labels.js';
+import { stamp } from './replay-timing.js';
+import { objectLabel, placementSummary, SKILL_LABELS } from './replay-labels.js';
 
 const words = {pink:'粉色', black:'黑色', blue:'蓝色', white:'白色', gray:'灰色', object:'物体', bin:'盒子', table:'桌面',
-  active:'已登记，可继续跟踪', lost:'已记录跟踪中断', removed:'已从场景移除', retired:'已退出跟踪', consumed:'加工已消耗', visible:'已在这次观测中确认此编号', observed:'已观测',
+  active:'已登记，可继续跟踪', lost:'已记录跟踪中断', removed:'已从场景移除', retired:'已退出跟踪', consumed:'加工已消耗', visible:'已确认身份', observed:'已观测',
   unseen:'这次观测未能确认此编号', occluded:'已记录遮挡', unknown:'尚无判断', held:'夹爪已确认持有', placed:'已放置',
-  confirmed:'交付回执已确认', outside_destination:'放置位置与任务要求不符', position_unconfirmed:'物体当前位置待观测', release_unconfirmed:'本次开爪未确认', awaiting_visual_confirmation:'已释放，交付待核验', execution_assumed:'根据到位释放及空爪反馈确认交付', left_of:'左侧', right_of:'右侧',
+  confirmed:'交付回执已确认', outside_destination:'放置位置与任务要求不符', position_unconfirmed:'物体当前位置待观测', release_unconfirmed:'已开爪，交付待确认', awaiting_visual_confirmation:'已释放，交付待核验', execution_assumed:'根据到位释放及空爪反馈确认交付', left_of:'左侧', right_of:'右侧',
   above:'上方', below:'下方', in_front_of:'前方（近镜头）', behind:'后方（远离镜头）',
   first_head_camera_relations:'首次头部相机方位', head_camera_relations:'头部相机方位',
   delivery_identity_observed:'交付后重新关联原 ID', source_input_unseen:'来源清点未见已知物体', delivery_region_clear:'RGBD 观测确认交付区域已空',
   scene_visibility:'更新本次身份识别结果', post_release_position_unconfirmed:'释放后未确认当前位置',
   geometry_policy_bound:'登记几何建模方式', instance_registered:'分配永久实例编号', processing_result:'登记加工结果',
   instance_rgbd_grounded:'登记本帧 RGBD 实例掩码', observed_support:'观测到支撑面', observed_landing:'放置后实测落点', grasp_verified:'抓取核验',
+  observe_scene:'更新场景测量', release_opened:'夹爪已打开', release_feedback:'记录开爪回执',
+  box_open_at_goal:'在盒子目标位开爪', surface_open_at_goal:'在桌面目标位开爪',
   placement_review:'放置效果核验', placement_confirmed:'视觉确认放置', demo_release_confirmed:'task 1 到位张爪已确认', delivery_at_opening:'按执行推定交付', delivery_visually_confirmed:'视觉确认放置位置',
   lift_started:'开始抬升', grasp_execution_unconfirmed:'抓取执行未确认', release_commanded:'已下发释放', released:'已释放，待核验'};
 function word(value) { return words[value] ?? SKILL_LABELS[value] ?? value; }
@@ -34,8 +37,6 @@ function visibilityText(record) {
   if (current.transport_status === 'outside_destination') return '放置位置与要求不符';
   if (current.transport_status === 'release_unconfirmed') return '证据不足，仍待核验';
   if (receipt?.verification_basis === 'demo_opening') return 'A 点已到位张爪，落点未观测';
-  if (receipt?.verification_basis === 'visual' && current.geometry_reference)
-    return '已验放，已重测交付后的位置';
   if (receipt?.verification_basis === 'visual') return '已核验本件与目的地的关系';
   if (receipt && receipt === current.surface_release) return '已交付，之后的位置未测量';
   if (current.box_release_feedback?.source === 'measured_open_at_container_goal'
@@ -55,14 +56,16 @@ function visibilityText(record) {
   return word(current.visibility ?? 'unknown');
 }
 export function archiveEntityName(row = {}) {
-  return objectLabel(row.name) || [word(row.color), word(row.kind)].filter(Boolean).join('') || objectLabel(row.description) || '物体';
+  const name = objectLabel(row.description);
+  if (!row.name && name && name !== row.description) return name;
+  return objectLabel(row.name) || [row.color !== 'unknown' && word(row.color), word(row.kind)].filter(Boolean).join('') || objectLabel(row.description) || '物体';
 }
 function position(state) {
   const point = state?.last_position_measurement?.position_world_m ?? state?.position_world_m;
   return Array.isArray(point) && point.length === 3 ? point.map(v => Number(v).toFixed(3)).join('，') + ' m' : null;
 }
 
-export function renderArchiveObjects(board, {objects, selected, onSelect, read, readCapture, isCurrent, snapshot, onSource}) {
+export function renderArchiveObjects(board, {objects, selected, onSelect, read, readCapture, isCurrent, snapshot, onSource, observations, openEvidence, snapshots, onSnapshot}) {
   const node = (tag, text, cls) => {
     const el = board.ownerDocument.createElement(tag);
     if (text != null) el.textContent = text;
@@ -78,11 +81,6 @@ export function renderArchiveObjects(board, {objects, selected, onSelect, read, 
     return group;
   };
   board.replaceChildren();
-  if (snapshot) {
-    const source = node('button', '查看快照来源', 'button');
-    source.addEventListener('click', onSource);
-    board.append(source);
-  }
   if (!objects.length) {
     board.append(node('p', snapshot ? '这个时刻没有登记实例。' : '此实验尚无登记实例。', 'muted'));
     return;
@@ -99,6 +97,11 @@ export function renderArchiveObjects(board, {objects, selected, onSelect, read, 
     button.addEventListener('click', () => { if (item.id !== selected) onSelect(item.id); });
     list.append(button);
   }
+  if (snapshot) {
+    const source = node('button', '快照原文 →', 'text-action');
+    source.addEventListener('click', onSource);
+    list.append(source);
+  }
   layout.append(list, article);
   board.append(layout);
   const row = objects.find(item => item.id === selected);
@@ -110,16 +113,22 @@ export function renderArchiveObjects(board, {objects, selected, onSelect, read, 
     article.replaceChildren(node('h3', `#${row.id}　${archiveEntityName(row)}`));
     const info = node('dl', null, 'memory-fields');
     const field = (label, value) => { if (value != null && value !== '') info.append(node('dt', label), node('dd', value)); };
-    field('实例外观描述', objectLabel(current.description));
+    field('实例外观描述', current.description);
     field('实例编号状态', word(current.status ?? 'unknown'));
-    field('最近一次观测的身份识别', visibilityText(record));
+    field('身份与交付', visibilityText(record));
     const transfer = current.transfers?.at(-1);
     const receipt = [current.surface_release, current.container_entry].find(r => r?.receipt_id && r.receipt_id === transfer?.receipt_id);
     const basis = { demo_opening: 'A 点到位与全开反馈', execution_inferred: '执行推定', visual: receipt?.placement_observation?.source === 'openai_decisions' ? 'Decisions 确认' : 'Responses 确认' };
     const review = current.visual_release?.placement_observation;
     const pendingReview = ['outside_destination', 'awaiting_visual_confirmation', 'release_unconfirmed'].includes(current.transport_status) && review;
     field(pendingReview ? '上一笔交付依据' : '交付依据', basis[receipt?.verification_basis]);
-    field('目标位置', pendingReview ? review.destination_id : receipt?.destination_id);
+    const object = id => {
+      if (id === 'table-position-A') return '桌面 A 位';
+      const item = objects.find(o => o.id === String(id));
+      return (item ? archiveEntityName(item) + ' ' : '') + '#' + id;
+    };
+    const destination = pendingReview ? review.destination_id : receipt?.destination_id;
+    if (destination) field('计划目的地', object(destination));
     field('本次放置判断', pendingReview ? {no: '已识别原件，位置与要求不符', unknown: '位置或身份待确认'}[review.status] : null);
     field('放置验收观测编号', pendingReview ? review.observation_id : receipt?.placement_observation?.observation_id);
     const recordedOutcome = current.surface_release?.placement_outcome ?? current.container_entry?.placement_outcome ?? current.visual_release?.assessment?.placement_outcome;
@@ -133,7 +142,7 @@ export function renderArchiveObjects(board, {objects, selected, onSelect, read, 
       field('交付依据', '释放后观测确认物体到达目的地');
     }
     field('首次测得的位置（基座系）', position(initial) ?? position(current.initial_reference));
-    field('上次测得的位置（基座系）', position(current));
+    field('最近一次实测坐标（基座系）', position(current));
     const measurement = current.last_position_measurement;
     field('位置取点', positionSources[measurement?.source] ?? measurement?.source);
     field('位置测量的观测编号', measurement?.observation_id);
@@ -169,60 +178,153 @@ export function renderArchiveObjects(board, {objects, selected, onSelect, read, 
     field('最近一次身份登记依据', identitySources[source] ?? source);
     field('身份参考的观测编号', current.reference_observation_id);
     const geometry = current.geometry_reference;
+    const assetId = geometry?.cad?.asset_id ?? current.asset_id;
+    const model = geometry?.obb ? 'OBB' : geometry?.table ? '桌面 Cuboid' : assetId ? 'CAD · ' + assetId : null;
     if (geometry) {
-      const model = geometry.cad ? 'CAD · ' + geometry.cad.asset_id
-        : geometry.obb ? 'OBB' : geometry.table ? '桌面 Cuboid'
-        : measurement?.source === 'rgbd_visible_surface' ? '实测可见点云'
+      const measuredModel = model ?? (measurement?.source === 'rgbd_visible_surface' ? '实测可见点云'
         : measurement?.source?.endsWith('_obb_center') ? '实测点云的 OBB'
-        : geometry.source ?? geometry.geometry_source;
-      field('最近测得的几何模型', model);
+        : geometry.source ?? geometry.geometry_source);
+      field('最近测得的几何模型', measuredModel);
       if (geometry.observation_id) field('几何测量帧', geometry.observation_id);
     }
-    article.append(info);
-    if (record.history) {
-      const history = node('details', null, 'memory-disclosure');
-      history.append(node('summary', `观测与操作历史（${record.history.length}）`));
-      for (const event of record.history) {
-        const observation = event.evidence?.observation_id;
-        const kind = event.kind === 'lift_started' && event.evidence?.evidence?.source === 'grasp_dispatch_unconfirmed'
-          ? 'grasp_execution_unconfirmed' : event.kind;
-        const title = [`#${event.sequence}`, word(kind), event.recorded_at && event.recorded_at + ' UTC'].filter(Boolean).join(' · ');
-        const item = details(title, {event_key:event.event_key, evidence:event.evidence, state:event.state});
-        if (observation) item.title = observation;
-        history.append(item);
+    const frameOf = id => observations.find(frame => frame.id === id && frame.captured);
+    const evidenceLink = evidence => {
+      const frame = frameOf(evidence?.observation_id);
+      if (!frame) return;
+      const call = frame.calls.find(e => e.data.request_hash && e.data.request_hash === evidence.request_hash);
+      if (evidence.request_hash && !call) return;
+      const button = node('button', '观测 ' + stamp(frame.time) + ' →', 'text-action');
+      button.onclick = () => openEvidence(call ?? frame.calls[0], frame);
+      return button;
+    };
+    const result = pendingReview || (delivered && receipt?.placement_observation);
+    const summary = node('div', null, 'memory-summary');
+    if (result) {
+      const verdict = node('strong', placementSummary({...result, target_id:selected}, object));
+      verdict.dataset.verdict = result.status;
+      summary.append(verdict);
+      const link = evidenceLink(result);
+      if (link) summary.append(link);
+    } else {
+      summary.append(node('strong', word(current.transport_status) ?? visibilityText(record)));
+    }
+    article.append(summary);
+    const measured = frameOf(measurement?.observation_id);
+    const metrics = [model];
+    if (current.transport_status && !geometry && measurement) {
+      metrics.push('移动后未重测位置');
+      metrics.push(measured ? '坐标来自 ' + stamp(measured.time) + ' 的历史观测' : '仅有历史坐标');
+    } else if (measurement) {
+      metrics.push(measured && '实测于 ' + stamp(measured.time), position(current) && '基座 XYZ  ' + position(current));
+    }
+    article.append(node('p', metrics.filter(Boolean).join('　·　'), 'memory-measurement'));
+
+    // Historical views stop at the selected commit, even if later evidence changes the outcome.
+    const changes = node('ol', null, 'memory-changes');
+    let last;
+    for (const entry of snapshots) {
+      const state = entry.event.data?.temporal_memory?.entities?.[selected];
+      if (state) {
+        const measurementId = state.geometry_reference?.observation_id;
+        const status = state.transport_status;
+        const key = [state.status, status, state.visibility, state.current_region, measurementId, state.reference_observation_id].join('/');
+        if (key !== last) {
+          const line = node('li');
+          const time = node('button', stamp(entry.event.t_s), 'text-action');
+          time.title = '查看快照 #' + entry.event.id;
+          time.onclick = () => onSnapshot(entry.event.id);
+          const arm = state.last_motion_receipt?.arm;
+          const location = state.current_region && status === 'confirmed' ? object(state.current_region) : '';
+          const fact = state.status && state.status !== 'active' ? word(state.status)
+            : status === 'confirmed' && location ? '交付至' + location
+            : word(status) ?? word(state.visibility) ?? word(state.status);
+          const frame = frameOf(measurementId);
+          const pose = frame ? '观测 ' + stamp(frame.time) : measurementId ? '有几何测量'
+            : state.last_position_measurement ? '仅历史坐标' : '—';
+          const label = (arm && ['held','released'].includes(status) ? arm + ' 臂 · ' : '') + entry.title;
+          line.append(time, node('span', label), node('span', fact), node('span', pose));
+          changes.append(line);
+          last = key;
+        }
       }
-      article.append(history);
+      if (snapshot && entry.event.id === snapshot.event.id) break;
+    }
+    if (changes.childElementCount) {
+      const head = node('li', null, 'change-columns');
+      for (const label of ['提交时刻', '环节', '物体状态', '位置依据']) head.append(node('span', label));
+      changes.prepend(head);
+      article.append(changes);
     }
     if (record.captures?.length) {
-      const captures = node('details', null, 'memory-disclosure');
-      captures.append(node('summary', `RGBD 观测与实例掩码（${record.captures.length}）`));
-      for (const capture of [...record.captures].sort((a,b) => (a.time ?? 0) - (b.time ?? 0))) {
-        const view = node('details', null, 'memory-disclosure');
-        view.append(node('summary', '观测 ' + capture.observation_id));
-        view.addEventListener('toggle', async () => {
-          if (!view.open || view.childElementCount > 1) return;
-          const content = node('div', '正在读取…', 'memory-views');
-          view.append(content);
-          try {
-            const result = await readCapture(selected, capture.observation_id);
-            content.replaceChildren();
-            for (const {camera_id, image} of result.views) {
-              const figure = node('figure'), img = node('img');
-              img.src = image;
-              img.alt = `相机 ${camera_id} 实测物体 #${selected} 掩码轮廓`;
-              figure.append(img, node('figcaption', cameras[camera_id] ?? '相机 ' + camera_id));
-              content.append(figure);
-            }
-            view.append(details('相机标定与采集时间', capture));
-          } catch (error) {
-            content.textContent = '观测读取失败：' + error.message;
-            view.addEventListener('toggle', () => { if (!view.open) content.remove(); }, {once:true});
-          }
-        });
-        captures.append(view);
+      const captures = [...record.captures].sort((a,b) => (a.time ?? 0) - (b.time ?? 0));
+      const picker = node('select');
+      picker.setAttribute('aria-label', '实例掩码观测');
+      for (const capture of captures) {
+        const frame = frameOf(capture.observation_id);
+        const option = node('option', '实例掩码 · ' + (frame ? stamp(frame.time) : capture.observation_id));
+        option.value = capture.observation_id;
+        picker.append(option);
       }
-      article.append(captures);
+      picker.selectedIndex = captures.length - 1;
+      const toolbar = node('div', null, 'capture-heading');
+      const gallery = node('div', null, 'memory-views');
+      const source = node('div');
+      toolbar.append(picker);
+      article.append(toolbar, gallery, source);
+      async function renderCapture() {
+        const capture = captures[picker.selectedIndex];
+        const link = evidenceLink(capture);
+        toolbar.querySelector('button')?.remove();
+        if (link) { link.textContent = '查看视觉证据 →'; toolbar.append(link); }
+        gallery.textContent = '正在读取轮廓…';
+        source.replaceChildren();
+        try {
+          const result = await readCapture(selected, capture.observation_id);
+          if (picker.value !== capture.observation_id || !board.contains(article)) return;
+          gallery.replaceChildren();
+          for (const {camera_id, image} of [...result.views].sort((a,b) => b.camera_id - a.camera_id)) {
+            const figure = node('figure'), img = node('img');
+            img.src = image;
+            img.alt = '相机 ' + camera_id + ' 实测物体 #' + selected + ' 掩码轮廓';
+            figure.append(img, node('figcaption', cameras[camera_id] ?? '相机 ' + camera_id));
+            gallery.append(figure);
+          }
+          source.append(details('相机标定与采集时间', capture));
+        } catch (error) {
+          if (picker.value === capture.observation_id) gallery.textContent = '观测读取失败：' + error.message;
+        }
+      }
+      picker.onchange = renderCapture;
+      void renderCapture();
     }
+    if (record.history?.length) {
+      const history = node('ol', null, 'memory-events');
+      for (const event of record.history) {
+        const data = event.evidence;
+        const kind = event.kind === 'lift_started' && data?.evidence?.source === 'grasp_dispatch_unconfirmed'
+          ? 'grasp_execution_unconfirmed' : event.kind;
+        const review = ['placement_review','placement_confirmed'].includes(kind);
+        const status = review && {yes:'通过', no:'未通过', unknown:'待确认'}[data?.status];
+        const label = [word(kind), status, data?.arm && data.arm + ' 臂'].filter(Boolean).join(' · ');
+        const item = details(label, event);
+        if (status) item.dataset.verdict = data.status;
+        const row = node('li');
+        const seq = node('span', event.sequence);
+        seq.title = '数据库写入顺序' + (event.recorded_at ? ' · ' + event.recorded_at + ' UTC' : '');
+        row.append(seq, item);
+        const link = evidenceLink(data);
+        if (link) row.append(link);
+        history.append(row);
+      }
+      const log = node('details', null, 'memory-disclosure');
+      log.append(node('summary', '逐条观测与操作（' + record.history.length + '）'), history);
+      log.open = !changes.childElementCount;
+      article.append(log);
+    }
+    const fields = node('details', null, 'memory-disclosure');
+    fields.append(node('summary', '身份、交付与测量明细'), info);
+    fields.open = Boolean(snapshot && !changes.childElementCount);
+    article.append(fields);
     for (const [label, value] of [['转移记录', current.transfers], ['加工记录', current.processing_history],
       ['初始登记字段', record.initial], ['当前实例全部字段', current], ['本时刻的物体历史', record.snapshotHistory]]) {
       if (value && Object.keys(value).length) article.append(details(label, value));

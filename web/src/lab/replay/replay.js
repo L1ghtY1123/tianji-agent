@@ -5,15 +5,14 @@ import { renderFailureReport, loadArchivedFailureReport } from '../../shared/fai
 import { request } from '../../shared/api.js';
 import { createTraceList } from '../../shared/trace.js';
 import { buildExecutionGraph } from '../graph/execution-graph.js';
-import { censusEvidence, runtimeRecoveryEpisodes } from '../graph/replay-graph-evidence.js';
-import { recoveryReason, recoveryResult } from './replay-recovery.js';
+import { decisionObservations, renderObservations } from './replay-observations.js';
 import { taskProgressSummary } from '../../shared/run-evidence.js';
 import { renderArchiveObjects } from './replay-objects.js';
 import { createReplayEvidence } from './replay-evidence.js';
 import { createReplayPolicy } from './replay-policy.js';
-import { renderTimings, runSeconds, modelTimes } from './replay-timing.js';
+import { renderTimings, runSeconds, replayStages, stamp } from './replay-timing.js';
 import { eventName } from '../../task/action-names.js';
-import { archivedEntityLabels, displayEntityName, factSummary, SKILL_LABELS, sourceLabel } from './replay-labels.js';
+import { SKILL_LABELS } from './replay-labels.js';
 import { baseTrajectoryTimings, modelCallInfo, objectsSnapshots, renderReplayStages, sceneCallSummary } from './replay-story.js';
 
 export function clampReplayTime(value, duration = Infinity) {
@@ -64,30 +63,6 @@ const geometryViews = {
   attachment: () => import('./replay-attachment.js'),
 };
 
-export function decisionObservations(events = []) {
-  const records = new Map(events.filter(event => event.kind === 'observation_recorded')
-    .map(event => [event.data?.observation_id, event]));
-  const observations = new Map();
-  for (const event of events) {
-    const source = event.data?.object_labels?.overlay_source;
-    const overlay = event.kind === 'observation_annotated'
-      && ['responses_boxes', 'sam3_box_masks'].includes(source) && event.data?.annotated_rgb;
-    const modelCall = event.kind === 'vision_model_call'
-      && ['/v1/responses', '/v1/decisions'].includes(event.data?.endpoint);
-    if (!overlay && !modelCall) continue;
-    const id = event.data.observation_id ?? `request-${event.id}`;
-    if (!observations.has(id)) {
-      const record = records.get(id);
-      observations.set(id, {id, time: record?.t_s ?? event.t_s, textOnly: event.data.purpose === 'route_task',
-        calls: [], overlays: {}});
-    }
-    const observation = observations.get(id);
-    if (overlay) observation.overlays[source] = event.data.annotated_rgb;
-    else observation.calls.push(event);
-  }
-  return [...observations.values()];
-}
-
 const VIDEO_NAMES = { recording: '视频录制中', encoding: '视频编码中', pending: '等待视频处理', complete: '视频编码完成', completed: '视频编码完成', ready: '视频可用', saved: '视频已保存', failed: '视频录制或编码失败', error: '视频录制或编码失败', disabled: '本次未录制视频', off: '本次未录制视频', partial: '视频不完整', incomplete: '视频不完整', interrupted: '视频录制已中断', unavailable: '视频不可用' };
 
 export function mountReplayPage(root, parameters) {
@@ -110,11 +85,11 @@ export function mountReplayPage(root, parameters) {
   const state = {
     experiments: [], folders: [], folder: '', selectedRunIds: new Set(), deletionProgress: null, manifest: null, events: [], graph: null, runId: null,
     view: REPLAY_VIEWS.includes(initialUrl.searchParams.get('view')) ? initialUrl.searchParams.get('view') : 'graph',
-    time: 0, duration: 0, playing: false, master: null, selectedNode: null,
+    time: 0, duration: 0, previewStart: false, playing: false, master: null, selectedNode: null,
     operation: 0, fileOperation: 0, listOperation: 0, poll: null, mutating: false,
     observations: [], observationId: null, decisionCallId: null, evidenceProvider: null,
     objects: [], objectsId: null, entityId: null, policyId: null, scopeId: null, stageId: null, eventId: null, file: null,
-    eventsBytes: 0, database: null,
+    eventsBytes: 0, database: null, stages: [],
   };
   const tracks = [
     { name: 'overview', path: 'videos/overview.mp4', label: '外部视角' },
@@ -201,9 +176,10 @@ export function mountReplayPage(root, parameters) {
     if (!state.manifest || renderedViews.has(view)) return;
     renderedViews.add(view);
     if (view === 'graph') renderGraph();
-    if (view === 'timing') renderTimings(byId('view-timing'), state.events, element);
+    if (view === 'timing') renderTimings(byId('view-timing'), state, element, openVideo, openEvidence);
     if (view === 'visual') renderObjectMemory().catch(showError);
-    if (view === 'observations') renderObservations();
+    if (view === 'observations') renderObservations({state, byId, element, fileUrl, validFilePath,
+      observationEvidence, updateUrl, openVideo});
     if (view === 'data') { renderFiles(); if (state.file) previewFile(state.file).catch(showError); }
     if (view === 'video') loadVideos();
     if (geometryViews[view]) showGeometry(view).catch(error => { renderedViews.delete(view); showError(error); });
@@ -211,8 +187,11 @@ export function mountReplayPage(root, parameters) {
 
   function setView(view) {
     if (view !== state.view && geometryViews[state.view]) clearGeometry();
+    if (view !== state.view) {
+      if (state.view === 'video') stopPlayback();
+      root.scrollTop = 0;
+    }
     state.view = view;
-    byId('replay-timeline').hidden = view !== 'video';
     for (const name of REPLAY_VIEWS) {
       byId(`tab-${name}`).setAttribute('aria-selected', String(name === view));
       byId(`tab-${name}`).tabIndex = name === view ? 0 : -1;
@@ -220,11 +199,22 @@ export function mountReplayPage(root, parameters) {
     }
     updateUrl();
     renderActiveView();
+    if (view === 'video') updateTime();
+    const tab = byId('tab-' + view);
+    const tabs = tab.parentElement;
+    if (tab.offsetLeft < tabs.scrollLeft || tab.offsetLeft + tab.offsetWidth > tabs.scrollLeft + tabs.clientWidth)
+      tabs.scrollLeft = tab.offsetLeft - 12;
   }
 
   const { filteredExperiments, canDelete, renderSelectionControls, renderList } = createLibraryList({
     state, byId, element, document, clearDeletedReplay, openRun: id => selectRun(id).catch(showError),
   });
+
+  function openVideo(time) {
+    stopPlayback();
+    setView('video');
+    seek(time);
+  }
 
   function stopPlayback() {
     state.playing = false;
@@ -232,24 +222,56 @@ export function mountReplayPage(root, parameters) {
     byId('play-pause').textContent = '播放';
   }
 
-  let videoCaptureKey = '';
+  let currentStep;
+  let stepButtons = [];
+  function renderVideoSteps() {
+    const nav = byId('video-steps');
+    nav.replaceChildren();
+    nav.scrollTop = 0;
+    currentStep = null;
+    const rows = state.stages.map(stage => {
+      const button = element('button', 'step-row ' + stage.kind);
+      const outcome = {failure:'失败', failed:'失败', unknown:'待确认'}[stage.result];
+      button.append(element('time', '', stamp(stage.start)), element('span', '', stage.label));
+      if (outcome) button.append(element('small', 'step-outcome', outcome));
+      button.onclick = () => { stopPlayback(); seek(stage.start); };
+      return {time:stage.start, button};
+    });
+    stepButtons = rows.map(row => row.button);
+    for (const frame of state.observations) {
+      if (frame.textOnly || !frame.captured || !Number.isFinite(frame.time)) continue;
+      const button = element('button', 'step-row frame-link');
+      button.append(element('time', '', stamp(frame.time)), element('span', '', '查看观测图 →'));
+      button.onclick = () => openEvidence(frame.calls[0], frame);
+      rows.push({time:frame.time, button});
+    }
+    nav.append(...rows.sort((a,b) => a.time - b.time).map(row => row.button));
+    nav.hidden = !rows.length;
+  }
+
   function updateTime() {
-    if (state.view === 'video') {
-      const observation = state.observations.findLast(item => item.time <= state.time && item.overlays.responses_boxes);
-      const key = [state.runId, observation?.id, JSON.stringify(observation?.overlays.responses_boxes)].join('/');
-      if (key !== videoCaptureKey) {
-        videoCaptureKey = key;
-        showGroundingImages(observation, 'responses_boxes',
-          `Responses 原始框 · 观测定格 ${formatReplayTime(observation?.time)}`, byId('video-boxes'));
+    if (state.view !== 'video') return;
+    const step = state.stages.findLastIndex(row => row.start <= state.time && state.time < row.end);
+    const nav = byId('video-steps');
+    const selected = stepButtons[step];
+    if (currentStep !== selected || !selected) {
+      currentStep?.removeAttribute('aria-current');
+      currentStep = selected;
+      byId('video-stage').textContent = state.stages[step]?.label ?? '';
+      if (selected) {
+        selected.setAttribute('aria-current', 'step');
+        const top = selected.offsetTop - nav.scrollTop;
+        if (top < 0 || top + selected.offsetHeight > nav.clientHeight)
+          nav.scrollTop = selected.offsetTop - nav.clientHeight / 3;
       }
     }
-    byId('playback-time').textContent = formatReplayTime(state.time);
+    byId('playback-time').textContent = stamp(state.time);
     byId('playback-seek').value = String(state.time);
-    byId('playback-seek').setAttribute('aria-valuetext', `任务时间 ${formatReplayTime(state.time)}`);
-    for (const track of tracks) byId(`${track.name}-time`).textContent = track.available ? formatReplayTime(track.video.currentTime) : '无视频';
+    byId('playback-seek').setAttribute('aria-valuetext', '任务时间 ' + formatReplayTime(state.time));
   }
 
   function seek(time, { writeUrl = true } = {}) {
+    state.previewStart = false;
     state.time = clampReplayTime(time, state.duration);
     synchronizeVideoTimes(tracks.filter(track => track.available).map(track => track.video), state.time);
     updateTime();
@@ -262,7 +284,7 @@ export function mountReplayPage(root, parameters) {
     state.duration = Math.max(0, state.manifest?.duration_s ?? 0, ...times, ...durations);
     byId('playback-seek').max = String(state.duration);
     byId('playback-seek').disabled = state.duration <= 0;
-    byId('playback-duration').textContent = formatReplayTime(state.duration);
+    byId('playback-duration').textContent = stamp(state.duration);
   }
 
   function videoStatus() {
@@ -271,16 +293,19 @@ export function mountReplayPage(root, parameters) {
     const status = typeof manifest.video_status === 'string' ? manifest.video_status : manifest.video_status?.status;
     const label = manifest.record_video === false ? '本次未录制视频，仍可查看观测图、Graph 与数据。' : VIDEO_NAMES[status] ?? `视频状态：${status ?? '未提供'}`;
     const ready = tracks.filter(track => track.available && track.video.readyState > 0 && !track.video.error);
-    byId('video-status').textContent = `${label}${manifest.busy ? '；正在写入实验，完成后可保存或导出。' : ''}`;
+    const notice = byId('video-status');
+    notice.hidden = manifest.record_video !== false && ['ready', 'complete', 'completed', 'saved'].includes(status);
+    notice.textContent = label;
     byId('play-pause').disabled = ready.length === 0;
     root.querySelector('.video-grid').classList.toggle('four-views', manifest.video_tracks?.includes('overview') ?? false);
     for (const track of tracks) {
       const message = byId(`${track.name}-video-message`);
-      const detail = byId(`${track.name}-video-status`);
+      const detail = track.detail;
       const enabled = Array.isArray(manifest.video_tracks) ? manifest.video_tracks.includes(track.name)
         : manifest.record_video !== false && ['scene', 'cameras'].includes(track.name);
-      track.video.closest('figure').hidden = !enabled && !track.available;
-      if (!enabled && !track.available) continue;
+      detail.hidden = track.video.closest('figure').hidden = !enabled && !track.available;
+      if (detail.hidden) continue;
+      message.classList.remove('short-recording');
       if (track.legacyTwin) {
         message.hidden = false;
         message.textContent = '该实验只保存了 Base 数字孪生录像，未采集 MuJoCo 主视角。';
@@ -304,13 +329,17 @@ export function mountReplayPage(root, parameters) {
         message.textContent = '正在载入视频…';
         detail.textContent = `${track.path} · 等待媒体信息`;
       } else {
-        message.hidden = true;
+        const held = track.video.duration + 0.1 < state.duration;
+        message.hidden = !held;
+        message.classList.toggle('short-recording', held);
+        message.textContent = held ? `录像仅到 ${stamp(track.video.duration)}，之后保持末帧` : "";
         detail.textContent = `${track.path} · ${Number.isFinite(track.video.duration) ? `${track.video.duration.toFixed(3)} 秒` : '时长未提供'}${track.video.duration + 0.1 < state.duration ? ' · 录制短于任务，末尾保持最后画面' : ''}`;
       }
     }
   }
 
   function loadVideos() {
+    renderVideoSteps();
     const paths = new Set((state.manifest.files ?? []).map(file => file.path));
     const legacyTwin = [...paths].some(path => path.startsWith('videos/base-viewer/'));
     byId('scene-video-title').textContent = state.manifest.scene_video_source === 'mujoco_overview'
@@ -328,6 +357,15 @@ export function mountReplayPage(root, parameters) {
     updateDuration();
     videoStatus();
     updateTime();
+    if (state.previewStart && paths.has('video-metadata.json')) {
+      const operation = state.operation;
+      request(fileUrl(state.runId, 'video-metadata.json')).then(metadata => {
+        if (operation !== state.operation || state.playing || state.view !== 'video' || !state.previewStart) return;
+        const blanks = tracks.filter(t => t.available).map(t => metadata.videos?.[t.name]?.initial_blank_s);
+        const start = Math.max(0, ...blanks.filter(Number.isFinite));
+        if (start > 0) seek(Math.ceil(start * 1000) / 1000);
+      }).catch(error => { if (operation === state.operation) showError(error); });
+    }
   }
 
   async function play() {
@@ -337,11 +375,13 @@ export function mountReplayPage(root, parameters) {
     state.master = ready.reduce((longest, track) => track.video.duration > longest.video.duration ? track : longest).video;
     if (state.time >= state.master.duration) seek(0);
     synchronizeVideoTimes(ready.map(track => track.video), state.time);
+    state.previewStart = false;
     state.playing = true;
     byId('play-pause').textContent = '暂停';
     const operation = state.operation;
     const results = await Promise.allSettled(ready.filter(track => track.video.currentTime < track.video.duration).map(track => track.video.play()));
     if (operation !== state.operation) return;
+    if (!state.playing) return;
     const failure = results.find(result => result.status === 'rejected');
     if (failure) { stopPlayback(); showError(new Error(`视频播放失败：${failure.reason?.message ?? failure.reason}`)); }
   }
@@ -352,22 +392,25 @@ export function mountReplayPage(root, parameters) {
     byId('experiment-title').textContent = conciseName(manifest);
     byId('archive-path').textContent = manifest.relative_directory || manifest.directory_name || '';
     byId('experiment-instruction').textContent = manifest.instruction || '未提供任务指令';
-    byId('experiment-meta').textContent = `${formatDate(manifest.created_at)} · ${RESULT_NAMES[manifest.status] ?? manifest.status}`;
+    const outcome = byId('run-outcome');
+    outcome.textContent = RESULT_NAMES[manifest.status] ?? manifest.status ?? '未记录结果';
+    outcome.dataset.status = manifest.status;
+    const mode = {simulation:'仿真', real:'真机', real_robot:'真机'}[manifest.runtime_mode];
+    byId('experiment-meta').textContent = [mode, formatDate(manifest.created_at)].filter(Boolean).join(' · ');
     const progress = state.events.findLast(event => event.kind === 'run_end')?.data?.task_progress;
-    if (progress) byId('experiment-meta').textContent += ` · ${taskProgressSummary(progress)}`;
-    const calls = state.events.filter(event => event.kind === 'vision_model_call').map(modelCallInfo);
-    const metrics = byId('replay-metrics');
-    metrics.replaceChildren();
-    const elapsed = runSeconds(state.events) ?? manifest.duration_s;
-    for (const [label, value] of [['任务用时', Number.isFinite(elapsed) ? `${elapsed.toFixed(1)} 秒` : '未归档'],
-      ['Responses', modelTimes(calls, 'Responses')], ['Decisions', modelTimes(calls, 'Decisions')]]) {
-      const metric = element('div', 'replay-metric');
-      metric.append(element('span', 'muted', label), element('strong', '', value));
-      metrics.append(metric);
-    }
+    if (progress) outcome.title = taskProgressSummary(progress);
+    else outcome.removeAttribute('title');
+    const calls = state.observations.flatMap(frame => frame.calls).map(modelCallInfo);
+    byId('run-calls').textContent = ['Responses', 'Decisions'].map(type => {
+      const count = calls.filter(call => call.type === type).length;
+      return count ? type + ' × ' + count : '';
+    }).filter(Boolean).join('   ');
+    const elapsed = runSeconds(state.events);
+    byId('run-time').textContent = elapsed != null ? '任务 ' + stamp(elapsed)
+      : Number.isFinite(manifest.duration_s) ? '记录 ' + stamp(manifest.duration_s) : '';
     const pending = manifest.retention === 'pending';
-    byId('retention-badge').textContent = pending ? '待保存' : '已归档';
-    byId('retention-badge').classList.toggle('pending', pending);
+    byId('retention-badge').textContent = '待保存';
+    byId('retention-badge').hidden = !pending;
     if (replaceName) {
       byId('experiment-name').value = manifest.name || '';
       byId('save-folder').value = manifest.folder || '';
@@ -412,15 +455,15 @@ export function mountReplayPage(root, parameters) {
       const database = await readObjectData(`/api/experiments/${encodeURIComponent(runId)}/objects`);
       if (operation !== state.operation) return;
       state.database = database;
-      state.objects = objectsSnapshots(state.events);
+      state.objects = objectsSnapshots(state.events, state.stages);
       select.replaceChildren();
       if (database.available) {
-        const option = element('option', '', `实例数据库 · ${database.objects.length} 个实例`);
+        const option = element('option', '', `${state.manifest.finalized ? '最终记录' : '最新记录'} · ${database.objects.length} 个实例`);
         option.value = 'database';
         select.append(option);
       }
       for (const snapshot of state.objects) {
-        const option = element('option', '', `${formatReplayTime(snapshot.event.t_s)} · ${snapshot.title} · #${snapshot.event.id}`);
+        const option = element('option', '', `${stamp(snapshot.event.t_s)} · ${snapshot.title} · 快照 #${snapshot.event.id}`);
         option.value = String(snapshot.event.id);
         select.append(option);
       }
@@ -466,11 +509,12 @@ export function mountReplayPage(root, parameters) {
     if (selected !== 'database' && !snapshot) { board.textContent = '此实验没有可用的物体记录。'; return; }
     const objects = snapshot ? Object.entries(snapshot.progress.entities).map(([key, entity]) =>
       ({...entity, id:String(entity.id ?? key)})) : state.database?.objects ?? [];
-    if (!objects.some(row => row.id === state.entityId)) state.entityId = objects[0]?.id ?? null;
+    if (!objects.some(row => row.id === state.entityId)) state.entityId = objects.find(row => row.transport_status)?.id ?? objects[0]?.id ?? null;
     updateUrl();
     board.dataset.snapshot = `${runId}/${selected}`;
     board.dataset.entity = state.entityId ?? '';
     renderArchiveObjects(board, {objects, selected:state.entityId, snapshot, isCurrent:current,
+      observations:state.observations, openEvidence, snapshots:state.objects, onSnapshot:selectSnapshot,
       onSelect(id) { state.entityId = id; updateUrl(); showObjects().catch(showError); },
       readCapture(id, observation) {
         return readObjectData(`/api/experiments/${encodeURIComponent(runId)}/objects/${encodeURIComponent(id)}/captures/${encodeURIComponent(observation)}`);
@@ -501,239 +545,12 @@ export function mountReplayPage(root, parameters) {
     parent.append(link);
   }
 
-  function renderObservations() {
-    const select = byId('observation-select');
-    select.replaceChildren();
-    const count = state.observations.reduce((sum, observation) => sum + observation.calls.length, 0);
-    const frames = state.observations.filter(item => !item.textOnly);
-    byId('observation-count').textContent = `${frames.length} 次观测 · ${count} 次请求`;
-    select.disabled = !state.observations.length;
-    let index = 0;
-    for (const observation of state.observations) {
-      const responses = observation.calls.filter(event => event.data.endpoint === '/v1/responses').length;
-      const decisions = observation.calls.filter(event => event.data.endpoint === '/v1/decisions').length;
-      const counts = [responses && `Responses ${responses} 次`, decisions && `Decisions ${decisions} 次`].filter(Boolean);
-      const label = observation.textOnly ? '任务路由 · 纯文本' : `第 ${++index} 次观测`;
-      const option = element('option', '', `${label} · ${formatReplayTime(observation.time)} · ${counts.join('，') || '仅有标注图'}`);
-      option.value = observation.id;
-      select.append(option);
-    }
-    if (!state.observations.some(item => item.id === state.observationId)) {
-      state.observationId = frames[0]?.id ?? state.observations[0]?.id ?? null;
-    }
-    showObservation(state.observationId);
-  }
-
-  function showGroundingImages(observation, source, title, panel = byId('grounding-images')) {
-    panel.replaceChildren();
-    const paths = observation?.overlays[source];
-    if (!paths) return;
-    const section = element('details', 'evidence-section');
-    section.open = true;
-    section.append(element('summary', '', title));
-    const grid = element('div', 'evidence-images');
-    for (const [camera, name] of [['3', '头部相机'], ['2', '左腕相机'], ['1', '右腕相机']]) {
-      if (!validFilePath(paths[camera])) continue;
-      const figure = element('figure');
-      const link = element('a');
-      link.href = fileUrl(state.runId, paths[camera]);
-      link.target = '_blank';
-      link.rel = 'noopener';
-      const img = element('img');
-      img.alt = name + ' · ' + title;
-      img.loading = 'lazy';
-      img.src = link.href;
-      link.append(img);
-      figure.append(element('figcaption', '', name), link);
-      grid.append(figure);
-    }
-    section.append(grid);
-    panel.append(section);
-  }
-
-  function showObservation(id) {
-    observationEvidence.clear();
-    const select = byId('observation-model-call');
-    select.replaceChildren();
-    const observation = state.observations.find(item => item.id === id);
-    const tabs = byId('evidence-providers');
-    tabs.replaceChildren();
-    byId('grounding-images').replaceChildren();
-    const selected = observation?.calls.find(event => String(event.id) === state.decisionCallId);
-    const providerOf = event => modelCallInfo(event).type;
-    const providers = ['Responses', 'SAM3', 'Decisions'].filter(name =>
-      name === 'SAM3' ? !observation?.textOnly : observation?.calls.some(event => providerOf(event) === name));
-    const provider = selected ? providerOf(selected) : providers.includes(state.evidenceProvider)
-      ? state.evidenceProvider : observation?.calls.length ? providerOf(observation.calls[0]) : 'SAM3';
-    state.evidenceProvider = provider;
-    const calls = observation?.calls.filter(event => providerOf(event) === provider) ?? [];
-    select.hidden = !calls.length;
-    if (!selected) state.decisionCallId = null;
-    root.querySelector('label[for="replay-observation-model-call"]').hidden = !calls.length;
-    for (const name of providers) {
-      const button = element('button', 'button', name);
-      button.type = 'button';
-      button.setAttribute('aria-pressed', String(name === provider));
-      button.onclick = () => {
-        state.decisionCallId = null;
-        state.evidenceProvider = name;
-        showObservation(id);
-        updateUrl();
-      };
-      tabs.append(button);
-    }
-    if (provider === 'SAM3') showGroundingImages(observation, 'sam3_box_masks', 'SAM3 掩码与提示框');
-    if (provider === 'Responses' && !calls.length)
-      showGroundingImages(observation, 'responses_boxes', 'Responses 返回的观测框');
-    select.disabled = !observation?.calls.length;
-    byId('observation-seek').disabled = !Number.isFinite(observation?.time);
-    if (!observation) {
-      byId('observation-meta').textContent = '本次实验没有归档框图或模型请求。';
-      select.onchange = null;
-      return;
-    }
-    state.observationId = id;
-    byId('observation-select').value = id;
-    byId('observation-meta').replaceChildren();
-    if (!calls.length) {
-      updateUrl();
-      if (!byId('grounding-images').childElementCount) byId('observation-model-evidence').textContent = `本次观测没有归档 ${provider} 证据。`;
-      select.onchange = null;
-      return;
-    }
-    const names = archivedEntityLabels(state.events);
-    const object = id => id === 'table-position-A' ? '桌面 A 位' : displayEntityName(id, names, '物体') + ' #' + id;
-    const episodes = runtimeRecoveryEpisodes(state.events);
-    const recoveryIds = new Set(episodes.flatMap(item => item.steps.map(step => step.event.invocation_id)));
-    for (const event of calls) {
-      const info = modelCallInfo(event);
-      const target = event.data.model_call?.target_id;
-      const option = element('option', '', [recoveryIds.has(event.invocation_id) && '恢复', info.purpose, target && object(target), Number.isFinite(info.elapsed) && info.elapsed.toFixed(2) + ' 秒',
-        '请求 #' + event.id, info.failed && '失败'].filter(Boolean).join(' · '));
-      option.value = String(event.id);
-      select.append(option);
-    }
-    const preferred = selected ?? calls[0];
-    select.value = String(preferred.id);
-    const show = () => {
-      const event = observation.calls.find(item => String(item.id) === select.value);
-      state.decisionCallId = select.value;
-      const related = kind => state.events.find(item => item.kind === kind && event.data.request_hash
-        && item.data?.request_hash === event.data.request_hash
-        && (!item.data.observation_id || item.data.observation_id === event.data.observation_id));
-      const meta = byId('observation-meta');
-      meta.replaceChildren();
-      const call = event.data.model_call;
-      const review = related('placement_review')?.data;
-      const identity = related('delivery_identity')?.data;
-      const poses = related('placement_poses_ready')?.data;
-      const details = element('details');
-      const detail = text => details.append(element('p', '', text));
-      const result = text => meta.append(element('strong', '', text));
-      if (review) {
-        const target = object(review.target_id);
-        const destination = object(review.destination_id);
-        const relations = review.relations ?? [];
-        const goal = relations.find(r => r.reference_id === review.destination_id);
-        const action = (goal?.relation === 'in' ? '放入' : '放到') + destination;
-        if (review.status === 'yes') result('验放通过，' + target + ' 已' + action + '。');
-        else if (review.status === 'no') result('验放未通过，' + target + ' 没有按要求' + action + '。');
-        else result('需要重新观测，暂时无法确认' + target + ' 是否已' + action + '。');
-        if (identity?.boxes_by_id?.[review.target_id]) meta.append(' 已确认是刚才搬运的同一件。');
-        for (const r of relations) {
-          const place = object(r.reference_id) + (r.relation === 'in' ? ' 内' : r.reference_id === 'table-position-A' ? '' : ' 上');
-          const position = r.relation === 'on' && r.reference_id !== 'table-position-A' ? '直接放在' : '在';
-          detail(target + ' ' + (r.value == null ? '未确认是否' : r.value ? '确认' : '未') + position + place + '。');
-        }
-        const change = review.transport_load_change;
-        if (change) detail('搬运时夹爪开度从 ' + change.baseline_position_counts + ' 变为 ' + change.position_counts + ' 计数。');
-      } else if (poses) {
-        result(object(poses.target_id) + ' → ' + object(poses.destination_id) + '，Responses 生成 ' + poses.generated_count + ' 个 6D 放置位姿。');
-        const plan = related('planning_complete')?.data;
-        if (plan?.goalset_batches) {
-          const count = plan.screened_indices.count ?? plan.screened_indices.length;
-          meta.append(element('p', '', 'Agent 按高度扩展为 ' + poses.candidate_count + ' 个候选，' + count + ' 个通过初筛，cuRobo 选中候选 #' + plan.candidate_index + '。'));
-          detail('cuRobo 每批候选数　' + plan.goalset_batches.map(group => group.count ?? group.length).join('、'));
-          const unverified = plan.unverified_indices?.count ?? plan.unverified_indices?.length;
-          if (unverified) detail('其中 ' + unverified + ' 个候选未单独验证。');
-        }
-        if (Number.isFinite(poses.wait_s)) detail('位姿在后台生成，开始放置规划后等待了 ' + poses.wait_s.toFixed(2) + ' 秒。');
-      } else if (event.data.purpose === 'route_task') {
-        const route = related('task_route')?.data;
-        if (route) {
-          result(route.choice === 'online' ? '采用在线编排。' : '采用固化 Graph · ' + route.name);
-          if (route.incompatible_clause) meta.append(' 原选择 ' + route.decision + ' 无法满足“' + route.incompatible_clause + '”。');
-          if (route.source_run_id) detail('固化来源实验　' + route.source_run_id);
-        } else result('未取得有效任务路由。');
-      } else if (event.data.purpose === 'initial_scene') {
-        result('首帧三路图像用于定位物体并绑定固化 Graph 的任务角色。');
-        if (call?.fixed_graph) detail('固化 Graph　' + call.fixed_graph);
-      } else if (event.data.purpose === 'compile_task') {
-        result('根据任务指令和三路相机图像识别物体，在线编排任务 Graph。');
-      } else if (call?.needs?.includes('station_review')) {
-        result('用验放后的新图像确认上一件是否已从 A 位取走，同时定位下一件。');
-      } else if (call?.skill === 'check_remaining_inputs') {
-        result('重新检查来源区还有没有待搬物体，并寻找下一件。');
-      } else if (event.data.purpose === 'verify_grasp_held') {
-        const grip = call?.answers?.object_held;
-        if (grip === 'empty' || grip === 'held') result(grip === 'empty' ? '空抓' : '夹爪持有物体');
-      }
-      const census = state.events.find(item => {
-        const data = censusEvidence(item);
-        return data?.request_hash && data.request_hash === event.data.request_hash
-          && data.observation_id && data.observation_id === event.data.observation_id;
-      });
-      const reused = census?.invocation_id && census.invocation_id !== event.invocation_id
-        && state.events.some(item => item.invocation_id === census.invocation_id
-          && item.kind === 'skill_start' && item.title === 'check_remaining_inputs');
-      const caller = reused ? census.invocation_id : event.invocation_id;
-      const recovery = caller && episodes.find(item => item.entry.data.kind === 'observation'
-        && item.entry.data.fault_invocation_id === caller);
-      const survey = (reused || recovery) && sourceLabel(censusEvidence(census));
-      if (reused || recovery) {
-        const note = element('p', '', reused ? '清点余件复用了本次' + (review ? '验放' : '观测') + '结果。' : '');
-        if (survey) note.append(survey + '。');
-        if (recovery) {
-          const reason = recoveryReason(recovery);
-          const outcome = recoveryResult(recovery);
-          if (reason && reason !== survey) note.append(reason + '。');
-          if (outcome) note.append('恢复后' + outcome + '。');
-          const link = element('a', '', '查看观测恢复');
-          link.href = '#replay?' + new URLSearchParams({view: 'graph', run: state.runId, scope: recovery.id});
-          note.append(' ', link);
-        }
-        meta.append(note);
-      }
-      if (identity) {
-        const matched = Object.keys(identity.boxes_by_id).filter(id => id !== review?.target_id);
-        if (matched.length) detail('还识别到 ' + matched.map(object).join('、') + '。');
-        const missing = identity.unbound_ids;
-        if (missing.length) detail('画面中未找到与 ' + missing.map(object).join('、') + ' 对应的物体。');
-        if (missing.count) detail('有 ' + missing.count + ' 件物体未找到对应的图像。');
-      }
-      if (call?.preconditions) detail('调用条件　' + factSummary(Object.keys(call.preconditions), call.preconditions));
-      if (call?.expected_effects) {
-        const fields = Object.keys(call.expected_effects);
-        const known = fields.filter(key => call.expected_effects[key] === true);
-        const unknown = fields.filter(key => call.expected_effects[key] !== true);
-        if (known.length) detail('已得到答案　' + factSummary(known));
-        if (unknown.length) detail('尚未确认　' + factSummary(unknown));
-      }
-      if (call?.skill) detail('调用方　' + call.skill);
-      if (details.childElementCount) {
-        details.prepend(element('summary', '', '查看判断依据和调用条件'));
-        meta.append(details);
-      }
-      updateUrl();
-      if (!validFilePath(event.data.artifact) && !validFilePath(event.artifact)) {
-        observationEvidence.clear();
-        byId('observation-model-evidence').textContent = '调用事件已记录，原始请求与响应文件未归档。';
-        return;
-      }
-      void observationEvidence.show(state.runId, [event], {displayedSurvey: survey});
-    };
-    select.onchange = show;
-    show();
+  function openEvidence(event, frame) {
+    state.observationId = frame?.id ?? event.data.observation_id ?? 'request-' + event.id;
+    state.decisionCallId = event ? String(event.id) : null;
+    state.evidenceProvider = null;
+    renderedViews.delete('observations');
+    setView('observations');
   }
 
   function showNode(node, event = null) {
@@ -829,12 +646,7 @@ export function mountReplayPage(root, parameters) {
       const observation = state.observations.find(record => record.calls.some(call => call.id === item.id));
       if (observation) {
         const button = element('button', 'button', `查看 ${modelCallInfo(item).type} 证据`);
-        button.addEventListener('click', () => {
-          state.decisionCallId = String(item.id);
-          state.observationId = observation.id;
-          renderedViews.delete('observations');
-          setView('observations');
-        });
+        button.addEventListener('click', () => openEvidence(item, observation));
         byId('node-artifacts').append(button);
       }
     }
@@ -938,6 +750,7 @@ export function mountReplayPage(root, parameters) {
         state.events = events;
         state.graph = buildExecutionGraph(events);
         state.observations = decisionObservations(events);
+        state.stages = replayStages(events);
         objectCache.clear();
         renderedViews.clear();
       } else {
@@ -993,6 +806,8 @@ export function mountReplayPage(root, parameters) {
     policy.clear();
     releaseVideoFiles();
     clearGeometry();
+    byId('library-toggle').setAttribute('aria-expanded', 'false');
+    root.scrollTop = 0;
     state.runId = runId;
     state.manifest = null;
     state.selectedNode = null;
@@ -1023,6 +838,7 @@ export function mountReplayPage(root, parameters) {
       state.events = events;
       state.graph = buildExecutionGraph(state.events);
       state.observations = decisionObservations(events);
+      state.stages = replayStages(events);
       byId('empty-selection').hidden = true;
       byId('experiment-content').hidden = false;
       byId('node-title').textContent = '节点详情';
@@ -1041,6 +857,7 @@ export function mountReplayPage(root, parameters) {
       renderedViews.clear();
       updateDuration();
       seek(time);
+      state.previewStart = time === 0 && !params.has('t');
       setView(state.view);
       scheduleRefresh();
     } catch (error) {
@@ -1105,6 +922,7 @@ export function mountReplayPage(root, parameters) {
   function releaseVideoFiles() {
     for (const track of tracks) {
       track.available = false;
+      track.video.closest('.focused')?.querySelector('.focus-track').click();
       if (track.video.hasAttribute('src')) {
         track.video.removeAttribute('src');
         track.video.load();
@@ -1122,6 +940,7 @@ export function mountReplayPage(root, parameters) {
     state.runId = null;
     state.manifest = null;
     state.events = [];
+    state.stages = [];
     state.graph = null;
     state.selectedNode = null;
     evidence.clear();
@@ -1238,23 +1057,40 @@ export function mountReplayPage(root, parameters) {
   }
   for (const track of tracks) {
     const video = track.video;
+    const figure = video.closest('figure');
+    track.detail = element('p');
+    byId('video-files').append(track.detail);
+    const focus = element('button', 'focus-track', '⛶');
+    focus.setAttribute('aria-pressed', 'false');
+    focus.setAttribute('aria-label', '单独查看' + track.label);
+    focus.title = '单独查看或恢复多视角';
+    focus.onclick = () => {
+      const solo = figure.classList.toggle('focused');
+      focus.setAttribute('aria-pressed', String(solo));
+      focus.textContent = solo ? '⊞' : '⛶';
+    };
+    figure.querySelector('figcaption').append(focus);
+    video.onclick = () => focus.click();
     video.addEventListener('loadedmetadata', () => { updateDuration(); synchronizeVideoTimes([video], state.time); videoStatus(); updateTime(); });
     video.addEventListener('error', videoStatus);
     video.addEventListener('timeupdate', () => {
-      if (video === state.master && state.playing) {
-        state.time = clampReplayTime(video.currentTime, state.duration);
-        const second = Math.floor(state.time);
-        if (second !== savedVideoSecond) { savedVideoSecond = second; updateUrl(); }
-        synchronizeVideoTimes(tracks.filter(item => item.video !== video && item.available).map(item => item.video), state.time, 0.18);
-      }
+      if (video !== state.master || !state.playing) return;
+      state.time = clampReplayTime(video.currentTime, state.duration);
+      const second = Math.floor(state.time);
+      if (second !== savedVideoSecond) { savedVideoSecond = second; updateUrl(); }
+      synchronizeVideoTimes(tracks.filter(item => item.video !== video && item.available).map(item => item.video), state.time, 0.18);
       updateTime();
     });
-    video.addEventListener('ended', () => { if (state.master === video) { state.time = video.currentTime; stopPlayback(); updateTime(); updateUrl(); } });
+    video.addEventListener('ended', () => { if (state.master === video && state.playing) { state.time = video.currentTime; stopPlayback(); updateTime(); updateUrl(); } });
   }
   byId('play-pause').addEventListener('click', () => play().catch(showError));
   byId('playback-seek').addEventListener('input', event => { stopPlayback(); seek(event.target.value); });
   byId('playback-speed').addEventListener('change', event => { for (const track of tracks) track.video.playbackRate = Number(event.target.value); });
   byId('seek-node').addEventListener('click', () => { const selection = state.selectedNode; if (selection) { setView('video'); seek(selection.event?.t_s ?? selection.node.startTime); } });
+  byId('library-toggle').onclick = event => {
+    const button = event.currentTarget;
+    button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+  };
   byId('experiment-search').addEventListener('input', () => {
     if (state.mutating) return;
     state.selectedRunIds.clear();
@@ -1317,12 +1153,13 @@ export function mountReplayPage(root, parameters) {
   byId('graph-zoom-out').addEventListener('click', () => policy.zoom(0.8));
   byId('graph-fit').addEventListener('click', () => policy.fit());
   byId('graph-reset').addEventListener('click', () => policy.reset());
-  byId('objects-snapshot').addEventListener('change', () => { state.objectsId = byId('objects-snapshot').value; updateUrl(); showObjects().catch(showError); });
-  byId('observation-select').addEventListener('change', () => showObservation(byId('observation-select').value));
-  byId('observation-seek').addEventListener('click', () => {
-    const observation = state.observations.find(item => item.id === state.observationId);
-    if (Number.isFinite(observation?.time)) { stopPlayback(); setView('video'); seek(observation.time); }
-  });
+  function selectSnapshot(id) {
+    state.objectsId = String(id);
+    byId('objects-snapshot').value = state.objectsId;
+    updateUrl();
+    showObjects().catch(showError);
+  }
+  byId('objects-snapshot').addEventListener('change', event => selectSnapshot(event.target.value));
   byId('standalone-graph').addEventListener('click', event => {
     event.preventDefault(); root.classList.toggle('graph-only'); setView('graph'); policy.fit();
   });

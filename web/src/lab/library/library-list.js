@@ -50,10 +50,8 @@ export function createLibraryList({ state, byId, element, document, openRun, cle
       btn.setAttribute('aria-pressed', String(state.folder === key));
       btn.title = `${label} · 共 ${records.length} 条，已结束 ${ended.length} 条，成功 ${successes} 条`;
       btn.setAttribute('aria-label', btn.title + (ended.length ? '，成功率 ' + percent : '，暂无成功率'));
-      const track = element('span', 'lab-folder-track');
-      track.style.setProperty('--success', `${(rate ?? 0) * 100}%`);
       const score = element('span', 'lab-folder-score', ended.length ? `${successes} / ${ended.length}` : '0 条');
-      btn.append(element('span', 'lab-folder-name', label), element('strong', 'lab-folder-rate', percent), track, score);
+      btn.append(element('span', 'lab-folder-name', label), element('strong', 'lab-folder-rate', percent), score);
       btn.addEventListener('click', () => {
         if (state.folder === key || state.mutating) return;
         state.folder = key;
