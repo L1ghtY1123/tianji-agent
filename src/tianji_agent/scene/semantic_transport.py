@@ -1,4 +1,4 @@
-"""Bounded semantic transport for a held/released source absent from head RGB.
+"""Synchronized RGBD transport with optional instance masks on the head view.
 
 Ordinary requests retain the native wire format. The narrow extension uses the
 public background codec only to carry depth/calibration, plus exact RGB mask
@@ -12,7 +12,6 @@ from copy import deepcopy
 import numpy as np
 
 TRANSPORT = "registered-semantic-empty-head-v1"
-HEAD_TRANSPORT = "registered-semantic-targetless-head-v1"
 ALL_TRANSPORT = "registered-semantic-targetless-three-v1"
 CAMERAS = ("1", "2", "3")
 IDENTITY_FIELDS = ("observation_set_id", "sam3_generation", "confirmed_instance_id", "selection_generation")
@@ -42,8 +41,7 @@ def _mask_shape(view):
 
 
 def _validate_views(views, identity, *, targetless=False, timestamp_matched=False):
-    allowed = (("3",), CAMERAS) if targetless else (CAMERAS,)
-    if not isinstance(views, Mapping) or tuple(views) not in allowed:
+    if not isinstance(views, Mapping) or tuple(views) != CAMERAS:
         raise ValueError("optional-head mapping requires the original ordered three cameras")
     instances = set()
     joints = None
@@ -76,7 +74,9 @@ def encode_project_semantic_request(payload, *, exclusion_state="selected", time
     targetless = (exclusion_state == 'observation' and payload.get('confirmed_instance_id') == ''
                   and payload.get('mapping_mode', 'semantic') == 'semantic')
     empty_head = isinstance(views, Mapping) and isinstance(views.get("3"), Mapping) and views["3"].get("instance_masks") == {}
-    if exclusion_state not in ("selected", "observation", "held", "released") or (not empty_head and not targetless):
+    if exclusion_state not in ("selected", "observation"):
+        raise ValueError("invalid mapping exclusion_state")
+    if not empty_head and not targetless:
         return encode_semantic_esdf_request(payload)
     if set(payload) not in (set(IDENTITY_FIELDS) | {"views"}, set(IDENTITY_FIELDS) | {"views", "mapping_mode"}):
         raise ValueError("optional-head semantic request schema is invalid")
@@ -101,7 +101,7 @@ def encode_project_semantic_request(payload, *, exclusion_state="selected", time
     depth_request = encode_semantic_esdf_request({**identity, "mapping_mode": "background",
         "confirmed_instance_id": "", "sam3_generation": 0,
         "views": {camera: view | {"instance_masks": {}} for camera, view in views.items()}})
-    transport = (HEAD_TRANSPORT if tuple(views) == ('3',) else ALL_TRANSPORT) if targetless else TRANSPORT
+    transport = ALL_TRANSPORT if targetless else TRANSPORT
     return {"transport": transport, "semantic_identity": identity,
             "depth_request": depth_request, "semantic_masks": masks}
 
@@ -109,13 +109,14 @@ def encode_project_semantic_request(payload, *, exclusion_state="selected", time
 def decode_project_semantic_request(payload, *, exclusion_state="selected", timestamp_matched=False):
     from tianji_agent.algorithm_clients.curobov2fast.semantic_esdf_transport import decode_semantic_esdf_request
 
+    if exclusion_state not in ("selected", "observation"):
+        raise ValueError("invalid mapping exclusion_state")
     if not isinstance(payload, Mapping) or "transport" not in payload:
         return decode_semantic_esdf_request(payload)
     if (set(payload) != {"transport", "semantic_identity", "depth_request", "semantic_masks"}
-            or payload["transport"] not in (TRANSPORT, HEAD_TRANSPORT, ALL_TRANSPORT)
-            or exclusion_state not in ("selected", "observation", "held", "released")):
+            or payload["transport"] not in (TRANSPORT, ALL_TRANSPORT)):
         raise ValueError("optional-head transport schema or exclusion state is invalid")
-    targetless = payload['transport'] in (HEAD_TRANSPORT, ALL_TRANSPORT)
+    targetless = payload['transport'] == ALL_TRANSPORT
     if targetless and exclusion_state != 'observation':
         raise ValueError('targetless transport requires observation exclusion state')
     identity = payload["semantic_identity"]
@@ -127,8 +128,7 @@ def decode_project_semantic_request(payload, *, exclusion_state="selected", time
         raise ValueError("depth transport and semantic capture identity differ")
     decoded = decode_semantic_esdf_request(depth_request)
     masks = payload["semantic_masks"]
-    cameras = ('3',) if payload['transport'] == HEAD_TRANSPORT else CAMERAS
-    if not isinstance(masks, Mapping) or tuple(masks) != cameras or tuple(decoded["views"]) != cameras:
+    if not isinstance(masks, Mapping) or tuple(masks) != CAMERAS or tuple(decoded["views"]) != CAMERAS:
         raise ValueError("optional-head sidecar must preserve the original three camera identities")
     total = 0
     for camera, view in decoded["views"].items():

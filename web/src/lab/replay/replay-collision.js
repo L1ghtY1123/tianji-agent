@@ -46,10 +46,8 @@ export async function loadCollisionStage(event, load) {
   return {...snapshot, mesh_layers: Object.fromEntries(layers)};
 }
 
-const sceneInputs = {global: '物体几何与头部深度', local: '头部深度'};
-const sceneLayers = {all_entities_and_head: '全部实体与头部深度', tables_bins_and_head: '桌面和料盒与头部深度'};
-
 function layerType(layer) {
+  if (layer.geometry_source === 'container_occupancy') return '盒体保守占据';
   if (Array.isArray(layer.surface_centers_world_m)) return 'TSDF / ESDF';
   if (layer.asset_id) return 'CAD';
   if (['single_view_depth_obb', 'observed_obb'].includes(layer.geometry_source)) return 'OBB';
@@ -59,12 +57,16 @@ function layerType(layer) {
 function layerSource(layer, context, snapshot) {
   const id = layer.instance_id ?? layer.name?.split('::')[1];
   const source = context.geometry_sources?.[id];
+  if (layer.geometry_source === 'container_occupancy') {
+    const container = layer.container_id ?? source?.occupancy?.container_id;
+    return [container && '盒体 #' + container, '本件位姿未测', '仅供避障'].filter(Boolean).join(' · ');
+  }
   const frame = layer.observation_id ?? source?.observation_id;
   if (!frame || !snapshot.observation_id) return '';
   const camera = {'3': '头部', '2': '左腕', '1': '右腕'}[layer.camera_id ?? source?.camera_id];
   const origin = frame === snapshot.observation_id ? '本帧'
-    : source?.tracking_lost ? '跟踪丢失，沿用历史'
-    : source?.position_invalidated ? '移动后未重测，沿用历史' : '历史';
+    : source?.position_invalidated ? '历史记录，原位姿已失效'
+    : source?.tracking_lost ? '跟踪丢失，沿用历史' : '历史实测';
   const revision = source?.measurement_revision;
   return [origin, camera, revision && `v${revision}`].filter(Boolean).join(' · ');
 }
@@ -79,8 +81,7 @@ export function createReplay(panel, events, load) {
       const context = event.data.stage_context;
       const target = context.selected_instance_id;
       const returnCapture = context.input_source === 'synchronized_rgbd';
-      const scope = sceneLayers[context.world_semantics]
-        ?? (returnCapture ? '记忆实体与当前头部深度' : sceneInputs[context.scope] ?? '测量来源未归档');
+      const scope = context.world_semantics === 'all_entities_and_head' ? '全部有效实体与头部深度' : '历史快照';
       const purpose = returnCapture ? '空手回位'
         : {return_observe_v1: '空手回位', unpack_v1: '拆包就位'}[context.policy_node?.template_id];
       const name = target ? '抓取 ' + displayEntityName(target, context.object_labels, displayEntityName(target, labels))

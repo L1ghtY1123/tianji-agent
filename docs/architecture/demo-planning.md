@@ -1,5 +1,7 @@
 # Luna grasp and placement planning
 
+本页保留历史规划实验。当前抓放和回位按[场景组装规则](task-graph-and-scene-memory.md#一次发布的边界)执行。
+
 抬升、验握并挂载后，以实测关节为起点。task 1 取 A 点 XY，沿用抓取旋转，指端高度为实测桌高加 105 至 140 mm，间隔 5 mm。普通放置将 4 个物体位姿沿世界 +Z 各偏移 0 至 35 mm，间隔 5 mm。通过预检的候选按高度升序同批求解，低位优先。姿态限制在候选筛选时按本段配置应用。普通任务默认各 45°，可关闭。`task1` 始终启用独立上限，默认各 15°。单次调用放置求解器。求解或校验失败即停止。全程核对机械臂、手指和挂载碰撞，开爪后保留挂载上撤，完成后脱附。
 
 当前 GraspGen 抓取深度以两夹爪对齐的安装原点为基准，默认前移 20 mm，天机指端比模型接触点深入 10 mm。下文早期实验中的 10 mm 使用接触点基准。参见[当前抓姿技能](../../skills/generate_grasps/SKILL.md)。
@@ -130,17 +132,15 @@ The read-only `/tools/resolve_release_height` queries those exact envelopes in t
 
 Exactly one `/tools/plan_place` follows with the resolved position/quaternion, carrying binding, measured gripper feedback and current settings. Its internal cuRobo IK remains allowed. Approach/place trajectories and a detached open-gripper retreat are checked before execution. Stale tokens, cancellation, missing attachment, collisions and planner failures propagate without an alternate release pose.
 
-## Release acceptance and retained scene
+## Historical release experiments
 
 The demo dispatch in `placement.release_endpoint_evidence` evaluates actual feedback using attachment footprint containment in the assigned region and attachment/gripper floor clearance. Position and rotation differences remain diagnostics; they are not 2 mm/2 degree gates. The bound geometry/height-resolution evidence and full collision validation immediately before opening remain required. Original non-demo release logic remains separate.
 
 The frozen derived-lift experiment executed grasp/lift with verified holding and planned the single fixed release, but its loaded release feedback was 22.21 micrometres below the 5 mm attachment gap (30.48 micrometres TCP error). Both the endpoint gate and actual GPU validation rejected opening. This evidence, together with the prior 37 micrometre load probe, motivates the 0.1 mm commanded-height reserve; actual gaps below 5 mm still fail. The regression fixture is `tests/fixtures/luna_loaded_release.json`. Controller settings and force limits are unchanged.
 
-After verified release, `publish_released_object` sends the grasp-to-release rigid transform to `/perception/update`. The existing target voxel layer and `semantic_instance::<id>::height_completion` cuboid move atomically; original voxel values and other objects remain unchanged. The completion cuboid can extend down to the measured destination support to cover settling. This is explicitly an action prediction, not a new RGBD measurement. Scene token changes while original observation identity is retained. Return motion therefore checks the released object without a new map acquisition.
+The historical release experiment moved the target layer using the gripper transform. The current planner invalidates the old pose after release. A new publication requires the full committed inventory and current head depth. See [scene assembly](task-graph-and-scene-memory.md#一次发布的边界).
 
-The canonical model retains `position_source` and `settling_envelope_floor_z_m` as audit evidence. `sdk_scene.sdk_scene_model` separates these two project fields from public cuRobo primitive arguments at solver construction and native scene refresh. The released pose, dimensions, settling envelope and supported material fields are preserved; native voxel grids remain unchanged. Unknown geometry arguments still fail SDK validation. This boundary is shared by single-arm IK/planning and dual-arm return planning.
 
-Demo maps are inventory-only semantic maps with measured table models and explicitly labeled completion layers. The obsolete all-background bootstrap mode is rejected by the demo decoder.
 
 ## Verification scope
 

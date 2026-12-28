@@ -96,27 +96,12 @@ def build_scene_request(snapshot, target, *, settings, exclusion_state):
     if visible_ids != current_ids:
         raise ValueError('geometry_instance_masks_mismatch')
     payload['geometry_objects'] = snapshot['geometry_objects']
-    if snapshot.get("demo_mapping") is True:
-        payload["demo_mapping"] = True
-        payload["demo_tables"] = snapshot.get("demo_tables")
-    radius = 0.
-    for obj in snapshot['objects']:
-        if obj is not target and (obj['id'] not in declared_ids or obj.get('kind') == 'bin'):
-            continue
-        points = obj.get('points_world_m', ())
-        if len(points):
-            extent = np.ptp(np.asarray(points), axis=0)
-            diameter = np.linalg.norm(extent)
-            radius = max(radius, float(diameter) + obj.get('uncertainty_m', .005)
-                         + settings['attachment']['margin_m'])
+    payload["demo_mapping"] = True
+    payload["demo_tables"] = snapshot["demo_tables"]
     return {**payload, "planning_settings": settings,
-            "instance_floor_heights_m": {obj['id']: float(obj['placement_reference']['floor_z_m'])
-                for obj in snapshot['objects'] if obj['id'] in visible_ids and obj.get('kind') == 'bin'
-                and 'floor_z_m' in obj.get('placement_reference', {})},
             "camera_capture_metadata": camera_capture_metadata,
             "checkpoint": snapshot.get("checkpoint"),
             "full_observation_complete": True,
-            "mapping_max_sphere_radius_m": float(np.ceil(radius / .05) * .05),
             "exclusion_state": exclusion_state, "gripper_joint_positions_rad": {
                 arm: float(state["gripper_position_rad"])
                 for arm, state in snapshot["arms"].items()},

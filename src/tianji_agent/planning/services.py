@@ -243,7 +243,6 @@ class Algorithms:
         settings = PlanningSettings.model_validate(planning_settings or {}).model_dump()
         payload = build_scene_request(snapshot, target, settings=settings, exclusion_state=exclusion_state)
         result = self.request("/perception/build", payload)
-        result.pop('tsdf_surfaces', None)
         if result.get('target_id') == '':
             result['target_id'] = None
         return result

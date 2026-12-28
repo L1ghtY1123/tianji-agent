@@ -174,12 +174,11 @@ class TransferRecovery:
             c.check_generation()
             if kind == 'observation' and name in {'verify_unpack', 'verify_placement'}:
                 await c.close_transfer_motion()
-                # An unresolved release or process can invalidate the very obstacle needed to move.
-                # Spend the authorized review on newer stationary images, never on an unsafe return.
-                if target in c.memory.geometry.moved:
-                    c.emit('recovery_view_ready', '物体原位姿已失效，保持静止补验本次动作', {
+                gaps = c.memory.collision_gaps(c.state['generation'])
+                if gaps:
+                    c.emit('recovery_view_ready', '避障实体未覆盖，保持静止补验本次动作', {
                         'target_id': target, 'viewpoint': 'current', 'moved': False,
-                        'reason': 'motion_invalidated_position'})
+                        'reason': 'collision_measurement_required', 'reasons': gaps})
                 else:
                     prepared = await prepare_recovery_view(self, target_id=target, reason=frame['reason'], require_pose=True)
                     c.emit('recovery_view_ready', '在观测位重新采集三图，仅重验本次动作', prepared)

@@ -173,10 +173,9 @@ def _container_occupancy(key, row, entities, state, stored):
             **{k: stored[k] for k in ('observation_id', 'generation', 'camera_id')}}
 
 
-def collision_models(entities, state, *, frame, generation, missing_evidence=None):
-    """Keep occluded measurements. Never publish the old location of a moved object."""
-    geometry_objects, tables, sources = [], {}, {}
-    missing = {}
+def collision_inventory(entities, state, *, generation):
+    """Resolve obstacle geometry and all gaps without publishing a scene."""
+    resolved, missing = {}, {}
     for key, row in entities.items():
         if row['kind'] == 'marker' or row['status'] in {'removed', 'consumed'}:
             continue
@@ -186,13 +185,24 @@ def collision_models(entities, state, *, frame, generation, missing_evidence=Non
         revision, stored = state.latest[key]
         if stored['generation'] != generation:
             raise ValueError('collision_measurement_generation_mismatch:' + key)
-        current = stored['observation_id'] == frame
         bound = None
         if key in state.moved:
             bound = _container_occupancy(key, row, entities, state, stored)
             if not bound:
                 missing[key] = 'motion_invalidated_position'
                 continue
+        resolved[key] = (revision, stored, bound)
+    return resolved, missing
+
+
+def collision_models(entities, state, *, frame, generation, missing_evidence=None):
+    resolved, missing = collision_inventory(entities, state, generation=generation)
+    if missing:
+        raise CollisionMeasurementRequired(frame, missing, missing_evidence or {})
+    geometry_objects, tables, sources = [], {}, {}
+    for key, (revision, stored, bound) in resolved.items():
+        row = entities[key]
+        current = stored['observation_id'] == frame
         if row['kind'] == 'table':
             tables[key] = deepcopy(stored['table'])
             kind = 'cuboid'
@@ -215,8 +225,6 @@ def collision_models(entities, state, *, frame, generation, missing_evidence=Non
                         'current': current, 'visibility': row['visibility'], 'measurement_revision': revision,
                         'position_invalidated': key in state.moved, 'tracking_lost': row['status'] == 'lost',
                         **{k: stored[k] for k in ('observation_id', 'generation', 'camera_id', 'capture_time_s')}}
-    if missing:
-        raise CollisionMeasurementRequired(frame, missing, missing_evidence or {})
     primary = next(iter(tables), None)
     return {'geometry_sources': sources, 'geometry_objects': geometry_objects,
             'demo_tables': {'tables': tables, 'primary_table_id': primary,

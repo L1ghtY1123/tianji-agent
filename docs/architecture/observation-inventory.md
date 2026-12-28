@@ -1,5 +1,7 @@
 # 观测、物体清单与碰撞场景
 
+本页为 2026 年 10 月的历史记录。当前规则见[碰撞场景组装与记忆](task-graph-and-scene-memory.md#一次发布的边界)。
+
 2026-10-14 三路线实现说明。旧版验收见 `data/observation-inventory-20261013/`，本版验证见 `data/transfer-routes-20261014/`。通过单元测试不等于实际抓放验证。
 
 ## ID 的唯一规则

@@ -1,6 +1,6 @@
 {
   "id": "capture_return_rgbd",
-  "call_when": "仅限已授权的观测恢复。本次上撤或停机已核实，视觉效果未决，实测尚未到观测位。",
+  "call_when": "仅限已授权的观测恢复。本次上撤或停机已核实，视觉效果未决，全部必要实体有可信占据，实测尚未到观测位。",
   "description": "核对当前物体的释放和上撤回执或本次策略停机回执，空手且已解除挂载。采集晚于回执的同步三路 RGBD。保留三图，绑定头部 3 深度与当前控制代次、标定、会话和双臂实测关节。只产生回位建图输入，不更新实体、不选件、不验收、不运动。",
   "capability": "Authorized observation recovery only. Freeze cameras 1, 2 and 3 for one motion. Only head 3 supplies TSDF depth. No Responses, Decisions, segmentation of instances or object measurements.",
   "inputs": ["action_receipt", "current_robot_feedback", "synchronized_rgbd"],

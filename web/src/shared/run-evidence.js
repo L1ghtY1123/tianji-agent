@@ -74,9 +74,11 @@ export function runStatusSummary(run) {
   const { holding, collision_model: model } = evidence;
   const parts = [];
   if (run.task_progress) parts.push(taskProgressSummary(run.task_progress));
-  const table = run.scene_evidence?.table_cache;
-  if (table?.table_revision) parts.push(`桌面：初始头部测量${table.cache_hit ? ' · 正在复用' : ''} · ${table.table_revision}`);
-  if (run.scene_evidence?.excluded_instance_id) parts.push(`当前地图排除 ID ${run.scene_evidence.excluded_instance_id}`);
+  const tables = run.scene_evidence?.measured_tables;
+  if (tables?.table_ids?.length) {
+    const retained = new Set(tables.retained_table_ids);
+    parts.push(tables.table_ids.map(id => `桌面 #${id} · ${retained.has(id) ? '历史实测' : '本帧实测'}`).join('、'));
+  }
   if (holding) {
     const names = { held: '持物', release_pending: '释放待确认', provisional: '暂定持物', released: '已释放' };
     parts.push(`${holding.arm ?? '—'} 臂 ${names[holding.state] ?? holding.state ?? '持物状态未知'} · ${holding.verified ? '已验证' : '未确认'}`);

@@ -67,6 +67,9 @@ def check_layers(root=ROOT):
             if layer == 'memory' and isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if node.value in {'NO_BIND', 'visual_identity', 'responses_scene_assignment', 'assignments'}:
                     errors.append(f'{relative}:{node.lineno} model protocol in physical memory: {node.value}')
+            if (layer != 'memory' and isinstance(node, ast.Attribute) and node.attr in {'geometry', '_geometry'}
+                    and isinstance(node.value, ast.Attribute) and node.value.attr == 'memory'):
+                errors.append(f'{relative}:{node.lineno} query geometry through MemoryManager')
             if (layer == 'memory' or module == 'runtime.scene_publication') and isinstance(node, ast.Attribute):
                 if node.attr == 'task_progress':
                     errors.append(f'{relative}:{node.lineno} task ledger accessed by physical state')

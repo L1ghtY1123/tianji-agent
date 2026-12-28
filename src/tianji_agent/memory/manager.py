@@ -6,7 +6,9 @@ from .contracts import (
 )
 from .database import ObjectDatabase
 from .deliveries import delivery_events
-from .measurements import GeometryState, collision_models, measurement_reference, observation_update, table_reference
+from .measurements import (
+    GeometryState, collision_inventory, collision_models, measurement_reference, observation_update, table_reference,
+)
 from .objects import ObjectMemory, restored_object_record
 from .registration import ObjectRegistrar
 from .relations import ObjectHistory
@@ -21,7 +23,7 @@ class MemoryManager:
         self._database = database
         self._on_invalidated = on_invalidated
         self.objects = ObjectMemory()
-        self.geometry = GeometryState()
+        self._geometry = GeometryState()
         self._measurement = None
         self.collision = SpatialMemory()
         self._registrar = ObjectRegistrar(database)
@@ -41,29 +43,44 @@ class MemoryManager:
     def revision(self):
         return self._database.revision
 
+    @property
+    def geometry_revision(self):
+        return self._geometry.revision
+
+    @property
+    def invalidated_pose_ids(self):
+        """Positions that cannot seed remeasurement, even if a conservative obstacle exists."""
+        return frozenset(self._geometry.moved)
+
+    def collision_gaps(self, generation):
+        """Check the same committed inventory as scene_input without granting motion."""
+        self.synchronize()
+        _, missing = collision_inventory(self.objects.entities(), self._geometry, generation=generation)
+        return missing
+
     def bind_world(self, world_key):
         self._registrar.world_key = world_key
         self.synchronize()
 
     def synchronize(self):
-        self._committed(self._database.changes_since(self.geometry.database_revision))
+        self._committed(self._database.changes_since(self._geometry.database_revision))
 
     def _committed(self, changes):
         """Both projections consume the very same committed rows, including retirements."""
         world = self._registrar.world_key
         latest = {row['entity_id']: row['state'] for row in changes
-                  if row['revision'] > self.geometry.database_revision and row['state'].get('world_key') == world}
+                  if row['revision'] > self._geometry.database_revision and row['state'].get('world_key') == world}
         if latest:
             self.objects.restore(tuple(restored_object_record({**state, 'id': key}) for key, state in latest.items()))
-        changed = self.geometry.apply(changes, world_key=world)
-        self.collision.synchronize(self.geometry.database_revision, changed)
+        changed = self._geometry.apply(changes, world_key=world)
+        self.collision.synchronize(self._geometry.database_revision, changed)
         if changed and self._on_invalidated:
             self._on_invalidated()
 
     def invalidate_position(self, identifier):
         """A failed pickup can displace the item without providing a new measurement."""
-        self.geometry.moved.add(identifier)
-        self.geometry.revision += 1
+        self._geometry.moved.add(identifier)
+        self._geometry.revision += 1
         self.collision.invalidate([identifier])
         if self._on_invalidated:
             self._on_invalidated()
@@ -177,7 +194,7 @@ class MemoryManager:
             return None
         # Regions can be bound later. Physical instance IDs and the committed association cannot change.
         instances = sorted(o['id'] for o in observation['objects'] if o['kind'] != 'marker')
-        return self.geometry.revision, identity, instances
+        return self._geometry.revision, identity, instances
 
     def has_measurement(self, observation):
         return (self._measurement is not None and self._measurement == self._measurement_key(observation)
@@ -187,7 +204,7 @@ class MemoryManager:
         """A sensor-only exposure may read committed geometry but cannot supply new measurements."""
         if not observation.get('capture_only'):
             return self.has_measurement(observation)
-        return bool(self.geometry.latest and observation.get('mapping_request_hash')
+        return bool(self._geometry.latest and observation.get('mapping_request_hash')
                     and not observation.get('identity_binding') and not observation.get('objects')
                     and not observation.get('demo_tables') and set(observation['views']) == {'1', '2', '3'}
                     and all(not v.get('identity_masks') and not v.get('instance_masks')
@@ -198,7 +215,7 @@ class MemoryManager:
         self.synchronize()
         if not self.has_mapping_input(observation):
             raise ValueError('scene_update_input_unconfirmed')
-        revision = self.geometry.database_revision
+        revision = self._geometry.database_revision
         records = self.objects.entities()
         active = {key for key, row in records.items() if row['status'] == 'active'}
         frame = observation['observation_id']
@@ -208,7 +225,7 @@ class MemoryManager:
         current_tables = {} if observation.get('capture_only') else observation['demo_tables']['tables']
         if current_tables.keys() - {key for key in active if records[key]['kind'] == 'table'}:
             raise ValueError('collision_observation_table_mismatch')
-        models = collision_models(records, self.geometry, frame=frame, generation=observation['generation'],
+        models = collision_models(records, self._geometry, frame=frame, generation=observation['generation'],
                                   missing_evidence=missing_evidence)
         for key, source in models['geometry_sources'].items():
             source['mask_cameras'] = sorted(k for k, v in observation['views'].items() if key in v.get('identity_masks', {}))
@@ -223,6 +240,6 @@ class MemoryManager:
                     raise ValueError('collision_geometry_not_committed_to_database:' + key)
         lifecycle = CollisionLifecycle(
             required_entity_ids=sorted(obj['id'] for obj in models['geometry_objects']),
-            retired_entity_ids=sorted(self.geometry.retired))
+            retired_entity_ids=sorted(self._geometry.retired))
         return {**observation, **models, 'scene_entities': records, 'database_revision': revision,
                 'mapping_lifecycle': lifecycle.model_dump(mode='json', exclude_none=True)}

@@ -112,7 +112,7 @@ class RobotOperations:
         observation = context['observation']
         return (self.state['target_id'], observation['generation'], observation['observation_id'],
                 (context.get('_observation_analysis') or {}).get('key'),
-                self.memory.geometry.revision, digest(context['planning_settings']))
+                self.memory.geometry_revision, digest(context['planning_settings']))
 
     def grasp_filter_input(self, context):
         return (self.grasp_generation_input(context), self.state['arm'], self.state['destination_id'],

@@ -205,7 +205,7 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
                 or measured.get('observation_id') != frame):
             return False
         _, scene_only = self._scene_analysis_scope(context, frame, 'initial')
-        return previous['key'] == analysis_key(context, frame, 'initial', scene_only, self.memory.objects, self.memory.geometry.revision)
+        return previous['key'] == analysis_key(context, frame, 'initial', scene_only, self.memory.objects, self.memory.geometry_revision)
 
     def _scene_capture_rejection(self, context, capture):
         from ..robot_skills.observation import capture_reuse_rejection
@@ -599,7 +599,7 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
 
         def current_key():
             return analysis_key(context, capture['observation_id'], checkpoint, skip_role_binding,
-                self.memory.objects, self.memory.geometry.revision)
+                self.memory.objects, self.memory.geometry_revision)
 
         key = current_key()
         previous = context.get('_observation_analysis', {})

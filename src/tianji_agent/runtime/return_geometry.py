@@ -55,7 +55,7 @@ async def capture_return_rgbd(controller, context):
     context['return_rgbd'] = {
         **{k: capture[k] for k in ('observation_id', 'generation', 'time', 'source', 'arms', 'views')},
         'mapping_world': {**world, 'run_id': controller.run_id}, 'stationary_capture': stationary,
-        'objects': [], 'demo_mapping': True, 'capture_only': True, 'mapping_request_hash': proof['capture_hash'],
+        'objects': [], 'capture_only': True, 'mapping_request_hash': proof['capture_hash'],
         'return_motion': proof, 'checkpoint': 'return_motion'}
     controller.emit('return_geometry_scope', '回位采集同步三图，仅用头部深度建图', proof)
     return proof

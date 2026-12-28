@@ -3,7 +3,7 @@
   "preconditions": ["no_held_target", "collision_scene", "return_map"],
   "expected_effects": ["observation_pose"],
   "call_when": "仅限 task1 入口、已授权的补观测或根任务成功收尾。实测尚未到位且空手才执行。到位只证明姿态。",
-  "description": "每段以 cuRobo 原始 q、v、a 和 dt 做一次五次 Hermite 插值。Agent 和 Base 保留全部点及顺序，核对起点、关节限制和碰撞后原样下发。单臂及双臂回位都按双爪全开建模。仅空手双臂关节规划耗尽且原图两端通过硬检查时，以独立双臂规划器复核一次。回位装配全部有效实体与当前头部 3 匿名层。动作后回位核对本次回执、同步三图和场景令牌。固定恢复还须核对空手和实测到位效果。持物规划失败不能触发回位。Compare each arm with its configured observation pose. Move only arms with a joint error greater than 1 degree. Check the measured start, joint and wrist limits, and collisions. Use the same 1 degree per-joint arrival tolerance as grasp and place. After arrival, collision-check and open any gripper that is not fully open. Require fresh Base measurements at least 10000 on both sides before completing the return, even if neither arm moved.",
+  "description": "每段以 cuRobo 原始 q、v、a 和 dt 做一次五次 Hermite 插值。Agent 和 Base 保留全部点及顺序，核对起点、关节限制和碰撞后原样下发。单臂及双臂回位都按双爪全开建模。仅空手双臂关节规划耗尽且原图两端通过硬检查时，以独立双臂规划器复核一次。回位须核对全部必要实体与当前头部 3 匿名层均已启用，不绑定抓取目标。动作后回位核对本次回执、同步三图和场景令牌。固定恢复还须核对空手和实测到位效果。持物规划失败不能触发回位。Compare each arm with its configured observation pose. Move only arms with a joint error greater than 1 degree. Check the measured start, joint and wrist limits, and collisions. Use the same 1 degree per-joint arrival tolerance as grasp and place. After arrival, collision-check and open any gripper that is not fully open. Require fresh Base measurements at least 10000 on both sides before completing the return, even if neither arm moved.",
   "inputs": [
     "current_robot_feedback",
     "latest_collision_scene",

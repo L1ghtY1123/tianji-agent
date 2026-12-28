@@ -93,8 +93,7 @@ async def publish_scene(controller, inputs, *, bind_target):
     controller.state['mapping_strategy'] = {**strategy, 'pose_evidence': pose, 'operation': operation}
     evidence = {
         'scene_token': published_scene['scene_token'], 'exclusion_state': exclusion_state,
-        'selected_instance_id': published_scene.get('target_id') if exclusion_state in ('selected', 'held') else None,
-        'excluded_instance_id': next(iter(published_scene.get('excluded_object_ids', ())), None),
+        'selected_instance_id': published_scene.get('target_id') if bind_target else None,
         'camera_ids': sorted(observation['views']),
         'observed_instance_ids': [item['id'] for item in observation['geometry_objects']
                                   if item['observation_id'] == observation['observation_id']],
@@ -103,7 +102,7 @@ async def publish_scene(controller, inputs, *, bind_target):
         'source_scene_token': scene.get('scene_token') if operation != 'global' else None,
         'input_source': source, 'request_hash': published_scene['request_hash'],
         'geometry_sources': deepcopy(observation['geometry_sources']),
-        'table_cache': deepcopy(published_scene.get('mapping_diagnostics', {}).get('table_cache', {})),
+        'measured_tables': deepcopy(published_scene.get('mapping_diagnostics', {}).get('measured_tables', {})),
         'object_layers': deepcopy(published_scene.get('object_layers', {})),
         'coverage': deepcopy(published_scene.get('coverage', {})),
         'mapping_strategy': deepcopy(published_scene.get('mapping_strategy', {})),
@@ -120,8 +119,7 @@ async def publish_scene(controller, inputs, *, bind_target):
             'retired_entity_ids': deepcopy(lifecycle.get('retired_entity_ids', [])),
             'lost_entity_ids': deepcopy(lifecycle.get('lost_entity_ids', [])),
             'exclusion_state': exclusion_state,
-            'selected_instance_id': published_scene.get('target_id') if exclusion_state in ('selected', 'held') else None,
-            'excluded_instance_id': next(iter(published_scene.get('excluded_object_ids', ())), None),
+            'selected_instance_id': published_scene.get('target_id') if bind_target else None,
             'input_source': source, 'request_hash': observation['mapping_request_hash'],
             'database_revision': observation['database_revision'],
             'geometry_sources': observation['geometry_sources'],

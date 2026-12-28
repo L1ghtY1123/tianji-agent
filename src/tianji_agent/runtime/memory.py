@@ -36,7 +36,7 @@ def motion_observation(observation):
     fields = ('observation_id', 'generation', 'time', 'source', 'checkpoint', 'mapping_world',
               'mapping_request_hash', 'identity_binding', 'capture_only', 'return_motion',
               'stationary_capture', 'arms', 'views', 'camera_ids', 'observation_provenance',
-              'objects', 'table', 'demo_tables', 'demo_mapping')
+              'objects', 'table', 'demo_tables')
     return {key: observation[key] for key in fields if key in observation}
 
 

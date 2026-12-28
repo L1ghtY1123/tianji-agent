@@ -166,8 +166,7 @@ class WorkspacePerception(Perception):
             progress('observation_stage', '任务实例深度整理',
                      {'completed_timings_s': dict(observation['perception_timings_s'])})
         reference = observation['visual_reference']
-        observation.update(object_memory_snapshot=deepcopy((reference or {}).get('object_memory_snapshot', {})),
-                           demo_mapping=True)
+        observation['object_memory_snapshot'] = deepcopy((reference or {}).get('object_memory_snapshot', {}))
         tables = observation['demo_tables']['tables']
         if not tables and not observation['demo_tables'].get('measurement_errors'):
             observation['anonymous_gripper_support'] = anonymous_gripper_support(observation)

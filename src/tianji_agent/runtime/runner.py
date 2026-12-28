@@ -642,10 +642,11 @@ class Runner:
         self.check_generation()
         observation_options = {"checkpoint": checkpoint, "instruction": self.state['instruction']}
         from .memory import perception_motion_context, record_object_observation
+        invalidated = self.memory.invalidated_pose_ids
 
         hint = {"kind": "any", "color": "any",
-                'cad_motion_context': perception_motion_context(self.memory.objects, self.memory.geometry.moved)}
-        hint['invalid_geometry_ids'] = sorted(self.memory.geometry.moved)
+                'cad_motion_context': perception_motion_context(self.memory.objects, invalidated)}
+        hint['invalid_geometry_ids'] = sorted(invalidated)
         hint['grounded_observation'] = context.get('grounded_observation')
         has_instance_memory = bool(self.memory.objects.observation_id)
         if has_instance_memory:

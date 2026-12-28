@@ -5,7 +5,7 @@
   "visual_needs": ["unpack_result", "boxes", "identity", "support"],
   "call_when": "本次策略已停机、已交还控制权。调用方在当前位置用停机后的同步新三图验收，仅证据不足时按授权补验一次。禁止重跑 VLA。",
   "processing_for": "vla_unpack",
-  "description": "在停机交接后原地比较加工前后三图和 CAD 参考，排除旧件，识别本件新露出的黑色工件。PASS 且新产物分组有效才一次性消耗粉件并登记产物 ID 与谱系。合并支撑、交付目的地、自由入盒落点、适用的清点与终态条件。目的地缺测不推翻本次拆包。获授权时仅补缺失证据，禁止重跑 VLA。",
+  "description": "在停机交接后原地比较加工前后三图和 CAD 参考，排除旧件，识别本件新露出的黑色工件。PASS 且新产物分组有效才一次性消耗粉件并登记产物 ID 与谱系。合并支撑、交付目的地、自由入盒落点、适用的清点与终态条件。目的地缺测不推翻本次拆包。获授权时仅补缺失证据。任一必要实体缺少可信占据时原地补拍，禁止重跑 VLA。",
   "inputs": [
     "confirmed_table_input_and_any_requested_release",
     "bound_timed_process_receipt",

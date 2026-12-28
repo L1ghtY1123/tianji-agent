@@ -38,5 +38,5 @@ async def measure_reviewed_placement(controller, context, capture):
         return {**proof, 'reused': True}
     proof = await observe_motion_scene(controller, context, capture)
     proof.update(target_id=target, receipt_id=receipt['receipt_id'],
-                 object_geometry_revision=controller.memory.geometry.revision)
+                 object_geometry_revision=controller.memory.geometry_revision)
     return proof
