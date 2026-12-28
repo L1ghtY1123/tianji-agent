@@ -474,8 +474,7 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
             if review:
                 reference['review_context'] = {**review['review_context'], 'requested_evidence': trigger['needs'],
                     'effect_under_review': controller.registry.contracts[consumers[0]].expected_effects}
-                trigger.update(action_view=dict(action_view), action_id=action_id,
-                               observation_view=dict(context['observation_view']))
+                trigger.update(action_view=dict(action_view), action_id=action_id)
             if placement:
                 subject = placement['subject']
                 trigger.update(target_id=reviewing, destination_id=subject['destination_id'],
@@ -678,6 +677,12 @@ async def prepare_grounding(controller, context, capture, *, initial=False, scen
     entities = controller.memory.objects.entities()
     context['grounded_refs'] = refs
     grounded = _geometry_binding(capture, result, registration, entities, perception.segmentation_evidence)
+    # Join the answer to registered IDs, never to a label or an unbound history hint.
+    names = result.evidence['scene']['group_names']
+    grounded['bin_sites'] = {registration['group_ids'][names[g['group']]]: g['bin_sites']
+        for g in assignment['groups'] if g.get('bin_sites') and not g.get('head_fragment')
+        and names.get(g['group']) in registration['group_ids']}
+    grounded['request_hash'] = assignment['request_hash']
     context['grounded_observation'] = grounded
     context['identity_reference'] = {**controller.memory.reference(registration['entities']),
         'observation_id': capture['observation_id'], 'generation': capture['generation'], 'time': capture['time'],

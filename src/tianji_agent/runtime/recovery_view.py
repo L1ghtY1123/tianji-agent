@@ -121,16 +121,11 @@ async def clear_obstructing_arm(c, ctx):
     return scope['clearance']
 
 
-def _has_unpublished_measurement(c, ctx):
-    """Prefer an already measured, still-current triplet to an extra recovery survey."""
-    facts = c.state['facts']
-    if not (c.memory.collision.refresh_required and facts.get('observed') and facts.get('grasp_view_ready')):
-        return False
-    scene, capture = ctx['observation'], ctx['latest_capture']
-    pending = c.memory.collision.invalidated_ids.difference(c.memory.geometry.retired, c.memory.geometry.lost)
-    return (scene['observation_id'] == capture['observation_id']
-            and any(obj['id'] in pending for obj in scene['objects'])
-            and c._scene_capture_rejection(ctx, capture) is None)
+def _current_motion_measurement(c, ctx):
+    """A missing pickup or placement input need not invalidate measured obstacles."""
+    scene, capture = ctx.get('observation') or {}, ctx['latest_capture']
+    return (scene.get('observation_id') == capture['observation_id'] and not scene.get('return_motion')
+            and c.memory.has_measurement(scene) and c._scene_capture_rejection(ctx, capture) is None)
 
 
 async def prepare_recovery_view(recovery, *, target_id, reason, require_pose):
@@ -160,7 +155,7 @@ async def prepare_recovery_view(recovery, *, target_id, reason, require_pose):
                 'gripper_open_verified': True, 'after_time': state['time'], 'target_id': target_id}
     action_view = (ctx.get('pending_transfer') or c.state['facts'].get('unpack_pending')
                     or (ctx.get('delivery_view') or {}).get('processed_input_id'))
-    measured = not action_view and require_pose and _has_unpublished_measurement(c, ctx)
+    measured = not action_view and require_pose and _current_motion_measurement(c, ctx)
     if not action_view and not measured:
         ctx['recovery_view'] = {'target_id': target_id, 'reason': reason, 'after_time': state['time'],
                                 'generation': state['generation'], 'obstruction': obstruction,

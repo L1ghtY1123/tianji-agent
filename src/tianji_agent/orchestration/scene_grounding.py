@@ -20,6 +20,11 @@ VIEW_RULE = (
     'boundaries. Cropping and camera angle do not disqualify a target. ')
 
 
+BIN_SITES = {'anyOf': [{'type': 'null'}, {'type': 'array', 'minItems': 4, 'maxItems': 4,
+    'items': {'type': 'array', 'minItems': 2, 'maxItems': 2,
+              'items': {'type': 'integer', 'minimum': 0, 'maximum': 1000}}}]}
+
+
 SURVEY_RULE = (
     'Box ONLY the physical subjects explicitly named in the operator instruction. Restrict instances '
     'by role, side and source, retaining identified task objects after motion. Do not box other bins, '
@@ -28,7 +33,11 @@ SURVEY_RULE = (
     'Mark head_fragment true only when an occluder hides enough of the head view to make '
     'shape or pose measurement unreliable. Keep the visible boxes. Normal perspective is not occlusion. '
     'Task roles, quantities and source membership select only from this inventory. Omit robot '
-    'parts, background furnishings and indistinguishable regions. ')
+    'parts, background furnishings and indistinguishable regions. '
+    'For an unconstrained drop into a task destination bin on this triplet, give bin_sites on that '
+    'bin group only: four distinct, ranked, well-separated free centers inside the visible opening '
+    'in the CURRENT head image, [x,y] scaled to 0..1000 like its box. Otherwise use null, including '
+    'uncertain or obstructed destinations. This does not affect the verdict of the preceding action. ')
 
 
 CAD_RULE = (
@@ -191,6 +200,7 @@ def initial_inventory_schema(definitions, entities):
               'description': {'type': 'string'}, 'views': _record(dict.fromkeys(CAMERAS, {'$ref': '#/$defs/InitialCameraView'}))}
     fields['cad_asset_id'] = {'$ref': '#/$defs/InitialCadAsset'}
     fields['head_fragment'] = {'type': 'boolean'}
+    fields['bin_sites'] = BIN_SITES
     fields['support'] = _support_schema({key: {'type': 'integer', 'minimum': 1}
                                          for key in ('scene_index', 'instance')})
     if entities:
@@ -212,7 +222,7 @@ def expand_initial_inventory(groups, selectors, initial_hold):
         requested.update((g['scene_index'], g['instance']) for g in initial_hold['groups'])
     groups = [g for g in groups if (g['scene_index'], g['instance']) in requested]
     rows = []
-    instance_ids, histories, models, fragments = {}, {}, {}, {}
+    instance_ids, histories, models, fragments, sites = {}, {}, {}, {}, {}
     for group in groups:
         instance = group['instance']
         if instance is not None:
@@ -221,6 +231,7 @@ def expand_initial_inventory(groups, selectors, initial_hold):
                 raise ValueError('conflicting_initial_instance_cad')
             if fragments.setdefault(instance, group['head_fragment']) != group['head_fragment']:
                 raise ValueError('conflicting_initial_instance_visibility')
+            sites[instance] = group['bin_sites']
             history = group.get('history', 'NEW')
             if histories.setdefault(instance, history) != history:
                 raise ValueError('conflicting_initial_instance_history')
@@ -259,7 +270,7 @@ def expand_initial_inventory(groups, selectors, initial_hold):
             link = {'relation': link['relation'], 'group': f'g{ref}'}
         if supports.setdefault(number, link) != link:
             raise ValueError('conflicting_initial_instance_support')
-    return rows, histories, supports, models, fragments
+    return rows, histories, supports, models, fragments, sites
 
 
 def _located_groups(answer, categories, evidence):
@@ -336,7 +347,7 @@ def _validate_assignment(answer, current, selector_map, entities, inspect_source
 
 
 def initial_scene_assignment(plan, capture, evidence, box_instances, role_instances, histories, entities,
-                             source_state, source_match_count, initial_hold, supports, models, fragments, known_assets, delivery_ids):
+                             source_state, source_match_count, initial_hold, supports, models, fragments, sites, known_assets, delivery_ids):
     """Turn the compiler's frame-local instance numbers into checked SAM3 proposal and role bindings."""
     current = {}
     groups = {}
@@ -354,7 +365,8 @@ def initial_scene_assignment(plan, capture, evidence, box_instances, role_instan
         else:
             name = f'g{number}'
             group = groups.setdefault(name, {'group': name, 'history': histories[number],
-                                              'members': [], 'support': supports[number], 'head_fragment': fragments[number]})
+                                              'members': [], 'support': supports[number], 'head_fragment': fragments[number],
+                                              'bin_sites': sites[number]})
             group['members'].append(key)
     declarations = {d.scene_quote: d for d in plan.declared_objects}
     explicit_models = {}
@@ -425,6 +437,7 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
         models = {k: v for k, v in client.known_assets.items() if k == v['asset_id'] and v['kinds']}
         group_fields['cad_asset_id'] = ({'anyOf': [_choice(models), {'type': 'null'}]} if models else {'type': 'null'})
         group_fields['history'] = history
+        group_fields['bin_sites'] = BIN_SITES
         if entities:
             group_fields['position_changed'] = {'type': 'boolean'}
         group_fields['support'] = _support_schema({'group': group_name})
@@ -483,7 +496,7 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
             'new_product_group': group_or_null,
             'verdict': _choice(('PASS', 'FAIL', 'REOBSERVE')),
             'reason': {'type': 'string'}}
-        rules += (' Compare the selected pink input in BEFORE_UNPACK with CURRENT images captured at observation after confirmed policy stop and return. Viewpoints may differ. '
+        rules += (' Compare the selected pink input in BEFORE_UNPACK with CURRENT images captured after confirmed policy stop. Viewpoints may differ. '
                   'When selected_input_xyxy is provided it marks this input in that BEFORE image in normalized coordinates. '
                   'PASS only if one newly exposed, separate black CAD workpiece from THIS input is visible '
                   'resting on the work table. Exclude pre-existing parts, bin contents and other packages. '
@@ -558,7 +571,9 @@ def scene_assignments(client, capture, rows, entities, reference, selectors, *, 
                       'Exclude other parts and receiving-bin contents from product selection. Do not rejudge unpacking or create a product. ')
         if product.get('transfer_destination_id'):
             rules += ('Give the product boxes and its immediate support. Separately locate transfer_destination_id '
-                      'in each current view where visible, using its existing ID. Do not judge delivery or '
+                      'in each current view where visible, using its existing ID. For an unconstrained drop, give '
+                      'bin_sites for this destination if visible and clear, even before a new product ID is assigned. '
+                      'Do not judge delivery or '
                       'select another input now. ')
     if sites:
         state['departure_sites'] = sites

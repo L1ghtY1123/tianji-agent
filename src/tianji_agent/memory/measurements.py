@@ -42,13 +42,13 @@ class GeometryState:
                 continue
             geometry = state.get('geometry_reference')
             previous_geometry = previous.get('geometry_reference')
-            # A motion can invalidate a pickup pose. Only a measurement replaces an obstacle.
+            # Keep the original observation for history without keeping its superseded world pose.
             measured = geometry and geometry != previous_geometry
             if measured and identifier not in self.retired:
                 self.latest[identifier] = (change['revision'], deepcopy(geometry))
             if geometry != previous_geometry or any(previous.get(key) != state.get(key) for key in geometry_fields):
                 changed.add(identifier)
-            if status != 'active' or measured:
+            if identifier in self.retired or measured:
                 self.moved.discard(identifier)
             elif previous_geometry and not geometry:
                 self.moved.add(identifier)
@@ -144,8 +144,37 @@ class CollisionMeasurementRequired(ValueError):
                         'measurement_evidence': {key: value for key, value in evidence.items() if key in reasons}}
 
 
+def _container_occupancy(key, row, entities, state, stored):
+    """Bound a verified, unmeasured delivery by its registered container. This is never a pick pose."""
+    from .deliveries import confirmed_deliveries
+
+    receipt = confirmed_deliveries({key: row}).get(key)
+    if (row.get('transport_status') != 'confirmed' or not receipt or receipt['source'] != 'bound_container_release'
+            or receipt['generation'] != stored['generation'] or row.get('current_region') != receipt['destination_id']):
+        return None
+    container = receipt['destination_id']
+    if (container not in state.latest or container in state.moved or container in state.lost
+            or entities[container]['kind'] != 'bin' or entities[container]['status'] != 'active'):
+        return None
+    reference = state.latest[container][1]
+    cad = reference.get('cad') or {}
+    bounds = cad.get('shape_bounds') or {}
+    if (reference['generation'] != stored['generation'] or not bounds or cad.get('instance_id') != container
+            or bounds.get('mesh_sha256') != cad.get('mesh_sha256') or bounds.get('T_world_object') != cad.get('T_world_object')):
+        return None
+    low, high = (np.asarray(bounds[name], float) for name in ('minimum_world_m', 'maximum_world_m'))
+    pose = np.eye(4)
+    pose[:3, 3] = (low + high) / 2
+    return {'source': 'container_occupancy', 'instance_id': key, 'container_id': container,
+            'entry_receipt_id': receipt['receipt_id'], 'release_binding_id': receipt['binding_id'],
+            'container_observation_id': reference['observation_id'], 'object_pose_measured': False,
+            'frame': 'world', 'dimensions_m': (high - low).tolist(), 'T_world_obb': pose.tolist(),
+            'camera_ids': [stored['camera_id']],
+            **{k: stored[k] for k in ('observation_id', 'generation', 'camera_id')}}
+
+
 def collision_models(entities, state, *, frame, generation, missing_evidence=None):
-    """Use each remaining instance's last measurement, including occluded and moved objects."""
+    """Keep occluded measurements. Never publish the old location of a moved object."""
     geometry_objects, tables, sources = [], {}, {}
     missing = {}
     for key, row in entities.items():
@@ -158,12 +187,18 @@ def collision_models(entities, state, *, frame, generation, missing_evidence=Non
         if stored['generation'] != generation:
             raise ValueError('collision_measurement_generation_mismatch:' + key)
         current = stored['observation_id'] == frame
+        bound = None
+        if key in state.moved:
+            bound = _container_occupancy(key, row, entities, state, stored)
+            if not bound:
+                missing[key] = 'motion_invalidated_position'
+                continue
         if row['kind'] == 'table':
             tables[key] = deepcopy(stored['table'])
             kind = 'cuboid'
         else:
-            kind = 'cad' if stored.get('cad') else 'obb'
-            geometry = stored.get(kind)
+            kind = 'cad' if stored.get('cad') and not bound else 'obb'
+            geometry = bound or stored.get(kind)
             if (not geometry or geometry.get('instance_id') != key
                     or any(geometry.get(k) != stored[k] for k in ('observation_id', 'generation'))
                     or (kind == 'cad' and geometry['asset_id'] != row['asset_id'])):
@@ -174,6 +209,7 @@ def collision_models(entities, state, *, frame, generation, missing_evidence=Non
         proposal = row.get('current_identity_proposal') or {}
         boxes = proposal.get('boxes', {}) if proposal.get('observation_id') == frame else {}
         sources[key] = {'box_cameras': sorted(boxes),
+                        **({'occupancy': bound} if bound else {}),
                         'geometry': kind, 'asset_id': row.get('asset_id') if kind == 'cad' else None,
                         'asset_source': row.get('asset_source') if kind == 'cad' else None,
                         'current': current, 'visibility': row['visibility'], 'measurement_revision': revision,

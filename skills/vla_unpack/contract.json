@@ -3,9 +3,9 @@
   "preconditions": ["no_held_target", "pink_on_table", "unpack_ready"],
   "expected_effects": ["process_stopped", "unpacked_product"],
   "verify_by": {"unpacked_product": ["verify_unpack"]},
-  "call_when": "任务要求拆包，同一 ID 的粉件已确认在桌上，启动前重新核对双臂实测关节与拆包专用起始位逐轴偏差均不超过 1°、无活动命令且双臂已下使能。就位后直接启动，无需碰撞场景、采图或 Responses。每件执行一次。确认停机并交还控制权。unpack_v1 内部回位后由调用方执行 verify_unpack。",
+  "call_when": "任务要求拆包，同一 ID 的粉件已确认在桌上，启动前重新核对双臂实测关节与拆包专用起始位逐轴偏差均不超过 1°、无活动命令且双臂已下使能。就位后直接启动，无需碰撞场景、采图或 Responses。每件执行一次。确认停机并交还控制权。unpack_v1 在当前位置退出，调用方执行 verify_unpack。",
   "processing_effect": true,
-  "description": "Require the same pink package on the table, the dedicated start joints and both arms disabled. Start directly without a collision scene, another observation or model call. Submit only the task prompt to the selected Base VLA Client when idle. The Agent times 65 seconds from the first observed inference. Require accepted action frames and a confirmed end of this policy run. Confirm handoff and disabled arms before the return pose check. Preserve the Base error on an early stop. The template returns to observation before the external review. Keep the input pending until verification.",
+  "description": "Require the same pink package on the table, the dedicated start joints and both arms disabled. Start directly without a collision scene, another observation or model call. Submit only the task prompt to the selected Base VLA Client when idle. The Agent times 65 seconds from the first observed inference. Require accepted action frames and a confirmed end of this policy run. Confirm the policy stop and handoff. Preserve the Base error on an early stop. Return at the stopping pose for immediate external review. Keep the input pending until verification.",
   "capability": "Call the independent VLA service on the selected Base. Only verify_unpack can confirm the product.",
   "inputs": [
     "bound_preparation_input",

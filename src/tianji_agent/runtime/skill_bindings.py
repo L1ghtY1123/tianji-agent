@@ -89,7 +89,7 @@ class ObservationMotionArguments(BaseModel):
 class UpdateSceneArguments(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     bind_target: bool = Field(default=False, description=(
-        'True binds the pickup target in the full pick/place scene. False includes only tables and bins for empty-hand motion. Both use current head depth.'))
+        'Bind a measured pickup target only for manipulation. Every motion uses the full valid inventory and current head depth.'))
 
 
 def register_skills(controller):

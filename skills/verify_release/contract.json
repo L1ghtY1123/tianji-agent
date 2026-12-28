@@ -3,7 +3,7 @@
   "preconditions": ["gripper_open", "retreat_completed"],
   "expected_effects": ["opening_bound"],
   "call_when": "开爪后上撤完成，核对本次目标、目的地、执行臂、释放端点及全开反馈。所有搬运均须执行，包括 task1。",
-  "description": "核对释放时的七轴到位、全开和上撤回执。TCP 仅供归档和几何计算。成功后在动作子图内部执行 return_observe_v1。放置结果保持待验，交付由搬运子图成功返回后调用方的 verify_placement 确认。",
+  "description": "核对释放时的七轴到位、全开和上撤回执。TCP 仅供归档和几何计算。成功后在上撤位退出动作子图。放置结果保持待验，交付由搬运子图成功返回后调用方的 verify_placement 确认。",
   "requires": {
     "needs_place": true,
     "released": true,

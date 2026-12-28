@@ -174,8 +174,15 @@ class TransferRecovery:
             c.check_generation()
             if kind == 'observation' and name in {'verify_unpack', 'verify_placement'}:
                 await c.close_transfer_motion()
-                prepared = await prepare_recovery_view(self, target_id=target, reason=frame['reason'], require_pose=True)
-                c.emit('recovery_view_ready', '在观测位重新采集三图，仅重验本次动作', prepared)
+                # An unresolved release or process can invalidate the very obstacle needed to move.
+                # Spend the authorized review on newer stationary images, never on an unsafe return.
+                if target in c.memory.geometry.moved:
+                    c.emit('recovery_view_ready', '物体原位姿已失效，保持静止补验本次动作', {
+                        'target_id': target, 'viewpoint': 'current', 'moved': False,
+                        'reason': 'motion_invalidated_position'})
+                else:
+                    prepared = await prepare_recovery_view(self, target_id=target, reason=frame['reason'], require_pose=True)
+                    c.emit('recovery_view_ready', '在观测位重新采集三图，仅重验本次动作', prepared)
                 recovered = await self.call(name, args)
             else:
                 recovered = await self.recover_empty_hand(kind, name, args, target, result, frame['reason'], resample)
@@ -403,9 +410,8 @@ class TransferRecovery:
         verified = await self.pickup_and_verify(target)
         if name == 'verify_grasp':
             return verified
-        # A corrected delivery has the same return and review obligations as the original.
+        # Recheck this new release in place, just like the original transfer.
         await self.needed('plan_place')
         await self.needed('execute_place')
         await self.needed('verify_release', {'release_mode': self.preparation['identify_destination']['release_mode']})
-        await prepare_recovery_view(self, target_id=target, reason='redelivery', require_pose=True)
         return await self.call(name, args)

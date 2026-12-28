@@ -9,9 +9,6 @@ from ..planning.observation_motion import collision_mapping_scope, source_view_e
 from .memory import motion_observation
 
 
-EMPTY_HAND_KINDS = frozenset({'table', 'bin'})
-
-
 def _check_mapping_frame(controller, context, observation, target_id):
     controller._check_capture_frame(context, observation)
     current = context.get('return_rgbd') or context['observation']
@@ -39,12 +36,9 @@ def scene_inputs(controller, context, *, bind_target):
     if bind_target and not source_view_evidence(measured, observed_object(measured, target))['views_ready']:
         raise ValueError('current_target_geometry_required')
     missing = measured.get('missing_geometry', {})
-    kinds = None if bind_target else EMPTY_HAND_KINDS
-    observation = controller.memory.scene_input(motion_observation(measured), entity_kinds=kinds,
-                                                missing_evidence=missing)
+    observation = controller.memory.scene_input(motion_observation(measured), missing_evidence=missing)
     if not measured.get('capture_only'):
-        uncovered = [row for row in observation['identity_binding']['uncovered_obstacles']
-                     if kinds is None or row['kind'] in kinds]
+        uncovered = observation['identity_binding']['uncovered_obstacles']
         if uncovered:
             raise AlgorithmError('semantic_scene_identity_unresolved', code='semantic_scene_identity_unresolved',
                                  details={'unresolved': uncovered})
@@ -131,7 +125,7 @@ async def publish_scene(controller, inputs, *, bind_target):
             'input_source': source, 'request_hash': observation['mapping_request_hash'],
             'database_revision': observation['database_revision'],
             'geometry_sources': observation['geometry_sources'],
-            'world_semantics': 'all_entities_and_head' if bind_target else 'tables_bins_and_head',
+            'world_semantics': 'all_entities_and_head',
             'object_labels': {key: value.get('description') or value.get('kind') or key
                               for key, value in observation['scene_entities'].items()}}
         snapshot['stage_context'] = stage_context

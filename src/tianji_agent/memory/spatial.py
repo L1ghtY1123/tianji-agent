@@ -129,7 +129,7 @@ class SpatialMemory:
             return 'global', 'new_instance_measurement'
         if not self._measurement_current(observation):
             return 'global', 'publication_invalid_or_incomplete'
-        # An empty-hand publication omits workpieces, even on the same exposure.
+        # The planner binds contact permissions to one target and one publication.
         if scene.get('exclusion_state') != exclusion_state or scene.get('target_id') != target_id:
             return 'global', 'scene_binding_changed'
         coverage = self._verified_coverage(scene, observation, source_revision=scene['database_revision'])

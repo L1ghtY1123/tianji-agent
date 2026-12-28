@@ -159,9 +159,7 @@ class PolicyController(RobotOperations, ProcessingSkills, Runner):
         if after_return and capture is None:
             after_time = max(after_time or 0., view['feedback_time'])
         if capture is None and authority in {'verify_placement', 'verify_unpack'}:
-            if not after_return:
-                raise DiagnosticError('observation_pose_unconfirmed', {'skill': authority})
-            # Never reuse the motion survey or an inconclusive review.
+            # First review follows the action. A retry must also follow any actual return and prior review.
             after_time = max(after_time or 0., context['latest_capture']['time'])
         result = await super().capture_observation(context, capture=capture, after_time=after_time)
         if after_return:

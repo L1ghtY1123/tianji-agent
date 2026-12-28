@@ -1,4 +1,6 @@
 """Coalesce the effects of one release and the evidence needed for the next step."""
+import asyncio
+
 from ..memory.contracts import ObjectOperation
 from ..robot_skills.transfer_receipts import task1_endpoint
 from ..robot.transfer_receipts import confirmed_region, valid_release_receipt
@@ -106,7 +108,7 @@ def record_review(controller, context, frame, answer, needs):
     proof.update({k: evidence[k] for k in ('source', 'request_hash', 'camera_ids', 'observation_id')},
                  status=status, verdict=verdict,
                  session_id=frame['session_id'], frame_time=frame['time'], needs=needs,
-                 boxes=answer['boxes'], retreat_feedback_time=context['delivery_view']['feedback_time'])
+                 boxes=answer['boxes'], retreat_feedback_time=context['place_retreat_feedback']['time'])
     task1 = task1_endpoint(receipt)
     if task1 or 'unpack_input' in needs:
         proof['observed_input'] = {'source': 'verify_placement', **{key: proof[key] for key in (
@@ -163,7 +165,11 @@ async def verify_placement(controller, context):
     if (retreat['generation'] != sample['generation'] or retreat.get('session_id') != sample['session_id']
             or retreat['time'] < sample['time'] or receipt['observation_id'] != sample['observation_id']):
         raise DiagnosticError('post_release_retreat_feedback_changed', {})
-    after_time = max(retreat['time'], context['observation_view']['feedback_time'])
+    feedback = await asyncio.to_thread(controller.simulation.joint_feedback, receipt['generation'], refresh=True)
+    if (not feedback.get('arms_idle') or feedback.get('active_commands') or feedback.get('readiness_errors')
+            or feedback.get('session_id') != retreat['session_id'] or feedback.get('generation') != receipt['generation']):
+        raise DiagnosticError('placement_observation_not_bound', {'target_id': receipt['target_id']})
+    after_time = max(retreat['time'], feedback['time'])
     frame = await controller.capture_observation(context, after_time=after_time)
     if any(view['capture_time'] <= after_time for view in frame['views'].values()):
         raise DiagnosticError('placement_observation_not_bound', {'observation_id': frame['observation_id']})

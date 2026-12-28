@@ -55,6 +55,40 @@ def object_pose(observation, obj):
     return np.asarray(cad['T_world_object'])
 
 
+def bin_release_poses(observation, target, destination, zone, sites, clearance):
+    """Intersect head-image hints with the measured opening. Only propose poses, never approve a path."""
+    if not sites or len(sites) != 4 or len({tuple(xy) for xy in sites}) != 4:
+        return []
+    head = observation['views']['3']
+    height, width = head['depth_m'].shape
+    k = head['intrinsics']
+    camera = np.asarray(head['T_world_camera'])
+    rays = (np.asarray(sites) * [width, height] / 1000 - [k['cx'], k['cy']]) / [k['fx'], k['fy']]
+    directions = np.column_stack((rays, np.ones(len(rays)))) @ camera[:3, :3].T
+    ref = destination['placement_reference']
+    normal, offset = support_plane(observation, destination, zone)
+    distances = directions @ normal
+    if not np.all(distances < 0):
+        return []
+    depth = (ref['region_measurement']['opening_height_m'] - offset - normal @ camera[:3, 3]) / distances
+    centers = camera[:2, 3] + directions[:, :2] * depth[:, None]
+    if not (np.all(depth > 0) and np.isfinite(centers).all()
+            and region_contains_xy(centers, zone['polygon_world_xy_m']).all()):
+        return []
+    from .relations import _vertices
+
+    pick = object_pose(observation, observed_object(observation, target))
+    vertices = _vertices(observation, target)
+    center_offset = (vertices.max(axis=0) + vertices.min(axis=0))[:2] / 2 - pick[:2, 3]
+    poses = []
+    for index, xy in enumerate(centers):
+        pose = pick.copy()
+        pose[:2, 3] = xy - center_offset
+        pose[2, 3] += ref['rim_z_m'] + clearance - vertices[:, 2].min()
+        poses.append({'candidate_index': index, 'T_world_object': pose.tolist()})
+    return poses
+
+
 def task1_tcp_position(reference):
     return [*reference['target_reference_world_xy_m'],
             release_tcp_z(reference['release_surface_z_m'], TASK1_MIN_HEIGHT_M, reference['height_offset_m'])]

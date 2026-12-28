@@ -3,7 +3,7 @@
   "preconditions": ["roles_bound", "no_held_target", "no_pending_release"],
   "expected_effects": ["goal_confirmed"],
   "visual_needs": ["visual_conditions"],
-  "call_when": "根任务责任全部完成或获准保持首帧原状。先复用当前的交付、加工、余件与附加条件证据。all 须已有当前清点。只有未解决的独立视觉要求才另行核验。",
+  "call_when": "根任务的业务责任已结清，先复用交付、谱系、清点与附加条件证据。成功后主图必须核实并满足观测终态。",
   "description": "核对各输入的来源、交付、加工谱系、顺序和数量。放置含 task1 须关联同件并视觉确认，清台须完整看到来源且无余件。中间步骤用当时的证据，终态关系用当前证据。复用条件须匹配同帧、代次、动作轮次、请求哈希、问题和对象。根图复核任务单与实测终态。",
   "requires": {
     "grasp_held": false,

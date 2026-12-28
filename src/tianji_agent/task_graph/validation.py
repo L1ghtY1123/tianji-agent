@@ -145,9 +145,9 @@ def _invocation_conflict(node, facts, completed, single_transfer):
             return None
         if node.get('rule') == 'observation_pose':
             initial = facts.get('initial_capture') and completed == {('ground_task', '')}
-            if not (initial or facts.get('unpack_pending') or facts.get('unpack_verified') or facts.get('release_verified')
+            if not (initial or facts.get('unpack_verified') or facts.get('release_verified')
                     or ('bind_next_transfer', '') in completed
-                    or facts.get('task_verified') and facts.get('observation_pose_ready')):
+                    or facts.get('task_verified')):
                 return 'pose_check_requires_action_receipt'
             return None
         if facts.get('initial_capture'):
@@ -163,7 +163,7 @@ def _invocation_conflict(node, facts, completed, single_transfer):
     if skill == 'move_to_observe':
         if single_transfer and not (facts.get('release_verified') or facts.get('unpack_verified') or facts.get('task_verified')):
             return 'single_transfer_requires_initial_pickup_view'
-        if ((facts.get('release_verified') or facts.get('unpack_pending') or facts.get('unpack_verified'))
+        if ((facts.get('release_verified') or facts.get('unpack_verified'))
                 and ('capture_return_rgbd', '') not in completed and ('observe_scene', 'return_motion') not in completed):
             return 'return_requires_action_depth'
     if skill == 'identify_destination':
@@ -296,17 +296,14 @@ def validate_capabilities(graph, catalog, *, task=None, initial_bindings=(), ini
                 step = node.get('skill')
                 if not process and not state.get('release_verified'):
                     allowed = step == 'verify_release'
-                elif state.get('observation_pose_ready'):
-                    allowed = step == ('verify_unpack' if process else 'verify_placement')
                 else:
-                    allowed = scope.get('template_id') == 'return_observe_v1' and (
-                        pose_check or step in {'capture_return_rgbd', 'update_scene', 'move_to_observe'})
+                    allowed = step == ('verify_unpack' if process else 'verify_placement')
                 if not allowed:
-                    issues.append('action_requires_return_then_review:' + scope['id'] + '/' + identifier)
+                    issues.append('action_requires_immediate_review:' + scope['id'] + '/' + identifier)
                     continue
             if kind == 'skill':
-                if node['skill'] == 'capture_return_rgbd' and scope.get('template_id') != 'return_observe_v1':
-                    issues.append('return_capture_outside_action:' + identifier)
+                if node['skill'] == 'capture_return_rgbd':
+                    issues.append('return_capture_reserved_for_recovery:' + identifier)
                     continue
                 motion_survey_update = node['skill'] == 'update_scene' and bool(
                     completed & {('capture_return_rgbd', ''), ('observe_scene', 'return_motion')})
@@ -322,6 +319,10 @@ def validate_capabilities(graph, catalog, *, task=None, initial_bindings=(), ini
                                 'required_kind': recovery, 'skill': node['skill'], 'node': identifier,
                                 'scope': scope['id'], 'symbolic_path': list(path)})
                 phase = state.get('transfer_phase', 1)
+                if (state.get('return_for_task1') and node['skill'] in {'identify_target', 'prepare_unpack'}
+                        and scope.get('template_id') != 'task1'):
+                    issues.append('unnecessary_observation_return:' + scope['id'] + '/' + identifier)
+                    continue
                 if node['skill'] == 'bind_next_transfer':
                     if node['arguments']['phase'] != phase + 1 or phase >= len(phase_task1_targets):
                         issues.append('transfer_phase_out_of_order:' + identifier)
@@ -404,6 +405,10 @@ def validate_capabilities(graph, catalog, *, task=None, initial_bindings=(), ini
                     changed.update(dict.fromkeys(contract.get('provides', []), status == 'success'))
                     if status == 'success':
                         changed.update({key: value for key, value in effects.items() if value is not None})
+                        if node['skill'] == 'move_to_observe' and not state.get('task_verified'):
+                            changed['return_for_task1'] = True
+                        elif node['skill'] == 'identify_target':
+                            changed.pop('return_for_task1', None)
                         if node['skill'] == 'identify_destination':
                             changed['bound_release_mode'] = node['arguments']['release_mode']
                         elif node['skill'] == 'bind_next_transfer':
@@ -435,6 +440,10 @@ def validate_capabilities(graph, catalog, *, task=None, initial_bindings=(), ini
                             elif node['skill'] in state.get(key, ()):
                                 changed.pop(key, None)
                     else:
+                        # A task1 entry survey can prove a batch empty before there is a target to bind.
+                        if (node['skill'] == 'select_target' and status == 'empty' and phase_task1_targets
+                                and phase_task1_targets[phase - 1]):
+                            changed.pop('return_for_task1', None)
                         changed.update({key: state[key] for key in contract.get('failure_preserves', []) if key in state})
                         if status in {'failure', 'unknown'}:
                             for key, value in contract.get('failure_effects', {}).items():
@@ -488,6 +497,8 @@ def validate_capabilities(graph, catalog, *, task=None, initial_bindings=(), ini
         issues.append('graph_no_possible_completion')
     for state in successful:
         if require_completion:
+            if state.get('return_for_task1'):
+                issues.append('observation_return_without_task1')
             if 'pending_scene' in state:
                 issues.append('collision_scene_not_consumed:' + state['pending_scene'][0])
             issues.extend('effect_missing_verification:' + key.split(':', 1)[1]

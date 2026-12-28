@@ -4,7 +4,7 @@
   "templates": {
     "observe_map_v1": {
       "call_when": "已登记且首次需要空手移动到观测位时使用。仅选件或确认原地拆包输入时直接调用 observe_scene。",
-      "description": "Measure the current triplet and publish only tables and bins plus anonymous head depth for empty-hand planning. Acquire fresh evidence after motion. Selection uses a measurement alone. The transfer template prepares its own target binding.",
+      "description": "Measure the current triplet and publish all valid committed entities plus anonymous head depth for empty-hand planning. Acquire fresh evidence after motion. Selection uses a measurement alone. The transfer template prepares its own target binding.",
       "arguments": {
         "type": "object",
         "properties": {},
@@ -96,8 +96,8 @@
       "dependencies": []
     },
     "return_observe_v1": {
-      "call_when": "仅供 task1、普通搬运和拆包在核实上撤释放或停机后内部调用。禁止主图重复安排。",
-      "description": "Require empty hands and a pending release or stopped process. Check the measured observation pose first. Only when away, capture synchronized RGBD 1/2/3 without visual inference, publish only committed tables and bins plus new anonymous occupancy from head 3 including visible workpieces, and return using cuRobo. Leave the action receipt pending for external review.",
+      "call_when": "根任务验收后必须由主图调用，或用于准备下一件 task1 的入口。程序核对实测观测位，达标直接成功，未达标才用本次动作回执、已提交几何和当前头部深度准备空手回位。",
+      "description": "Program checks measured observation pose. If needed, reuse the current Responses survey or observe a new triplet, publish measured instances with head depth and verify the open, idle, disabled observation pose. Arrival alone never requests another image or model call.",
       "arguments": {
         "type": "object",
         "properties": {},
@@ -105,8 +105,7 @@
         "additionalProperties": false
       },
       "requires": {"grasp_held": false, "task_grounded": true},
-      "preconditions": ["roles_bound", "no_held_target", "pending_action"],
-      "requires_any": ["release_verified", "unpack_pending"],
+      "preconditions": ["roles_bound", "no_held_target", "no_pending_release"],
       "expected_effects": ["observation_pose"],
       "planning_effects": {
         "observation_pose_ready": true
@@ -121,9 +120,12 @@
           {"type": "router", "id": "pose", "rule": "observation_pose", "condition": "observation_pose_ready", "choices": []},
           {
             "type": "skill",
-            "id": "return_capture",
-            "skill": "capture_return_rgbd",
-            "arguments": {}
+            "id": "observe_here",
+            "skill": "observe_scene",
+            "arguments": {
+              "analysis_scope": "return_motion",
+              "capture_mode": "reuse_current"
+            }
           },
           {
             "type": "skill",
@@ -169,11 +171,11 @@
         },
         "edges": [
           {"sources": ["pose"], "outcomes": ["yes"], "target": "success", "max_traversals": 1},
-          {"sources": ["pose"], "outcomes": ["no"], "target": "return_capture", "max_traversals": 1},
+          {"sources": ["pose"], "outcomes": ["no"], "target": "observe_here", "max_traversals": 1},
           {"sources": ["pose"], "outcomes": ["unknown"], "target": "unknown", "max_traversals": 1},
           {
             "sources": [
-              "return_capture"
+              "observe_here"
             ],
             "outcomes": [
               "success"
@@ -206,8 +208,8 @@
       "dependencies": []
     },
     "task1": {
-      "call_when": "桌面 A 点仅限 task1。仅用于左侧盒子内的粉色物体送到桌面 A 点。入口须双臂在观测位、双爪全开并有有效抓取测量。核实释放后在子图内回观测位。调用方紧接 verify_placement。",
-      "description": "Always apply the dedicated task1 roll, forward-down sector and outward limits to grasp, regrasp and placement (15 degrees each by default). Keep A XY and the grasp rotation. Plan eight TCP heights 105 to 140 mm above the measured table, spaced 5 mm apart, in one batch. Prefer the lowest feasible height. Skip model pose generation. After opening and retreat, verify release and call return_observe_v1 before success. The caller verifies this same pink package directly on the white worktable, anywhere on its surface. A fixes only the release TCP.",
+      "call_when": "桌面 A 点仅限 task1。仅用于左侧盒子内的粉色物体送到桌面 A 点。入口须双臂在观测位、双爪全开并有有效抓取测量。核实释放后在当前位置结束。调用方紧接 verify_placement。",
+      "description": "Always apply the dedicated task1 roll, forward-down sector and outward limits to grasp, regrasp and placement (15 degrees each by default). Keep A XY and the grasp rotation. Plan eight TCP heights 105 to 140 mm above the measured table, spaced 5 mm apart, in one batch. Prefer the lowest feasible height. Skip model pose generation. After opening and retreat, verify release and end in place. The caller verifies this same pink package directly on the white worktable, anywhere on its surface. A fixes only the release TCP.",
       "arguments": {
         "type": "object",
         "properties": {"target_id": {"type": "string", "minLength": 1}},
@@ -215,8 +217,8 @@
         "additionalProperties": false
       },
       "requires": {"needs_place": true, "observation_pose_ready": true},
-      "expected_effects": ["opening_bound", "retreat_completed", "target_at_destination", "observation_pose"],
-      "planning_effects": {"released": true, "release_verified": true, "place_verification_completed": false, "grasp_held": false, "observation_pose_ready": true, "capture_ready": false, "grasp_view_ready": false, "scene_available": false, "scene_ready": false, "observation_map_ready": false},
+      "expected_effects": ["opening_bound", "retreat_completed", "target_at_destination"],
+      "planning_effects": {"released": true, "release_verified": true, "place_verification_completed": false, "grasp_held": false, "observation_pose_ready": false, "capture_ready": false, "grasp_view_ready": false, "scene_available": false, "scene_ready": false, "observation_map_ready": false},
       "failure": "Stop if a required skill fails and recovery cannot resolve it.",
       "unknown": "An unconfirmed action cannot establish success. Preserve the original evidence.",
       "body": {
@@ -235,7 +237,6 @@
           {"type": "skill", "id": "plan_place", "skill": "plan_place", "arguments": {}},
           {"type": "skill", "id": "execute_place", "skill": "execute_place", "arguments": {}},
           {"type": "skill", "id": "verify_release", "skill": "verify_release", "arguments": {"release_mode": "surface_setdown"}},
-          {"type": "subgraph", "id": "home", "subgraph_id": "home"},
           {"type": "end", "id": "success", "status": "success", "reason": "Scope success"},
           {"type": "end", "id": "failure", "status": "failure", "reason": "Scope failure"},
           {"type": "end", "id": "unknown", "status": "unknown", "reason": "Scope unknown"}
@@ -253,17 +254,16 @@
           {"sources": ["verify_grasp"], "outcomes": ["success"], "target": "plan_place", "max_traversals": 1},
           {"sources": ["plan_place"], "outcomes": ["success"], "target": "execute_place", "max_traversals": 1},
           {"sources": ["execute_place"], "outcomes": ["success"], "target": "verify_release", "max_traversals": 1},
-          {"sources": ["verify_release"], "outcomes": ["success"], "target": "home", "max_traversals": 1},
-          {"sources": ["home"], "outcomes": ["success"], "target": "success", "max_traversals": 1}
+          {"sources": ["verify_release"], "outcomes": ["success"], "target": "success", "max_traversals": 1}
         ],
         "on_failure": {"target": "failure", "max_traversals": 1},
         "on_unknown": {"target": "unknown", "max_traversals": 1}
       },
-      "dependencies": [{"id": "home", "template": "return_observe_v1", "arguments": {}}]
+      "dependencies": []
     },
     "transfer_from_observation_v1": {
-      "call_when": "调用方先绑定目标和目的地，执行 perceive_placement_zone 发起普通放置位姿请求。禁止使用桌面 A 点。上撤核实释放后在子图内回观测位。调用方紧接 verify_placement。",
-      "description": "Use the bound target, destination and placement request. Lock the arm, filter grasps and publish the pickup scene before planning. Use all committed entities plus current head depth for pickup. Share that scene through placement with the verified attachment. Check release after retreat. Call return_observe_v1 before success. The caller reviews placement.",
+      "call_when": "调用方先绑定目标和目的地，执行 perceive_placement_zone 准备普通放置候选。禁止使用桌面 A 点。上撤核实释放后在当前位置结束。调用方紧接 verify_placement。",
+      "description": "Use the bound target, destination and placement request. Lock the arm, filter grasps and publish the pickup scene before planning. Use all committed entities plus current head depth for pickup. Share that scene through placement with the verified attachment. Check release after retreat. End at the measured retreat pose. The caller reviews placement.",
       "arguments": {
         "type": "object",
         "properties": {"release_mode": {"type": "string", "enum": ["surface_setdown", "container_release"]}},
@@ -271,13 +271,13 @@
         "additionalProperties": false
       },
       "requires": {"needs_place": true},
-      "expected_effects": ["opening_bound", "retreat_completed", "target_at_destination", "observation_pose"],
+      "expected_effects": ["opening_bound", "retreat_completed", "target_at_destination"],
       "planning_effects": {
         "released": true,
         "release_verified": true,
         "place_verification_completed": false,
         "grasp_view_ready": false,
-        "observation_pose_ready": true,
+        "observation_pose_ready": false,
         "grasp_held": false,
         "capture_ready": false,
         "scene_ready": false,
@@ -358,7 +358,6 @@
               }
             }
           },
-          {"type": "subgraph", "id": "home", "subgraph_id": "home"},
           {
             "type": "end",
             "id": "success",
@@ -476,10 +475,9 @@
             "outcomes": [
               "success"
             ],
-            "target": "home",
+            "target": "success",
             "max_traversals": 1
-          },
-          {"sources": ["home"], "outcomes": ["success"], "target": "success", "max_traversals": 1}
+          }
         ],
         "on_failure": {
           "target": "failure",
@@ -490,7 +488,7 @@
           "max_traversals": 1
         }
       },
-      "dependencies": [{"id": "home", "template": "return_observe_v1", "arguments": {}}]
+      "dependencies": []
     },
     "ground_task_v1": {
       "call_when": "开局已有同步首帧且 task_grounded=false 时使用，与 ground_task 二选一。后续清点和换件不重复调用。",
@@ -564,7 +562,7 @@
     },
     "unpack_v1": {
       "call_when": "仅在当前任务声明拆包时使用。observed 需同帧粉件、桌面直接支撑和实例几何。released 需当前同帧验放和粉件直接在桌上的证据。双臂实测达到 VLA 起始位并下使能后才执行。",
-      "description": "A local joint check chooses the approach. When movement is required, reuse the observed map or publish it from committed measurements. A released input uses the placement review triplet and assignment for observe_scene and update_scene. Approach uses only tables and bins plus anonymous head depth. The input ID is checked separately. Confirm both arms are at the start, idle and disabled, then run VLA once without an intervening observation or scene update. Confirm its stop. Hand back control and call return_observe_v1 before success. Leave unpack_pending for verify_unpack in the caller. Only that review can bind $product.",
+      "description": "A local joint check chooses the approach. When movement is required, reuse the observed map or publish it from committed measurements. A released input uses the placement review triplet and assignment for observe_scene and update_scene. Approach uses all valid committed entities plus anonymous head depth. The input ID is checked separately. Confirm both arms are at the start, idle and disabled, then run VLA once without an intervening observation or scene update. Confirm its stop. Hand back control and end at the stopped pose. Leave unpack_pending for verify_unpack in the caller. Only that review can bind $product.",
       "arguments": {
         "type": "object",
         "properties": {
@@ -582,13 +580,13 @@
         "additionalProperties": false
       },
       "requires": {},
-      "expected_effects": ["process_stopped", "unpacked_product", "observation_pose"],
+      "expected_effects": ["process_stopped", "unpacked_product"],
       "planning_effects": {
         "unpack_verified": false,
         "capture_ready": false,
         "grasp_view_ready": false,
         "grasp_held": false,
-        "observation_pose_ready": true,
+        "observation_pose_ready": false,
         "vla_pose_ready": false,
         "scene_ready": false,
         "observation_map_ready": false,
@@ -623,7 +621,6 @@
             "skill": "vla_unpack",
             "arguments": {}
           },
-          {"type": "subgraph", "id": "home", "subgraph_id": "home"},
           {
             "type": "end",
             "id": "success",
@@ -676,13 +673,12 @@
             "outcomes": [
               "success"
             ],
-            "target": "home",
+            "target": "success",
             "max_traversals": 1
-          },
-          {"sources": ["home"], "outcomes": ["success"], "target": "success", "max_traversals": 1}
+          }
         ]
       },
-      "dependencies": [{"id": "home", "template": "return_observe_v1", "arguments": {}}]
+      "dependencies": []
     }
   }
 }

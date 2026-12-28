@@ -8,7 +8,7 @@ from scipy.spatial.transform import Rotation
 
 from ..planning.place import TASK1_POLICY, HEIGHT_OFFSETS_M, OBJECT_POLICY
 from ..planning.grasp.poses import open_finger_dimensions
-from ..planning.place.object_goals import task1_release_candidates, object_pose, support_plane
+from ..planning.place.object_goals import bin_release_poses, task1_release_candidates, object_pose, support_plane
 from ..planning.place.relations import _vertices
 from ..planning.place.containers import bind_bin_placement
 from .grounding import _check_capture
@@ -245,13 +245,34 @@ async def perceive_for_controller(controller, context):
     else:
         capture = context['latest_capture']
         _check_capture(controller, context, capture, controller.run_id)
-        measurement = placement_measurement(observation, zone, target, destination, local,
-            record.get('placement_goal'), context['planning_settings']['trajectory_collision_clearance_m'],
-            open_finger_dimensions(controller.simulation.geometry.query))
-        masks = {key: view.get('identity_masks', view.get('instance_masks', {}))
-                 for key, view in observation['views'].items()}
         zone['T_world_object_at_pick'] = object_pose(observation, observed_object(observation, target)).tolist()
-        await start_pose_request(controller, context, capture, measurement, masks)
+        if (destination['kind'] == 'bin' and zone['intent']['release_mode'] == 'container_release'
+                and not zone['explicit_placement_pose'] and not (record.get('placement_goal') or {}).get('conditions')
+                and not destination['placement_reference'].get('fixed_xy')):
+            survey = context['grounded_observation']
+            if (not survey.get('request_hash') or survey['request_hash'] != observation['identity_binding']['request_hash']
+                    or any(survey[k] != observation[k] for k in ('generation', 'observation_id'))):
+                raise ValueError('placement_scene_changed')
+            sites = survey['bin_sites'].get(destination_id)
+            poses = bin_release_poses(observation, target, destination, zone, sites,
+                context['planning_settings']['trajectory_collision_clearance_m'])
+            if not poses:
+                return {'status': 'unknown', 'reason': 'placement_region_semantics_unknown', 'target_id': target,
+                        'destination_id': destination_id, 'observation_id': observation['observation_id'],
+                        'request_hash': survey['request_hash']}
+            zone['release_candidates'] = height_variants(poses)
+            grounding.update(model_called=False, request_hash=survey['request_hash'], bin_sites=sites,
+                generated_count=len(poses), candidate_count=len(zone['release_candidates']))
+            controller.emit('placement_poses_ready', '复用同帧入盒落点，按实测几何生成放置候选', {
+                **grounding, 'target_id': target, 'destination_id': destination_id,
+                'observation_id': zone['observation_id'], 'status': 'ready'})
+        else:
+            measurement = placement_measurement(observation, zone, target, destination, local,
+                record.get('placement_goal'), context['planning_settings']['trajectory_collision_clearance_m'],
+                open_finger_dimensions(controller.simulation.geometry.query))
+            masks = {key: view.get('identity_masks', view.get('instance_masks', {}))
+                     for key, view in observation['views'].items()}
+            await start_pose_request(controller, context, capture, measurement, masks)
     zone.update(semantic_scope='entire_region', semantic_evidence=grounding)
     context['placement_zone'] = zone
     record.update(placement_intent=deepcopy(zone['intent']))

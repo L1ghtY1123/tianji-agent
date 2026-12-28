@@ -26,7 +26,7 @@
     "collision_scene",
     "placement_zone"
   ],
-  "capability": "执行带载放置、开爪和上撤。核验机械回执后仍待回观测位后视觉验放。不得重放已完成的开爪。",
+  "capability": "执行带载放置、开爪和上撤。核验机械回执后由调用方原地视觉验放。不得重放已完成的开爪。",
   "outputs": [
     "arm",
     "motion_id",

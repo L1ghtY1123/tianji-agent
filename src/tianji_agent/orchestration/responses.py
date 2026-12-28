@@ -508,7 +508,7 @@ class ResponsesCompiler(VisualAPI):
                 initial_hold = self._graph_proposal.pop('initial_hold')
                 source_state = self._graph_proposal.pop('source_state')
                 source_match_count = self._graph_proposal.pop('source_match_count')
-                rows, histories, supports, models_by_instance, fragments = expand_initial_inventory(
+                rows, histories, supports, models_by_instance, fragments, sites = expand_initial_inventory(
                     self._graph_proposal['scene_inventory'], self._graph_proposal['task_selectors'], initial_hold)
                 self._graph_proposal['scene_inventory'] = rows
                 box_instances = {f'p{i}': row.pop('instance') for i, row in enumerate(rows, 1)}
@@ -620,7 +620,7 @@ class ResponsesCompiler(VisualAPI):
             from .scene_grounding import initial_scene_assignment
 
             self.initial_assignment = initial_scene_assignment(result, capture, evidence, box_instances, role_instances,
-                histories, entities, source_state, source_match_count, initial_hold, supports, models_by_instance, fragments,
+                histories, entities, source_state, source_match_count, initial_hold, supports, models_by_instance, fragments, sites,
                 self.known_assets, delivery_ids)
             self._graph_proposal = result.model_dump(mode='json')
             self.last_evidence = {**evidence, 'responses_calls_used': self.budget.used,

@@ -52,6 +52,10 @@ def matches_geometry(layer, reference):
         if (layer.get('geometry_source') != box['source'] or layer.get('camera_ids') != box['camera_ids']
                 or not np.allclose(dims, box['dimensions_m'], rtol=0, atol=1e-6)):
             return False
+        if box['source'] == 'container_occupancy' and (
+                layer.get('object_pose_measured') is not False
+                or any(layer.get(k) != box[k] for k in ('container_id', 'entry_receipt_id', 'release_binding_id'))):
+            return False
         expected = box['T_world_obb']
     return np.allclose(np.column_stack((axes, pose[:3])), np.asarray(expected)[:3], rtol=0, atol=1e-6)
 

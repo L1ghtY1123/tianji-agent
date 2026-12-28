@@ -1,11 +1,11 @@
 {
   "id": "verify_unpack",
-  "preconditions": ["process_stopped", "no_held_target", "observation_pose"],
+  "preconditions": ["process_stopped", "no_held_target"],
   "expected_effects": ["unpacked_product"],
   "visual_needs": ["unpack_result", "boxes", "identity", "support"],
-  "call_when": "unpack_v1 已在内部完成回位，成功返回后调用方立即验收。本件有完整停机回执，在已实测的观测位采同步新三图，拆包结果待确认。仅视觉不明可按已授权的恢复在观测位补验一次，禁止重跑策略。",
+  "call_when": "本次策略已停机、已交还控制权。调用方在当前位置用停机后的同步新三图验收，仅证据不足时按授权补验一次。禁止重跑 VLA。",
   "processing_for": "vla_unpack",
-  "description": "Use the verified handoff, process and per-input goal. Compare pre-policy and post-return views with CAD. Require one newly exposed black CAD part from this input on the work table. Exclude old parts. Discarded pink foam may be present or absent. Register the output ID and retire its input with verified lineage in one transaction. Locate support and destination for pending delivery. Keep the destination ID with the product for reobservation. When processing completes this input, include required next inputs and eligible final conditions. Only PASS consumes the input. 本件停机并回观测位后验收，画面证据不足时按 observation 路由只补验一次，使用晚于前次验收的新三图。禁止重放 VLA。同一次 Responses 完成拆包验收和任务物体定位。先核对本件停机和视觉证据，再提交输入、操作与产物的谱系。只框任务相关实例，保留遮挡容器的原 ID。",
+  "description": "在停机交接后原地比较加工前后三图和 CAD 参考，排除旧件，识别本件新露出的黑色工件。PASS 且新产物分组有效才一次性消耗粉件并登记产物 ID 与谱系。合并支撑、交付目的地、自由入盒落点、适用的清点与终态条件。目的地缺测不推翻本次拆包。获授权时仅补缺失证据，禁止重跑 VLA。",
   "inputs": [
     "confirmed_table_input_and_any_requested_release",
     "bound_timed_process_receipt",
@@ -15,7 +15,6 @@
     "post_action_triplet"
   ],
   "requires": {
-    "observation_pose_ready": true,
     "unpack_pending": true,
     "grasp_held": false
   },
@@ -23,7 +22,7 @@
     "capture_ready",
     "unpack_verified"
   ],
-  "capability": "Return PASS, FAIL or REOBSERVE. After confirmed stop and observation return, compare before and after, bind $product and keep the triplet and boxes for the next pickup. Set needs_place only for a pending product destination.",
+  "capability": "Return PASS, FAIL or REOBSERVE. After confirmed stop and handoff compare before and after in place. Bind $product and retain the survey including any free bin_sites for delivery. Set needs_place only for a pending product destination.",
   "outputs": [
     "input_entity_id",
     "process_id",

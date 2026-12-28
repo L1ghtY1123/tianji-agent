@@ -53,9 +53,8 @@ async def verify_unpack(controller, context):
     if (not feedback.get('arms_idle') or feedback.get('active_commands') or feedback.get('readiness_errors')
             or feedback.get('session_id') != receipt['expected_session_id'] or feedback.get('generation') != generation):
         raise DiagnosticError('unpack_stop_feedback_unconfirmed', {'process_id': action['process_id']})
-    after_time = max(feedback['time'], receipt['post_stop_sample_mono_us'] / 1e6,
-                     context['observation_view']['feedback_time'])
-    controller.emit('unpack_visual_start', '采集回到观测位后的同步三图，验收拆包效果', {
+    after_time = max(feedback['time'], receipt['post_stop_sample_mono_us'] / 1e6)
+    controller.emit('unpack_visual_start', '采集停机后的同步三图，验收拆包效果', {
         'target_id': target, 'action_id': action['action_id'], 'after_time': after_time})
     capture = await controller.capture_observation(context, after_time=after_time)
     if (capture.get('generation') != generation or capture['observation_id'] == before.get('observation_id')
