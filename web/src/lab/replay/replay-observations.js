@@ -1,32 +1,49 @@
 import { censusEvidence, runtimeRecoveryEpisodes } from '../graph/replay-graph-evidence.js';
 import { recoveryReason } from './replay-recovery.js';
-import { archivedEntityLabels, displayEntityName, factSummary, placementSummary, sourceLabel } from './replay-labels.js';
-import { modelCallInfo } from './replay-story.js';
+import { REPLAY_CAMERAS, archivedEntityLabels, displayEntityName, factSummary, placementSummary, sourceLabel } from './replay-labels.js';
+import { collisionStages, modelCallInfo } from './replay-story.js';
 import { stamp } from './replay-timing.js';
+import { summaryItems } from '../../shared/api.js';
 
 export function decisionObservations(events = []) {
   const records = new Map(events.filter(event => event.kind === 'observation_recorded')
     .map(event => [event.data?.observation_id, event]));
   const observations = new Map();
   for (const event of events) {
-    const source = event.data?.object_labels?.overlay_source;
-    const overlay = event.kind === 'observation_annotated'
-      && ['responses_boxes', 'sam3_box_masks'].includes(source) && event.data?.annotated_rgb;
-    const modelCall = event.kind === 'vision_model_call'
-      && ['/v1/responses', '/v1/decisions'].includes(event.data?.endpoint);
-    if (!overlay && !modelCall) continue;
-    const id = event.data.observation_id ?? `request-${event.id}`;
+    const {object_labels, result, observation_id, annotated_rgb, endpoint} = event.data ?? {};
+    const source = object_labels?.overlay_source;
+    const annotation = event.kind === 'observation_annotated';
+    const overlay = annotation && ['responses_boxes', 'sam3_box_masks'].includes(source) && annotated_rgb;
+    const registration = annotation && source === 'confirmed_registration_references';
+    const modelCall = event.kind === 'vision_model_call' && ['/v1/responses', '/v1/decisions'].includes(endpoint);
+    const observed = event.kind === 'algorithm_complete' && event.title === 'observe' && Number.isInteger(result?.sam3_request_count);
+    const ground = event.kind === 'algorithm_complete' && event.title === 'ground' && result?.observation;
+    const reuse = event.kind === 'scene_responses_reused';
+    if (!overlay && !registration && !modelCall && !observed && !ground && !reuse) continue;
+    const id = ground ? ground.observation_id : observed ? result.observation_id : observation_id ?? 'request-' + event.id;
     if (!observations.has(id)) {
       const record = records.get(id);
       observations.set(id, {id, time: record?.t_s ?? event.t_s, captured: Boolean(record),
-        textOnly: event.data.purpose === 'route_task',
-        calls: [], overlays: {}});
+        textOnly: event.data.purpose === 'route_task', calls: [], overlays: {}});
     }
-    const observation = observations.get(id);
-    if (overlay) observation.overlays[source] = event.data.annotated_rgb;
-    else observation.calls.push(event);
+    const frame = observations.get(id);
+    if (modelCall) frame.calls.push(event);
+    if (overlay) frame.overlays[source] = annotated_rgb;
+    if (reuse) frame.reused = true;
+    if (observed) frame.requests = result.sam3_request_count;
+    if (ground && summaryItems(ground.candidates).some(row => row.sam3_area_px > 0)) frame.groundTime = event.t_s;
+    if (registration && Array.isArray(object_labels.items)) frame.references = object_labels.items;
   }
-  return [...observations.values()].sort((a,b) => a.time - b.time);
+  for (const stage of collisionStages(events)) {
+    const frame = observations.get(stage.data.observation_id);
+    if (frame && !frame.scene) frame.scene = stage;
+  }
+  return [...observations.values()].filter(frame => frame.calls.length || frame.overlays.responses_boxes || hasSegmentation(frame))
+    .sort((a,b) => a.time - b.time);
+}
+
+function hasSegmentation(frame) {
+  return frame.overlays.sam3_box_masks || frame.requests > 0 || Number.isFinite(frame.groundTime);
 }
 
 function relatedToCall(events, event, kind) {
@@ -153,7 +170,7 @@ function explainCall(state, event, byId, element, names) {
   return survey;
 }
 
-export function renderObservations({state, byId, element, fileUrl, validFilePath, observationEvidence, updateUrl, openVideo}) {
+export function renderObservations({state, byId, element, fileUrl, validFilePath, observationEvidence, updateUrl, openVideo, readCapture, openScene}) {
   const list = byId('observation-list');
   const meta = byId('observation-meta');
   const seek = byId('observation-seek');
@@ -171,27 +188,44 @@ export function renderObservations({state, byId, element, fileUrl, validFilePath
     }
     if (frame.overlays.responses_boxes && !frame.calls.some(e => modelCallInfo(e).type === 'Responses'))
       items.push({frame, type:'Responses', title:'归档框图', source:'responses_boxes'});
-    if (frame.overlays.sam3_box_masks)
-      items.push({frame, type:'SAM3', title:'实例分割', source:'sam3_box_masks'});
+    const masks = frame.references?.filter(row => row.box_source === 'associated_instance_mask') ?? [];
+    if (hasSegmentation(frame))
+      items.push({frame, type:'SAM3', title:'实例分割', masks});
   }
   const requested = items.find(item => item.event && String(item.event.id) === state.decisionCallId);
   const matching = items.filter(item => item.frame.id === state.observationId);
   const first = requested ?? matching.find(item => item.type === state.evidenceProvider) ?? matching[0]
     ?? items.find(item => !item.frame.textOnly) ?? items[0];
+  let group;
   for (const item of items) {
     const {frame, title, type, status, verdict} = item;
+    if (group?.dataset.frame !== frame.id) {
+      group = element('div', 'capture-group');
+      group.dataset.frame = frame.id;
+      group.append(element('p', 'muted', frame.textOnly ? '纯文本' : (frame.captured ? '观测 ' : '记录 ') + stamp(frame.time)));
+      list.append(group);
+    }
     const button = element('button', 'request-row');
+    button.append(element('small', '', type));
     button.append(element('span', '', title));
     if (verdict) {
       const badge = element('strong', '', verdict);
       badge.dataset.verdict = status;
       button.append(badge);
     }
-    const at = frame.textOnly ? '纯文本' : (frame.captured ? '观测 ' : '记录 ') + stamp(frame.time);
-    button.append(element('small', '', at + ' · ' + type));
     button.onclick = () => select(item);
     item.button = button;
-    list.append(button);
+    group.append(button);
+  }
+
+  function preview(url, alt) {
+    const link = element('a'), img = element('img');
+    link.href = img.src = url;
+    link.dataset.previewImage = '';
+    img.alt = alt;
+    img.loading = 'lazy';
+    link.append(img);
+    return link;
   }
 
   function showGroundingImages(observation, source, title, panel = byId('grounding-images')) {
@@ -202,22 +236,70 @@ export function renderObservations({state, byId, element, fileUrl, validFilePath
     section.open = true;
     section.append(element('summary', '', title));
     const grid = element('div', 'evidence-images');
-    for (const [camera, name] of [['3', '头部相机'], ['2', '左腕相机'], ['1', '右腕相机']]) {
+    for (const [camera, name] of REPLAY_CAMERAS) {
       if (!validFilePath(paths[camera])) continue;
       const figure = element('figure');
-      const link = element('a');
-      link.href = fileUrl(state.runId, paths[camera]);
-      link.dataset.previewImage = '';
-      const img = element('img');
-      img.alt = name + ' · ' + title;
-      img.loading = 'lazy';
-      img.src = link.href;
-      link.append(img);
+      const link = preview(fileUrl(state.runId, paths[camera]), name + ' · ' + title);
       figure.append(element('figcaption', '', name), link);
       grid.append(figure);
     }
     section.append(grid);
     panel.append(section);
+  }
+
+  function showMasks({frame, masks}, at) {
+    const ids = [...new Set(masks.map(row => row.id))];
+    const summary = ['SAM3', at, frame.reused && '复用同帧 Responses 定位',
+      Number.isFinite(frame.groundTime) && '分组完成 ' + stamp(frame.groundTime),
+      Number.isInteger(frame.requests) && frame.requests + ' 次分割请求',
+      masks.length && ids.length + ' 个物体 · ' + masks.length + ' 份登记掩码'];
+    byId('request-meta').textContent = summary.filter(Boolean).join(' · ');
+    const panel = byId('grounding-images');
+    const options = element('div', 'mask-picker');
+    const gallery = element('div');
+    panel.append(options, gallery);
+    const selectMask = async id => {
+      for (const button of options.children) button.setAttribute('aria-pressed', String(button.dataset.id === id));
+      gallery.replaceChildren();
+      if (!id) {
+        showGroundingImages(frame, 'sam3_box_masks', '候选轮廓与提示框', gallery);
+        return;
+      }
+      const grid = element('div', 'evidence-images');
+      grid.textContent = '正在读取实例掩码…';
+      gallery.append(grid);
+      try {
+        const {views} = await readCapture(id, frame.id);
+        if (!grid.isConnected) return;
+        grid.replaceChildren();
+        for (const [camera, name] of REPLAY_CAMERAS) {
+          const figure = element('figure');
+          const image = views.find(view => view.camera_id === camera)?.image;
+          figure.append(element('figcaption', '', name));
+          if (image) {
+            figure.append(preview(image, name + ' · 物体 #' + id + ' 的登记掩码轮廓'));
+          } else {
+            const box = frame.references.some(row => row.id === id && row.camera_id === camera
+              && row.box_source === 'registered_reference_box');
+            figure.append(element('p', 'missing-mask', box ? '仅有定位框' : '无登记掩码'));
+          }
+          grid.append(figure);
+        }
+      } catch (error) {
+        grid.textContent = '实例掩码读取失败 · ' + error.message;
+      }
+    };
+    if (frame.overlays.sam3_box_masks) ids.unshift('');
+    for (const id of ids) {
+      const button = element('button', '', id ? '#' + id + ' ' + displayEntityName(id, names, '物体') : '全部候选');
+      button.dataset.id = id;
+      button.onclick = () => selectMask(id);
+      options.append(button);
+    }
+    const review = state.events.find(e => e.kind === 'placement_review' && e.data.observation_id === frame.id);
+    const target = review?.data.target_id;
+    if (ids.length) void selectMask(ids.includes(target) ? target : ids[0]);
+    else gallery.textContent = '本帧未归档可显示的掩码。';
   }
 
   function select(item) {
@@ -247,9 +329,25 @@ export function renderObservations({state, byId, element, fileUrl, validFilePath
     seek.textContent = '查看 ' + stamp(frame.time) + ' 视频 →';
     seek.onclick = () => openVideo(frame.time);
     const at = frame.textOnly ? '纯文本' : (frame.captured ? '观测 ' : '记录 ') + stamp(frame.time);
-    if (source) {
+    const links = element('div', 'frame-links');
+    const segment = items.find(row => row.frame === frame && row.type === 'SAM3');
+    if (type === 'Responses' && segment) {
+      const link = element('button', 'text-action', '同帧 SAM3 分割 →');
+      link.onclick = () => select(segment);
+      links.append(link);
+    }
+    if (frame.scene) {
+      const link = element('button', 'text-action', '碰撞组装 · ' + stamp(frame.scene.t_s) + ' →');
+      link.onclick = openScene;
+      links.append(link);
+    }
+    if (type === 'SAM3') showMasks(item, at);
+    else if (source) {
       byId('request-meta').textContent = type + ' · ' + at;
-      showGroundingImages(frame, source, type === 'SAM3' ? '掩码与提示框' : 'Responses 返回框');
+      showGroundingImages(frame, source, 'Responses 返回框');
+    }
+    if (!event) {
+      meta.append(links);
       return;
     }
     const {elapsed} = modelCallInfo(event);
@@ -258,6 +356,7 @@ export function renderObservations({state, byId, element, fileUrl, validFilePath
       Number.isFinite(event.data.request_end_s) && '返回 ' + stamp(event.data.request_end_s),
       Number.isFinite(elapsed) && '耗时 ' + stamp(elapsed)].filter(Boolean).join('  ·  ');
     const survey = explainCall(state, event, byId, element, names);
+    if (links.childElementCount) meta.append(links);
     if (!validFilePath(event.data.artifact) && !validFilePath(event.artifact)) {
       if (type === 'Responses') showGroundingImages(frame, 'responses_boxes', '归档观测框');
       byId('observation-model-evidence').textContent = '未归档原始请求与响应文件。';

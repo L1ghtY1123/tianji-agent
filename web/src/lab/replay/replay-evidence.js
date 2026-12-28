@@ -1,4 +1,4 @@
-import { displayEntityName, objectLabel, sourceLabel, stationLabel } from './replay-labels.js';
+import { REPLAY_CAMERAS, displayEntityName, objectLabel, sourceLabel, stationLabel } from './replay-labels.js';
 import { modelCallInfo, modelResult } from './replay-story.js';
 import { appendModelGraph, modelDeclaration, renderPolicyGraph } from './replay-policy.js';
 import { renderTaskBindings } from '../../task/task-ledger.js';
@@ -447,7 +447,7 @@ export function createReplayEvidence(container, { request, fileUrl, document = c
           else legend.prepend(element('li', '框对应的任务描述', 'muted'));
           model.append(legend);
         }
-        for (const [camera, name] of [['3', '头部相机'], ['2', '左腕相机'], ['1', '右腕相机']]) {
+        for (const [camera, name] of REPLAY_CAMERAS) {
           const boxes = result.cameraBoxes.filter(box => box.camera === camera);
           const input = callImages.find(image => image.frame === 'current' && image.cameraId === camera);
           const figure = element('figure');

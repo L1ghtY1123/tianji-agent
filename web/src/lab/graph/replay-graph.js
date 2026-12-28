@@ -151,9 +151,9 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
   scopeSelect.addEventListener('change', () => showScope(scopeSelect.value));
   if (panels.length + runtime.length > 1) navigation.append(scopeSelect);
   const legend = svgElement('svg', {class: 'graph-key', width: 508, height: 26, viewBox: '0 0 508 26',
-    'aria-label': '节点类型与转移路径', 'font-size': 15, fill: '#c7d7e7'});
-  const keys = [[nodeTypes.skill, '#75baff', 1], [nodeTypes.subgraph, '#b79afc', 68], ['判断', '#7ededc', 178],
-    ['已走', '#58d6a9', 245], ['失败', '#ff808c', 312], ['缺证', '#ffc575', 379], ['未走', '#92a6bc', 446]];
+    'aria-label': '节点类型与转移路径', 'font-size': 15, fill: 'var(--secondary,#c7d7e7)'});
+  const keys = [[nodeTypes.skill, 'var(--link,#75baff)', 1], [nodeTypes.subgraph, 'var(--purple,#b79afc)', 68], ['判断', 'var(--graph-condition,#7ededc)', 178],
+    ['已走', 'var(--mint,#58d6a9)', 245], ['失败', 'var(--danger,#ff808c)', 312], ['缺证', 'var(--warning,#ffc575)', 379], ['未走', 'var(--muted,#92a6bc)', 446]];
   for (const [i, [name, color, x]] of keys.entries()) {
     const key = svgElement('g', {transform: `translate(${x} 0)`});
     const symbol = {stroke: color, 'stroke-width': 2, fill: color, 'fill-opacity': .15};
@@ -260,11 +260,11 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
     for (const {call, reused} of responses(invocation)) {
       const source = {verify_placement: '复用验放', verify_unpack: '复用验拆包'}[call.data.model_call?.skill] ?? '复用结果';
       const label = reused ? source : node.event?.kind === 'recovery_enter' ? '原请求' : 'Responses';
-      notes.push({text: label + ' #' + call.id, color: reused ? '#c1cfe1' : '#82ece2'});
+      notes.push({text: label + ' #' + call.id, color: reused ? 'var(--secondary,#c1cfe1)' : 'var(--mint,#82ece2)'});
     }
     if (visit) {
       if (visit.station) notes.push({text: {REMOVED: 'A 位已清空', PRESENT: 'A 位被占用', UNKNOWN: 'A 位缺证'}[visit.station.state]});
-      if (forVisits([visit]).length) notes.push({text: '含恢复', color: '#ffc575'});
+      if (forVisits([visit]).length) notes.push({text: '含恢复', color: 'var(--warning,#ffc575)'});
       if (['failure', 'unknown', 'interrupted', 'running'].includes(visit.status))
         notes.push({text: statusLabel(visit.status), color: statusColor(visit.status)});
     } else if (node.note) notes.push({text: node.note});
@@ -284,14 +284,14 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
     const count = layer.pages.length, loop = layer.kind === 'loop';
     const stack = svgElement('g', {'data-stack': layer.kind, role: 'group', style: 'cursor:pointer'});
     const face = svgElement('g', {class: 'graph-sheet'});
-    const accent = loop ? '#6edbc7' : '#bca6ff';
+    const accent = loop ? 'var(--mint,#6edbc7)' : 'var(--purple,#bca6ff)';
     const edge = loop ? '#428c89' : '#7965ae';
     for (let i = count - 1; i > 0; i--) {
       const offset = i * depth / (count - 1);
       stack.append(svgElement('rect', {x: x + offset, y: y + offset, width, height, rx: 11,
-        fill: loop ? '#173540' : '#282641', stroke: edge, 'stroke-width': 1.4, 'data-sheet-back': i}));
+        fill: loop ? 'var(--selected,#173540)' : 'var(--purple-bg,#282641)', stroke: edge, 'stroke-width': 1.4, 'data-sheet-back': i}));
     }
-    face.append(svgElement('rect', {x, y, width, height, rx: 11, fill: '#132639', stroke: edge, 'stroke-width': 1.5}));
+    face.append(svgElement('rect', {x, y, width, height, rx: 11, fill: 'var(--raised,#132639)', stroke: edge, 'stroke-width': 1.5}));
     const label = svgElement('text', {x: x + width - 82, y: y + 26, fill: accent, 'font-size': 15,
       'font-weight': 600, 'text-anchor': 'end', 'aria-live': 'polite'});
     stack.append(face, label);
@@ -300,7 +300,7 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
       const button = svgElement('g', {role: 'button', tabindex: 0, 'aria-label': name, 'data-turn': step,
         transform: `translate(${x + width - (step < 0 ? 56 : 22)} ${y + 21})`});
       button.append(svgElement('title', {}, name),
-        svgElement('rect', {x: -14, y: -14, width: 28, height: 28, rx: 6, stroke: edge, fill: '#102032'}),
+        svgElement('rect', {x: -14, y: -14, width: 28, height: 28, rx: 6, stroke: edge, fill: 'var(--raised,#102032)'}),
         svgElement('path', {d: 'M-2 -5 L3 0 L-2 5', transform: 'scale(' + step + ' 1)', fill: 'none',
           stroke: accent, 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}));
       stack.append(button);
@@ -353,15 +353,17 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
     }
     const defs = svgElement('defs');
     svg.append(defs);
+    const arrows = new Map();
     const arrow = color => {
-      const id = 'edge-' + index + '-' + color.slice(1);
-      if (!defs.querySelector('#' + id)) {
+      if (!arrows.has(color)) {
+        const id = 'edge-' + index + '-' + arrows.size;
         const marker = svgElement('marker', {id, markerWidth: 9, markerHeight: 9, refX: 8, refY: 4.5,
           orient: 'auto', markerUnits: 'userSpaceOnUse'});
         marker.append(svgElement('path', {d: 'M0 0 L9 4.5 L0 9 Z', fill: color}));
         defs.append(marker);
+        arrows.set(color, 'url(#' + id + ')');
       }
-      return 'url(#' + id + ')';
+      return arrows.get(color);
     };
     const stacks = new Map(), updates = [];
     for (const [layer, frame] of layout.frames) stacks.set(layer, drawStack(svg, layer, frame));
@@ -393,16 +395,16 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
       if (edge.on && !route.exit && edge.on !== 'success') {
         const label = ({yes: '是', no: '否', empty: route.long ? '无余件' : '空'})[edge.on] ?? shortLabel(condition, 8);
         group.append(svgElement('text', {x: route.x, y: route.y, 'font-size': 14, 'text-anchor': 'middle',
-          'paint-order': 'stroke', stroke: '#101d2b', 'stroke-width': 4}, label));
+          'paint-order': 'stroke', stroke: 'var(--graph-bg,#101d2b)', 'stroke-width': 4}, label));
       }
       const plane = surface(edge.source, edge.target);
       plane.append(group);
       updates.push(() => {
         const used = edge.used ?? edge.traversals > 0;
-        const color = outcome === 'failure' ? (used ? '#ff808c' : '#945465')
-          : outcome === 'unknown' ? (used ? '#ffd07b' : '#92744d') : (used ? '#58d6a9' : '#73899e');
+        const color = outcome === 'failure' ? (used ? 'var(--danger,#ff808c)' : '#945465')
+          : outcome === 'unknown' ? (used ? 'var(--warning,#ffd07b)' : '#92744d') : (used ? 'var(--mint,#58d6a9)' : '#73899e');
         group.setAttribute('display', edge.hidden ? 'none' : 'inline');
-        group.setAttribute('fill', used ? color : '#b2c4d6');
+        group.setAttribute('fill', used ? color : 'var(--muted,#b2c4d6)');
         line.setAttribute('stroke', color);
         line.setAttribute('stroke-width', used ? 2.8 : 1.3);
         line.setAttribute('stroke-dasharray', used ? 'none' : '5 5');
@@ -421,8 +423,8 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
       const end = node.type === 'end', check = node.type === 'router' || node.type === 'checkpoint';
       const success = node.status === 'success' || node.status === 'empty';
       const [accent, background] = end
-        ? success ? ['#5addaa','#113932'] : node.status === 'failure' ? ['#ff8691','#402531'] : ['#ffc575','#3a3024']
-        : node.type === 'subgraph' ? ['#b79afc','#30284d'] : check ? ['#7ededc','#173939'] : ['#75baff','#162f4c'];
+        ? success ? ['var(--mint,#5addaa)','var(--selected,#113932)'] : node.status === 'failure' ? ['var(--danger,#ff8691)','var(--danger-bg,#402531)'] : ['var(--warning,#ffc575)','var(--warning-bg,#3a3024)']
+        : node.type === 'subgraph' ? ['var(--purple,#b79afc)','var(--purple-bg,#30284d)'] : check ? ['var(--graph-condition,#7ededc)','var(--selected,#173939)'] : ['var(--link,#75baff)','var(--link-bg,#162f4c)'];
       const failed = ['failure', 'unknown', 'interrupted'].includes(status);
       const border = failed ? statusColor(status) : accent;
       group.dataset.nodeStatus = status;
@@ -434,8 +436,8 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
       group.setAttribute('aria-label', detail);
       group.replaceChildren(svgElement('title', {}, detail));
       const x = left + p.width / 2, y = top + height / 2;
-      const fill = failed && !end ? (status === 'failure' ? '#39262f' : '#3a3024') : background;
-      const shape = {fill: active ? fill : '#142232',
+      const fill = failed && !end ? (status === 'failure' ? 'var(--danger-bg,#39262f)' : 'var(--warning-bg,#3a3024)') : background;
+      const shape = {fill: active ? fill : 'var(--inset,#142232)',
         stroke: border, 'stroke-width': failed ? 3 : 1.8, 'stroke-opacity': active || !events ? 1 : .6,
         'stroke-dasharray': active || !events ? 'none' : '5 3'};
       const bottom = top + height;
@@ -446,7 +448,7 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
         const label = svgElement('text', {x, y: baseline, 'text-anchor': 'middle', 'font-size': size, 'font-weight': weight, fill}, value);
         group.append(label);
       };
-      const ink = active || !events ? '#f2f8ff' : '#b0c1d1';
+      const ink = active || !events ? 'var(--ink,#f2f8ff)' : 'var(--muted,#b0c1d1)';
       const name = nodeName(node);
       if (end) {
         const prefix = success ? (active ? '✓ ' : '') : node.status === 'failure' ? '× ' : '? ';
@@ -734,7 +736,7 @@ export function renderExecutableGraph(container, graph, events = null, skills = 
       }
       if (event === entry && step) information.append(html('p', '进入恢复 · ' + stamp(entry)));
       if (responses(step?.event.invocation_id).length) {
-        const row = html('p', '视觉证据');
+        const row = html('p', '感知与验收');
         appendRequests(row, step.event.invocation_id, step.end?.t_s, event === entry);
         information.append(row);
       }

@@ -136,15 +136,15 @@ export function createReplayCloud(container, { points = [], candidates = [], col
 }
 
 // The two replay tabs share a viewer, never a stage list or a data source.
-export function createGeometryReplay(panel, {stages, label, readStage, empty}) {
+export function createGeometryReplay(panel, {stages, initialIndex, label, readStage, renderLayers, empty}) {
   const document = panel.ownerDocument;
   const select = panel.querySelector('select');
   const status = panel.querySelector('[role="status"]');
   const container = panel.querySelector('.evidence-cloud');
-  const entities = panel.querySelector('ul');
+  const entities = panel.querySelector('[data-layers]');
   const details = panel.querySelector('details');
   let viewer, version = 0;
-  function addLayer({name, label, color, enabled = true, visible = true}) {
+  function layerRow({name, label, color, enabled = true, visible = true}) {
     const row = document.createElement('li');
     const control = document.createElement('label');
     const swatch = document.createElement('i');
@@ -158,7 +158,7 @@ export function createGeometryReplay(panel, {stages, label, readStage, empty}) {
     toggle.addEventListener('change', () => viewer.setLayerVisible(name, toggle.checked));
     control.append(toggle, swatch, label);
     row.append(control);
-    entities.append(row);
+    return row;
   }
   async function show() {
     const current = ++version;
@@ -174,7 +174,9 @@ export function createGeometryReplay(panel, {stages, label, readStage, empty}) {
       container.hidden = false;
       viewer = createReplayCloud(container, stage);
       status.textContent = stage.status;
-      stage.layers.forEach(addLayer);
+      const rows = stage.layers.map(layerRow);
+      if (renderLayers) renderLayers(entities, stage, rows);
+      else entities.append(...rows);
       details.querySelector('pre').textContent = JSON.stringify(stage.details, null, 2);
       details.hidden = false;
     } catch (error) {
@@ -190,7 +192,7 @@ export function createGeometryReplay(panel, {stages, label, readStage, empty}) {
     return option;
   }));
   select.disabled = !stages.length;
-  select.selectedIndex = stages.length ? Math.max(0, stages.findIndex(stage => stage.hit)) : -1;
+  select.selectedIndex = stages.length ? Math.max(0, initialIndex) : -1;
   select.addEventListener('change', show);
   show();
   return {

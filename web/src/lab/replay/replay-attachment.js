@@ -144,8 +144,9 @@ export async function loadAttachment(stage, load) {
 
 export function createReplay(panel, events, load) {
   const labels = archivedEntityLabels(events);
+  const stages = attachmentStages(events);
   return createGeometryReplay(panel, {
-    stages: attachmentStages(events),
+    stages, initialIndex: stages.findIndex(stage => stage.hit),
     empty: '该实验没有已确认的 Attachment 记录。',
     label(event) {
       const held = event.attachment.data.result;

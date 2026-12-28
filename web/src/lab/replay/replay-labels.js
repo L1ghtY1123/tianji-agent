@@ -1,6 +1,7 @@
 // Display names come only from archived objects. They never rebind an instance.
 import { SKILL_LABELS } from '../../task/action-names.js';
 export { SKILL_LABELS };
+export const REPLAY_CAMERAS = [['2', '左腕相机'], ['3', '头部相机'], ['1', '右腕相机']];
 
 export function archivedEntityLabels(events = []) {
   const labels = new Map();

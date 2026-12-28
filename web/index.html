@@ -1,9 +1,14 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0c121a" />
+    <script>
+      try {
+        if (localStorage.getItem('tianji.agent.theme') === 'light') document.documentElement.dataset.theme = 'light';
+      } catch { /* Use the default when browser storage is disabled. */ }
+    </script>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230c121a'/%3E%3Cpath d='M7 10h18M16 10v15M10 19l6-9 6 9' stroke='%2364e0c0' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
     <title>Tianji Agent</title>
   </head>
@@ -19,6 +24,12 @@
         <a class="button secondary" href="#replay">实验回放</a>
       </nav>
       <span id="connection" class="status-pill"><i></i>连接中</span>
+      <button type="button" id="theme-toggle" aria-label="切换至浅色模式">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+          <path class="moon" d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/>
+        </svg>
+      </button>
     </header>
     <nav class="workbench-nav" aria-label="功能导航">
   <a href="#task" data-panel="task">任务</a><a href="#scene" data-panel="scene">仿真场景</a>
@@ -272,10 +283,10 @@
           <section class="replay-view panel">
             <div class="tabs" role="tablist" aria-label="回放视图">
               <button id="replay-tab-graph" data-id="tab-graph" role="tab" aria-controls="replay-view-graph" aria-selected="true" data-view="graph">Graph</button>
-              <button id="replay-tab-timing" data-id="tab-timing" role="tab" aria-controls="replay-view-timing" aria-selected="false" data-view="timing" tabindex="-1">耗时统计</button>
               <button id="replay-tab-video" data-id="tab-video" role="tab" aria-controls="replay-view-video" aria-selected="false" data-view="video" tabindex="-1">视频</button>
-              <button id="replay-tab-observations" data-id="tab-observations" role="tab" aria-controls="replay-view-observations" aria-selected="false" data-view="observations" tabindex="-1">视觉证据</button>
-              <button id="replay-tab-visual" data-id="tab-visual" role="tab" aria-controls="replay-view-visual" aria-selected="false" data-view="visual" tabindex="-1">物体历史</button>
+              <button id="replay-tab-timing" data-id="tab-timing" role="tab" aria-controls="replay-view-timing" aria-selected="false" data-view="timing" tabindex="-1">耗时统计</button>
+              <button id="replay-tab-observations" data-id="tab-observations" role="tab" aria-controls="replay-view-observations" aria-selected="false" data-view="observations" tabindex="-1">感知与验收</button>
+              <button id="replay-tab-visual" data-id="tab-visual" role="tab" aria-controls="replay-view-visual" aria-selected="false" data-view="visual" tabindex="-1">物体记忆</button>
               <button id="replay-tab-collision" data-id="tab-collision" role="tab" aria-controls="replay-view-collision" aria-selected="false" data-view="collision" tabindex="-1">碰撞场景</button>
               <button id="replay-tab-attachment" data-id="tab-attachment" role="tab" aria-controls="replay-view-attachment" aria-selected="false" data-view="attachment" tabindex="-1">Attachment</button>
               <button id="replay-tab-data" data-id="tab-data" role="tab" aria-controls="replay-view-data" aria-selected="false" data-view="data" tabindex="-1">原始数据</button>
@@ -284,9 +295,9 @@
               <div class="playback">
                 <div class="streams">
                   <div class="video-grid">
-                    <figure class="video-card" hidden><figcaption><span>外部视角</span></figcaption><div class="video-frame"><video id="replay-overview-video" data-id="overview-video" preload="auto" muted playsinline aria-label="外部视角录制视频"></video><p id="replay-overview-video-message" data-id="overview-video-message" class="video-message">尚未载入视频</p></div></figure>
-                    <figure class="video-card" hidden><figcaption><span>头部相机</span></figcaption><div class="video-frame"><video id="replay-head-video" data-id="head-video" preload="auto" muted playsinline aria-label="头部相机录制视频"></video><p id="replay-head-video-message" data-id="head-video-message" class="video-message">尚未载入视频</p></div></figure>
+                    <figure class="video-card overview-card" hidden><figcaption><span>外部视角</span></figcaption><div class="video-frame"><video id="replay-overview-video" data-id="overview-video" preload="auto" muted playsinline aria-label="外部视角录制视频"></video><p id="replay-overview-video-message" data-id="overview-video-message" class="video-message">尚未载入视频</p></div></figure>
                     <figure class="video-card" hidden><figcaption><span>左腕相机</span></figcaption><div class="video-frame"><video id="replay-left_wrist-video" data-id="left_wrist-video" preload="auto" muted playsinline aria-label="左腕相机录制视频"></video><p id="replay-left_wrist-video-message" data-id="left_wrist-video-message" class="video-message">尚未载入视频</p></div></figure>
+                    <figure class="video-card" hidden><figcaption><span>头部相机</span></figcaption><div class="video-frame"><video id="replay-head-video" data-id="head-video" preload="auto" muted playsinline aria-label="头部相机录制视频"></video><p id="replay-head-video-message" data-id="head-video-message" class="video-message">尚未载入视频</p></div></figure>
                     <figure class="video-card" hidden><figcaption><span>右腕相机</span></figcaption><div class="video-frame"><video id="replay-right_wrist-video" data-id="right_wrist-video" preload="auto" muted playsinline aria-label="右腕相机录制视频"></video><p id="replay-right_wrist-video-message" data-id="right_wrist-video-message" class="video-message">尚未载入视频</p></div></figure>
                     <figure class="video-card"><figcaption><span data-id="scene-video-title">主场景</span></figcaption><div class="video-frame"><video id="replay-scene-video" data-id="scene-video" preload="auto" muted playsinline aria-label="主场景录制视频"></video><p id="replay-scene-video-message" data-id="scene-video-message" class="video-message">尚未载入视频</p></div></figure>
                     <figure class="video-card cameras-card"><figcaption><span>三相机 · 左腕 / 头部 / 右腕</span></figcaption><div class="video-frame"><video id="replay-cameras-video" data-id="cameras-video" preload="auto" muted playsinline aria-label="三相机水平拼接录制视频"></video><p id="replay-cameras-video-message" data-id="cameras-video-message" class="video-message">尚未载入视频</p></div></figure>
@@ -354,8 +365,10 @@
               <label for="replay-collision-stage">场景版本</label>
               <select id="replay-collision-stage" data-id="collision-stage"></select>
               <p id="replay-collision-status" data-id="collision-status" class="muted" role="status"></p>
-              <div id="replay-collision-preview" data-id="collision-preview" class="evidence-cloud" hidden></div>
-              <ul id="replay-collision-entities" data-id="collision-entities"></ul>
+              <div class="scene-assembly">
+                <div id="replay-collision-entities" data-layers></div>
+                <div id="replay-collision-preview" data-id="collision-preview" class="evidence-cloud" hidden></div>
+              </div>
               <details id="replay-collision-details" data-id="collision-details" hidden><summary>几何与版本</summary><pre></pre></details>
             </section>
             <section id="replay-view-attachment" data-id="view-attachment" class="tab-view geometry-replay" role="tabpanel" aria-labelledby="replay-tab-attachment" hidden>
@@ -363,7 +376,7 @@
               <select id="replay-attachment-stage" data-id="attachment-stage"></select>
               <p id="replay-attachment-status" class="muted" role="status"></p>
               <div id="replay-attachment-preview" class="evidence-cloud" hidden></div>
-              <ul id="replay-attachment-entities"></ul>
+              <ul id="replay-attachment-entities" data-layers></ul>
               <details id="replay-attachment-details" hidden><summary>Attachment 碰撞球与 TCP 位姿</summary><pre></pre></details>
             </section>
             <section id="replay-view-data" data-id="view-data" class="tab-view" role="tabpanel" aria-labelledby="replay-tab-data" hidden>

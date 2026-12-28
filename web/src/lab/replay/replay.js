@@ -57,7 +57,7 @@ export function artifactReferences(value) {
   return [...paths];
 }
 
-const REPLAY_VIEWS = ['graph', 'timing', 'video', 'observations', 'visual', 'collision', 'attachment', 'data'];
+const REPLAY_VIEWS = ['graph', 'video', 'timing', 'observations', 'visual', 'collision', 'attachment', 'data'];
 const geometryViews = {
   collision: () => import('./replay-collision.js'),
   attachment: () => import('./replay-attachment.js'),
@@ -123,7 +123,7 @@ export function mountReplayPage(root, parameters) {
     const {createReplay} = await geometryViews[view]();
     if (!active || operation !== geometryOperation || runId !== state.runId || state.view !== view) return;
     geometryReplay?.dispose();
-    geometryReplay = createReplay(byId(`view-${view}`), state.events, path => request(fileUrl(runId, path)));
+    geometryReplay = createReplay(byId(`view-${view}`), state.events, path => request(fileUrl(runId, path)), state.observationId);
   }
   root.classList.toggle('graph-only', initialUrl.searchParams.get('standalone') === '1');
 
@@ -179,7 +179,7 @@ export function mountReplayPage(root, parameters) {
     if (view === 'timing') renderTimings(byId('view-timing'), state, element, openVideo, openEvidence);
     if (view === 'visual') renderObjectMemory().catch(showError);
     if (view === 'observations') renderObservations({state, byId, element, fileUrl, validFilePath,
-      observationEvidence, updateUrl, openVideo});
+      observationEvidence, updateUrl, openVideo, readCapture, openScene: () => setView('collision')});
     if (view === 'data') { renderFiles(); if (state.file) previewFile(state.file).catch(showError); }
     if (view === 'video') loadVideos();
     if (geometryViews[view]) showGeometry(view).catch(error => { renderedViews.delete(view); showError(error); });
@@ -338,7 +338,17 @@ export function mountReplayPage(root, parameters) {
     }
   }
 
+  function applyPlaybackSpeed() {
+    const rate = Number(byId('playback-speed').value);
+    for (const {video} of tracks) {
+      // load() restores the default rate when the source changes.
+      video.defaultPlaybackRate = rate;
+      video.playbackRate = rate;
+    }
+  }
+
   function loadVideos() {
+    applyPlaybackSpeed();
     renderVideoSteps();
     const paths = new Set((state.manifest.files ?? []).map(file => file.path));
     const legacyTwin = [...paths].some(path => path.startsWith('videos/base-viewer/'));
@@ -444,6 +454,11 @@ export function mountReplayPage(root, parameters) {
     return objectCache.get(path);
   }
 
+  function readCapture(id, observation) {
+    return readObjectData('/api/experiments/' + encodeURIComponent(state.runId) + '/objects/' + encodeURIComponent(id)
+      + '/captures/' + encodeURIComponent(observation));
+  }
+
   async function renderObjectMemory() {
     const operation = state.operation;
     const runId = state.runId;
@@ -516,9 +531,7 @@ export function mountReplayPage(root, parameters) {
     renderArchiveObjects(board, {objects, selected:state.entityId, snapshot, isCurrent:current,
       observations:state.observations, openEvidence, snapshots:state.objects, onSnapshot:selectSnapshot,
       onSelect(id) { state.entityId = id; updateUrl(); showObjects().catch(showError); },
-      readCapture(id, observation) {
-        return readObjectData(`/api/experiments/${encodeURIComponent(runId)}/objects/${encodeURIComponent(id)}/captures/${encodeURIComponent(observation)}`);
-      },
+      readCapture,
       read(id) {
         if (!snapshot) return readObjectData(`/api/experiments/${encodeURIComponent(runId)}/objects/${encodeURIComponent(id)}`);
         const entity = objects.find(row => row.id === id);
@@ -527,7 +540,7 @@ export function mountReplayPage(root, parameters) {
       onSource() {
         const event = snapshot.event;
         if (validFilePath(event.artifact)) { setView('data'); previewFile(event.artifact).catch(showError); }
-        else { setView('graph'); showNode({title:'物体历史', events:[event], startTime:event.t_s}, event); }
+        else { setView('graph'); showNode({title:'物体记忆', events:[event], startTime:event.t_s}, event); }
       },
     });
   }
@@ -615,7 +628,7 @@ export function mountReplayPage(root, parameters) {
       byId('node-artifacts').append(button);
     }
     if (!event && node.phase === 'observe') {
-      const objects = element('button', 'button primary', '查看物体历史');
+      const objects = element('button', 'button primary', '查看物体记忆');
       objects.addEventListener('click', () => setView('visual'));
       byId('node-artifacts').append(objects);
     }
@@ -1085,7 +1098,7 @@ export function mountReplayPage(root, parameters) {
   }
   byId('play-pause').addEventListener('click', () => play().catch(showError));
   byId('playback-seek').addEventListener('input', event => { stopPlayback(); seek(event.target.value); });
-  byId('playback-speed').addEventListener('change', event => { for (const track of tracks) track.video.playbackRate = Number(event.target.value); });
+  byId('playback-speed').addEventListener('change', applyPlaybackSpeed);
   byId('seek-node').addEventListener('click', () => { const selection = state.selectedNode; if (selection) { setView('video'); seek(selection.event?.t_s ?? selection.node.startTime); } });
   byId('library-toggle').onclick = event => {
     const button = event.currentTarget;

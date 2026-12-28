@@ -33,6 +33,22 @@ const modules = {
 };
 
 export function mountWorkbench({onTaskVisibility}) {
+  const toggle = document.getElementById('theme-toggle');
+  const root = document.documentElement;
+  function applyTheme(theme) {
+    root.dataset.theme = theme;
+    const light = theme === 'light';
+    document.querySelector('meta[name=theme-color]').content = light ? '#f1f5f7' : '#0c121a';
+    toggle.title = light ? '切换至深色模式' : '切换至浅色模式';
+    toggle.setAttribute('aria-label', toggle.title);
+  }
+  applyTheme(root.dataset.theme);
+  toggle.addEventListener('click', () => {
+    applyTheme(root.dataset.theme === 'dark' ? 'light' : 'dark');
+    try { localStorage.setItem('tianji.agent.theme', root.dataset.theme); }
+    catch { /* The current page still uses the selected theme. */ }
+  });
+
   const mounted = new Map();
   const pending = new Map();
   let current = 'task';

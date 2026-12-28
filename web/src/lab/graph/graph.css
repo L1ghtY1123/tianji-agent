@@ -6,13 +6,13 @@
 .graph-summary { margin-left:auto; color:var(--muted); overflow-wrap:anywhere; }
 .graph-summary[open],.graph-records[open] { flex-basis:100%; }
 .graph-model-calls a { display:block; width:fit-content; }
-.graph-compile,.graph-node-inspector a,.graph-model-calls a { color:#82ece2; text-underline-offset:3px; }
+.graph-compile,.graph-node-inspector a,.graph-model-calls a { color:var(--mint); text-underline-offset:3px; }
 .graph-compile { font-size:15px; }
 .graph-scope {
-  margin:0 0 10px; min-width:0; background:#101d2b;
-  border:1px solid #32475a; border-radius:10px; overflow:hidden;
+  margin:0 0 10px; min-width:0; background:var(--graph-bg);
+  border:1px solid var(--border); border-radius:10px; overflow:hidden;
 }
-.graph-heading { padding:7px 14px 0; color:#bed6ee; gap:6px 12px; }
+.graph-heading { padding:7px 14px 0; color:var(--secondary); gap:6px 12px; }
 .graph-scope .graph-heading h3 {
   margin:0; font-size:17px; font-weight:600; line-height:1.4; overflow-wrap:anywhere;
 }
@@ -29,14 +29,14 @@
 .graph-boundaries { padding:8px 14px; }
 .has-edge-focus .graph-edge:not(.edge-focused) { opacity:.18; }
 .graph-edge.edge-focused path { stroke-width:3; }
-.graph-scope [data-node-id]:focus-visible :is(rect,polygon) { stroke:#fff; stroke-width:3; }
-.graph-scope [data-turn]:focus-visible rect { stroke:#fff; stroke-width:2.5; }
+.graph-scope [data-node-id]:focus-visible :is(rect,polygon) { stroke:var(--ink); stroke-width:3; }
+.graph-scope [data-turn]:focus-visible rect { stroke:var(--ink); stroke-width:2.5; }
 .graph-sheet { transform-box:fill-box; transform-origin:center; }
 .graph-execution,.graph-complete{font-size:16px;margin:12px 0}.graph-execution>summary,.graph-complete>summary{cursor:pointer;padding:8px 0}
-.graph-table-scroll{overflow:auto;max-height:650px}.graph-visit-table{width:100%;border-collapse:collapse;font-size:16px}.graph-visit-table th{position:sticky;top:0;background:#192b3b;text-align:left}.graph-visit-table td,.graph-visit-table th{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:top;white-space:pre-line;overflow-wrap:anywhere}.graph-visit-table td:first-child{white-space:nowrap}.graph-visit-node{border:0;background:none;color:#97cfff;padding:3px 0;text-align:left;font-size:16px;cursor:pointer;white-space:pre-line;text-decoration:underline;text-underline-offset:3px}.graph-edge-list{font-size:16px;line-height:1.8;overflow-wrap:anywhere}
-.graph-recovery-summary{margin:16px 0;padding:16px;border:1px solid #816936;border-radius:10px;background:#1b2834}
+.graph-table-scroll{overflow:auto;max-height:650px}.graph-visit-table{width:100%;border-collapse:collapse;font-size:16px}.graph-visit-table th{position:sticky;top:0;background:var(--raised);text-align:left}.graph-visit-table td,.graph-visit-table th{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:top;white-space:pre-line;overflow-wrap:anywhere}.graph-visit-table td:first-child{white-space:nowrap}.graph-visit-node{border:0;background:none;color:var(--link);padding:3px 0;text-align:left;font-size:16px;cursor:pointer;white-space:pre-line;text-decoration:underline;text-underline-offset:3px}.graph-edge-list{font-size:16px;line-height:1.8;overflow-wrap:anywhere}
+.graph-recovery-summary{margin:16px 0;padding:16px;border:1px solid #816936;border-radius:10px;background:var(--raised)}
 .graph-recovery-summary h3{font-size:22px;margin:0 0 12px}.graph-recovery-summary>p{color:var(--muted)}
 .graph-recovery-card{display:flex;flex-direction:column;align-items:flex-start;gap:12px;padding:14px 0;border-top:1px solid var(--border)}
-.graph-recovery-card>strong{color:#f3bf55;font-size:20px}.graph-recovery-steps{display:flex;flex-wrap:wrap;gap:12px}
+.graph-recovery-card>strong{color:var(--warning);font-size:20px}.graph-recovery-steps{display:flex;flex-wrap:wrap;gap:12px}
 .graph-recovery-steps>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.graph-recovery-steps small{color:var(--muted)}
-.graph-recovery-arrow{color:#f3bf55;font-size:24px}.graph-recovery-reason{margin:0;color:var(--muted);overflow-wrap:anywhere}
+.graph-recovery-arrow{color:var(--warning);font-size:24px}.graph-recovery-reason{margin:0;color:var(--muted);overflow-wrap:anywhere}

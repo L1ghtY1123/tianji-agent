@@ -3,6 +3,32 @@ import { memoryEntities } from '../../task/task-ledger.js';
 import { SKILL_LABELS } from './replay-labels.js';
 import { archiveEntityName } from './replay-objects.js';
 
+export function collisionStages(events) {
+  const completed = new Map(events.filter(event => event.kind === 'skill_complete'
+    && event.invocation_id && event.data?.status === 'success' && SCENE_PHASE.includes(event.title))
+    .map(event => [event.invocation_id, event.data.result]));
+  const starts = new Map();
+  let node = null;
+  const stages = [];
+  for (const event of events) {
+    if (event.kind === 'policy_node_started') node = event.data;
+    if (event.kind === 'skill_start' && event.invocation_id && SCENE_PHASE.includes(event.title)) {
+      starts.set(event.invocation_id, {...event.data.arguments, policy_node: node});
+    }
+    if (event.kind !== 'collision_scene_archived' || !event.data?.snapshot_artifact || event.data.status !== 'available') continue;
+    const result = completed.get(event.invocation_id);
+    if (!result?.scene_token || result.scene_token !== event.data.scene_token
+        || result.observation_id !== event.data.observation_id || result.coverage?.objects_complete === false) continue;
+    // Old recordings already contain exact build arguments; do not guess from colors or timing.
+    const args = starts.get(event.invocation_id);
+    const context = event.data.stage_context ?? args ?? {};
+    const selected = context.selected_instance_id
+      ?? (context.bind_target || context.exclusion_state === 'selected' ? event.data.target_id : null);
+    stages.push({...event, data: {...event.data, stage_context: {...context, selected_instance_id: selected}}});
+  }
+  return stages;
+}
+
 const PURPOSES = {
   description_instance: '初始描述绑定', physical_instance: '额外物体确认',
   object_held: '夹持检查', held_object_is_target: '持物目标身份',

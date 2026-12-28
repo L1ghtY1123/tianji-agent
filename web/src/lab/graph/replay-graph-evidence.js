@@ -267,5 +267,5 @@ export function policyView(scope, evidence) {
 export const statusLabel = status => ({ success: '成功', failure: '本次失败', unknown: '证据不足',
   running: '执行中', yes: '是', no: '否', empty: '无余件', recorded: '已记录',
   interrupted: '中断 · 无结果', pending: '未执行' })[status] ?? status;
-export const statusColor = status => ({ success: '#62d4ab', failure: '#ff7c83', unknown: '#f3bf55',
-  running: '#71bfff', yes: '#62d4ab', no: '#c6b6eb', empty: '#87c6e8', interrupted: '#f3bf55' })[status] ?? '#7c96ac';
+export const statusColor = status => ({ success: 'var(--mint,#62d4ab)', failure: 'var(--danger,#ff7c83)', unknown: 'var(--warning,#f3bf55)',
+  running: 'var(--link,#71bfff)', yes: 'var(--mint,#62d4ab)', no: 'var(--purple,#c6b6eb)', empty: 'var(--link,#87c6e8)', interrupted: 'var(--warning,#f3bf55)' })[status] ?? 'var(--muted,#7c96ac)';

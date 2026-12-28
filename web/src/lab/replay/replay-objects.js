@@ -1,5 +1,5 @@
 import { stamp } from './replay-timing.js';
-import { objectLabel, placementSummary, SKILL_LABELS } from './replay-labels.js';
+import { REPLAY_CAMERAS, objectLabel, placementSummary, SKILL_LABELS } from './replay-labels.js';
 
 const words = {pink:'粉色', black:'黑色', blue:'蓝色', white:'白色', gray:'灰色', object:'物体', bin:'盒子', table:'桌面',
   active:'已登记，可继续跟踪', lost:'已记录跟踪中断', removed:'已从场景移除', retired:'已退出跟踪', consumed:'加工已消耗', visible:'已确认身份', observed:'已观测',
@@ -275,14 +275,16 @@ export function renderArchiveObjects(board, {objects, selected, onSelect, read, 
         const capture = captures[picker.selectedIndex];
         const link = evidenceLink(capture);
         toolbar.querySelector('button')?.remove();
-        if (link) { link.textContent = '查看视觉证据 →'; toolbar.append(link); }
+        if (link) { link.textContent = '查看感知与验收 →'; toolbar.append(link); }
         gallery.textContent = '正在读取轮廓…';
         source.replaceChildren();
         try {
           const result = await readCapture(selected, capture.observation_id);
           if (picker.value !== capture.observation_id || !board.contains(article)) return;
           gallery.replaceChildren();
-          for (const {camera_id, image} of [...result.views].sort((a,b) => b.camera_id - a.camera_id)) {
+          for (const [camera_id] of REPLAY_CAMERAS) {
+            const image = result.views.find(view => view.camera_id === camera_id)?.image;
+            if (!image) continue;
             const figure = node('figure'), img = node('img');
             img.src = image;
             img.alt = '相机 ' + camera_id + ' 实测物体 #' + selected + ' 掩码轮廓';
@@ -326,7 +328,7 @@ export function renderArchiveObjects(board, {objects, selected, onSelect, read, 
     fields.open = Boolean(snapshot && !changes.childElementCount);
     article.append(fields);
     for (const [label, value] of [['转移记录', current.transfers], ['加工记录', current.processing_history],
-      ['初始登记字段', record.initial], ['当前实例全部字段', current], ['本时刻的物体历史', record.snapshotHistory]]) {
+      ['初始登记字段', record.initial], ['当前实例全部字段', current], ['本次提交的物体记录', record.snapshotHistory]]) {
       if (value && Object.keys(value).length) article.append(details(label, value));
     }
   };
